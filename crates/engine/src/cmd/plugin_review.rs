@@ -15,8 +15,10 @@
 //!    the layer selection at that moment. No command enables, so no agent or script can consent
 //!    for the user.
 //! 3. While enabled, [`Session::plugin_layer_preview`] renders the frame with the light on a
-//!    private copy of the project: nothing is recorded, cached or saved. Cancel drops the grant
-//!    and leaves the project as it was.
+//!    private copy of the project: nothing is recorded or saved, and the only pixels kept are
+//!    the grant's own bounded memory buffers (see the `preview` module), gone with the grant. The
+//!    original frame renders straight from the granted project, without a copy. Cancel drops the
+//!    grant and leaves the project as it was.
 //! 4. [`Session::plugin_layer_apply`] checks the grant against the current target (an edit,
 //!    undo, redo, selection change or a re-import makes it stale), adds a native effect in
 //!    one undo step and spends the grant. The effect is then an ordinary registry effect: it
@@ -25,6 +27,7 @@
 mod camera;
 mod formation;
 mod holdout;
+mod preview;
 mod view;
 pub use camera::{CameraLook, CameraOffer};
 pub use craft_plugin_review::recipe::Solid;
@@ -103,6 +106,7 @@ impl LayerTarget {
 pub struct LayerGrant {
     inner: Grant<LayerTarget>,
     camera: Option<camera::CameraSample>,
+    layers: Arc<preview::PreviewLayers>,
 }
 
 impl LayerGrant {
@@ -116,6 +120,7 @@ impl LayerGrant {
 
     pub fn cancel(&self) {
         self.inner.cancel();
+        self.layers.forget();
     }
 }
 
@@ -371,6 +376,9 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, pro
     Ok(uid)
 }
 
+/// The private edit a package frame makes before it renders.
+type FrameEdit = fn(&mut Project, &LayerTarget, Tick, Option<&dyn effectcraft_render::ExprHost>) -> std::result::Result<Option<LightView>, String>;
+
 /// What every reply says, so no frontend presents a review as an installation.
 const REVIEW_ONLY: &str = "Review only: the package is not installed or enabled, and nothing in it runs.";
 
@@ -486,7 +494,7 @@ impl Session {
     fn plugin_grant_target(&self, grant: &LayerGrant) -> std::result::Result<LayerTarget, String> {
         let mut target = self.plugin_layer_target().inspect_err(|_| grant.cancel())?;
         target.camera = grant.camera;
-        grant.inner.check(&self.plugin_review, &target)?;
+        grant.inner.check(&self.plugin_review, &target).inspect_err(|_| grant.layers.forget())?;
         if let Some(bound) = grant.camera {
             let frame = camera::sample(&self.project, target.comp, target.time, self.expr.as_deref(), self.footage.as_ref()).inspect_err(|_| grant.cancel())?;
             if frame != bound {
@@ -520,7 +528,7 @@ impl Session {
             }
             Ok(target)
         })?;
-        Ok(LayerGrant { inner, camera: bound })
+        Ok(LayerGrant { inner, camera: bound, layers: Arc::default() })
     }
 
     /// The package's settings while `grant` still holds for the current target.
@@ -568,19 +576,26 @@ impl Session {
         let program = grant.inner.program(&self.plugin_review, &target, &look.custom, look.settings)?;
         let camera = self.plugin_camera_track(&target, look)?;
         let owned = look.clone();
-        self.plugin_frame_job(grant, target, look, max_side, move |project, target, time, expr| {
-            let look = owned;
-            if let Settings::Formation(layout) = &look.settings {
-                formation::insert(project, target, layout, program.field(), look.preview_pose, look.solids, camera.as_ref())?;
-            } else {
-                add_effect(project, target, &look, &program)?;
-            }
-            Ok(view::light(project, target, &look, time, expr))
-        })
+        self.plugin_frame_job(
+            grant,
+            target,
+            look,
+            max_side,
+            Some(move |project: &mut Project, target: &LayerTarget, time: Tick, expr: Option<&dyn effectcraft_render::ExprHost>| {
+                let look = owned;
+                if let Settings::Formation(layout) = &look.settings {
+                    formation::insert(project, target, layout, program.field(), look.preview_pose, look.solids, camera.as_ref())?;
+                } else {
+                    add_effect(project, target, &look, &program)?;
+                }
+                Ok(view::light(project, target, &look, time, expr))
+            }),
+        )
     }
 
     /// The same frame as [`Session::plugin_layer_job`] without the package: the comparison side
-    /// of the preview, rendered from the same private copy and refused once the grant is stale.
+    /// of the preview, rendered from the granted project itself (it needs no copy) and refused
+    /// once the grant is stale.
     pub fn plugin_layer_original_job(
         &self,
         grant: &LayerGrant,
@@ -589,16 +604,21 @@ impl Session {
     ) -> std::result::Result<impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> std::result::Result<LayerFrame, String> + Send + 'static + use<>, String> {
         let target = self.plugin_grant_target(grant)?;
         grant.inner.check(&self.plugin_review, &target)?;
-        self.plugin_frame_job(grant, target, look, max_side, |_, _, _, _| Ok(None))
+        self.plugin_frame_job(grant, target, look, max_side, None::<FrameEdit>)
     }
 
+    /// Freeze one private render of `look`'s frame. With `edit`, the edit runs on a private copy
+    /// of the granted project; without it the granted project renders as it is. Either way the
+    /// render shares the grant's layer buffers when no other render of the grant holds them. It
+    /// stops between stages once the grant is cancelled or `cancel` is raised, and an interrupted
+    /// render never returns its frame.
     fn plugin_frame_job<E>(
         &self,
         grant: &LayerGrant,
         target: LayerTarget,
         look: &LayerLook,
         max_side: u32,
-        edit: E,
+        edit: Option<E>,
     ) -> std::result::Result<impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> std::result::Result<LayerFrame, String> + Send + 'static + use<E>, String>
     where
         E: FnOnce(&mut Project, &LayerTarget, Tick, Option<&dyn effectcraft_render::ExprHost>) -> std::result::Result<Option<LightView>, String>
@@ -614,20 +634,42 @@ impl Session {
         let size = [f64::from(comp.width), f64::from(comp.height)];
         let scale = (f64::from(max_side.clamp(1, 512)) / f64::from(comp.width.max(comp.height).max(1))).min(1.0);
         let opts = self.render_opts(RenderOpts { scale, backend: Backend::Cpu, ..Default::default() });
+        let inputs = preview::Inputs::of(&opts, &footage, &self.footage_reloads);
+        let layers = grant.layers.clone();
         Ok(move |cancel: Arc<std::sync::atomic::AtomicBool>| {
-            if cancelled.is_cancelled() {
+            let stopped = || cancelled.is_cancelled() || cancel.load(std::sync::atomic::Ordering::Acquire);
+            if stopped() {
                 return Err("Preview cancelled.".into());
             }
-            let mut project = (*target.project).clone();
-            let light = edit(&mut project, &target, time, expr.as_deref())?;
-            if cancelled.is_cancelled() || cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            let edited = match edit {
+                Some(edit) => {
+                    let mut project = (*target.project).clone();
+                    let light = edit(&mut project, &target, time, expr.as_deref())?;
+                    Some((project, light))
+                }
+                None => None,
+            };
+            if stopped() {
                 return Err("Preview cancelled.".into());
             }
-            let input = CancellableFootage { inner: footage.as_ref(), cancel };
-            let mut renderer = Renderer::new(&project, &input, opts);
+            let (project, light) = match &edited {
+                Some((project, light)) => (project, *light),
+                None => (&*target.project, None),
+            };
+            let lease = layers.lease(inputs, &cancel);
+            let input = CancellableFootage { inner: footage.as_ref(), cancel: cancel.clone() };
+            let mut renderer = Renderer::new(project, &input, opts);
             renderer.expr = expr.as_deref();
+            renderer.cache = lease.as_ref().and_then(preview::Lease::cache);
             let image = renderer.comp_frame(target.comp, time);
+            drop(renderer);
             if cancelled.is_cancelled() {
+                if let Some(lease) = lease {
+                    lease.forget();
+                }
+                return Err("Preview cancelled.".into());
+            }
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
                 return Err("Preview cancelled.".into());
             }
             Ok(LayerFrame { image, comp: size, frame, light })

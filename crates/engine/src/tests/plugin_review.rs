@@ -217,6 +217,38 @@ fn beacon_previews_other_frames_and_the_original_privately() {
     assert!(std::sync::Arc::ptr_eq(&before, &s.project), "previews leave the project as it was");
 }
 
+/// Previews of one grant reuse its kept layer pixels without changing what they show: a repeat
+/// or a return to earlier controls renders the same frame as the first render, a changed control
+/// still changes it, a stopped render returns nothing, and a stale grant starts no render.
+#[test]
+fn beacon_previews_reuse_kept_layers_with_the_same_pixels() {
+    use crate::commands::plugin_review::Settings;
+    let mut s = Session::default();
+    s.execute("comp.new", json!({"name": "Main", "width": 64, "height": 64, "frameRate": 30, "duration": 1})).unwrap();
+    s.execute("layer.newSolid", json!({"color": "#204060", "width": 64, "height": 64})).unwrap();
+    let lid = s.execute("layer.newSolid", json!({"color": "#808080", "width": 32, "height": 32})).unwrap()["layer"].as_u64().unwrap();
+    s.state.selected_layers = vec![LayerId(lid)];
+    s.plugin_review_import_bundled_beacon().unwrap();
+    let grant = s.plugin_layer_enable(&s.plugin_layer_offer().unwrap(), false).unwrap();
+    let look = LayerLook::new(s.plugin_layer_check(&grant).unwrap());
+    let render = |look: &LayerLook| s.plugin_layer_job(&grant, look, 32).unwrap()(Default::default()).unwrap().image;
+    let first = render(&look);
+    assert_eq!(render(&look), first, "a repeat shows the same frame");
+    let mut dimmer = look.clone();
+    if let Settings::Beacon { intensity, .. } = &mut dimmer.settings {
+        *intensity *= 0.25;
+    }
+    assert_ne!(render(&dimmer), first, "a changed control changes the frame");
+    assert_eq!(render(&look), first, "returning to the controls shows the first frame again");
+    let original = s.plugin_layer_original_job(&grant, &look, 32).unwrap()(Default::default()).unwrap().image;
+    assert_eq!(s.plugin_layer_original_job(&grant, &look, 32).unwrap()(Default::default()).unwrap().image, original);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    assert!(s.plugin_layer_job(&grant, &look, 32).unwrap()(stop).is_err(), "a stopped render returns no frame");
+    s.execute("layer.newSolid", json!({"color": "#ffffff", "width": 8, "height": 8})).unwrap();
+    s.state.selected_layers = vec![LayerId(lid)];
+    assert!(s.plugin_layer_job(&grant, &look, 32).is_err(), "an edit makes the grant stale");
+}
+
 /// Native geometry choices change the generated primitives, not the reviewed package: rings with
 /// per-solid variation land in one undo step, round detail shares one budget, and solids that
 /// would each be keyed are limited unless a group null carries the motion.
