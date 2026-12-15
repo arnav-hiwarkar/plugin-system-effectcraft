@@ -32,7 +32,7 @@ use effectcraft_keyframe::{Keyframe, Value as Param, set_key};
 use effectcraft_project::build::Ids;
 use effectcraft_project::{ItemId, LayerId, Project, Uid};
 use effectcraft_raster::Image;
-use effectcraft_render::{Backend, RenderOpts, Renderer};
+use effectcraft_render::{Backend, CancellableFootage, RenderOpts, Renderer};
 use effectcraft_time::Tick;
 use serde_json::{Value, json};
 
@@ -277,7 +277,7 @@ impl Session {
     /// side, rendered from a private copy of the project: no undo step, no shared cache, nothing
     /// saved.
     pub fn plugin_beacon_preview(&self, grant: &Grant<BeaconTarget>, look: &BeaconLook, max_side: u32) -> std::result::Result<Image, String> {
-        self.plugin_beacon_job(grant, look, max_side)?()
+        self.plugin_beacon_job(grant, look, max_side)?(Arc::default())
     }
 
     /// Freeze one private CPU render. Neither the session nor its undo history crosses to the worker.
@@ -286,7 +286,7 @@ impl Session {
         grant: &Grant<BeaconTarget>,
         look: &BeaconLook,
         max_side: u32,
-    ) -> std::result::Result<impl FnOnce() -> std::result::Result<Image, String> + Send + 'static + use<>, String> {
+    ) -> std::result::Result<impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> std::result::Result<Image, String> + Send + 'static + use<>, String> {
         let target = self.plugin_beacon_target().inspect_err(|_| grant.cancel())?;
         let motion = grant.field(&self.plugin_review, &target)?.map(effectcraft_effects::beacon::motion).transpose()?;
         let look = *look;
@@ -296,13 +296,14 @@ impl Session {
         let comp = target.project.comp(target.comp).ok_or("The composition is gone.")?;
         let scale = (f64::from(max_side.clamp(1, 512)) / f64::from(comp.width.max(comp.height).max(1))).min(1.0);
         let opts = self.render_opts(RenderOpts { scale, backend: Backend::Cpu, ..Default::default() });
-        Ok(move || {
+        Ok(move |cancel| {
             if cancelled.is_cancelled() {
                 return Err("Preview cancelled.".into());
             }
             let mut project = (*target.project).clone();
             add_beacon(&mut project, &target, &look, motion.as_ref())?;
-            let mut renderer = Renderer::new(&project, footage.as_ref(), opts);
+            let input = CancellableFootage { inner: footage.as_ref(), cancel };
+            let mut renderer = Renderer::new(&project, &input, opts);
             renderer.expr = expr.as_deref();
             let image = renderer.comp_frame(target.comp, target.time);
             if cancelled.is_cancelled() {

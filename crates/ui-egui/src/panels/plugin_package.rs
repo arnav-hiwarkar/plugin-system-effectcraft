@@ -119,7 +119,7 @@ fn choose(app: &mut EffectcraftApp) {
 
 /// The native chooser answered: import the picked file (nothing when cancelled).
 pub(crate) fn answered(app: &mut EffectcraftApp, serial: Option<u64>, paths: Result<Vec<String>, String>) {
-    if !matches!(&app.plugin_package,Some(Flow::Picking(current)) if Some(*current)==serial) {
+    if app.dialog != Some(Dialog::PluginPackage) || !matches!(&app.plugin_package, Some(Flow::Picking(current)) if Some(*current) == serial) {
         return;
     }
     app.plugin_package = Some(Flow::Choose { error: None });
@@ -318,6 +318,8 @@ fn apply(app: &mut EffectcraftApp) {
 /// controls changed.
 fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
     if let Err(e) = app.session.plugin_beacon_check(&on.grant) {
+        on.pending = None;
+        on.preview = None;
         on.error = Some(format!("{e} {}", tr("Review the current selection again.")));
         return;
     }
@@ -343,7 +345,11 @@ fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
         on.dirty = false;
         on.error = None;
         let wake = ctx.clone();
-        match app.session.plugin_beacon_job(&on.grant, &on.look, PREVIEW_SIDE).and_then(|work| PreviewTask::start(work, move || wake.request_repaint())) {
+        match app
+            .session
+            .plugin_beacon_job(&on.grant, &on.look, PREVIEW_SIDE)
+            .and_then(|work| PreviewTask::start_interruptible(work, move || wake.request_repaint()))
+        {
             Ok(task) => on.pending = Some(task),
             Err(e) => on.error = Some(e),
         }

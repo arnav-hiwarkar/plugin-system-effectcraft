@@ -375,6 +375,9 @@ pub(crate) fn above_footer(ui: &mut egui::Ui, height: f32, footer: impl FnOnce(&
 }
 
 pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context) {
+    if app.dialog != Some(Dialog::PluginPackage) {
+        app.plugin_package = None;
+    }
     let Some(d) = app.dialog else { return };
     let t = app.tokens;
     match d {
