@@ -85,7 +85,7 @@ pub(crate) struct Enabled {
 /// The one private render in flight: the package frame, or the original frame for Compare.
 /// Dropping it stops the render.
 struct Job {
-    task: PreviewTask<LayerFrame>,
+    task: PreviewTask<Shot>,
     /// Raised when the render is no longer wanted; it then stops at its next stage and its
     /// result is dropped.
     stop: Arc<AtomicBool>,
@@ -94,16 +94,45 @@ struct Job {
     original: bool,
 }
 
+/// A finished frame in texture pixels, made on the render worker so the dialog only uploads it.
+struct Shot {
+    pixels: egui::ColorImage,
+    frame: LayerFrame,
+}
+
+impl Shot {
+    /// The frame over the composition background. Every pixel is opaque, so its colour is
+    /// already premultiplied.
+    fn of(mut frame: LayerFrame, background: [f32; 3]) -> Self {
+        let size = [frame.image.width as usize, frame.image.height as usize];
+        let pixels = egui::ColorImage::from_rgba_premultiplied(size, &frame.image.to_rgba8_over(background));
+        frame.image = Default::default();
+        Shot { pixels, frame }
+    }
+}
+
 impl Job {
+    /// Start `work` and turn its frame into texture pixels over `background` on the same
+    /// worker. A stopped render skips the conversion: its result is never shown.
     fn start(
         work: impl FnOnce(Arc<AtomicBool>) -> Result<LayerFrame, String> + Send + 'static,
         wake: impl FnOnce() + Send + 'static,
         key: Option<u32>,
         original: bool,
+        background: [f32; 3],
     ) -> Result<Self, String> {
         let stop = Arc::new(AtomicBool::new(false));
         let worker = stop.clone();
-        let task = PreviewTask::start(move || work(worker), wake)?;
+        let task = PreviewTask::start(
+            move || {
+                let frame = work(worker.clone())?;
+                if worker.load(Ordering::Acquire) {
+                    return Err("Preview cancelled.".into());
+                }
+                Ok(Shot::of(frame, background))
+            },
+            wake,
+        )?;
         Ok(Job { task, stop, key, original })
     }
 
@@ -518,24 +547,21 @@ fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
         let Some(result) = job.task.poll() else { return };
         let (key, original, stopped) = (job.key, job.original, job.stopped());
         on.pending = None;
-        let background = app.session.active_comp().map_or([0.0; 3], |c| c.background);
-        let texture = |name: &str, frame: &LayerFrame, previous: Option<egui::TextureHandle>| {
-            let rgba = frame.image.to_rgba8_over(background);
-            let image = egui::ColorImage::from_rgba_unmultiplied([frame.image.width as usize, frame.image.height as usize], &rgba);
+        let texture = |name: &str, pixels: egui::ColorImage, previous: Option<egui::TextureHandle>| {
             if let Some(mut handle) = previous {
-                handle.set(image, egui::TextureOptions::LINEAR);
+                handle.set(pixels, egui::TextureOptions::LINEAR);
                 handle
             } else {
-                ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
+                ctx.load_texture(name, pixels, egui::TextureOptions::LINEAR)
             }
         };
         match result {
             _ if stopped => {}
-            Ok(frame) if original => on.stage.keep_original(key, texture("plugin-package-original", &frame, None)),
+            Ok(shot) if original => on.stage.keep_original(key, texture("plugin-package-original", shot.pixels, None)),
             Err(e) if original => on.stage.note = Some(format!("{} {e}", tr("The original frame could not be rendered."))),
             _ if on.dirty => {}
-            Ok(frame) => {
-                let texture = texture("plugin-package-preview", &frame, on.preview.take().map(|old| old.texture));
+            Ok(Shot { pixels, frame }) => {
+                let texture = texture("plugin-package-preview", pixels, on.preview.take().map(|old| old.texture));
                 on.preview = Some(view::Shown { texture, comp: frame.comp, key, frame: frame.frame, light: frame.light });
             }
             Err(e) => on.error = Some(e),
@@ -543,17 +569,18 @@ fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
     }
     let wake = ctx.clone();
     let wake = move || wake.request_repaint();
+    let background = app.session.active_comp().map_or([0.0; 3], |c| c.background);
     if on.dirty {
         on.dirty = false;
         on.error = None;
         let key = on.look.preview_frame;
-        match app.session.plugin_layer_job(&on.grant, &on.look, PREVIEW_SIDE).and_then(|work| Job::start(work, wake, key, false)) {
+        match app.session.plugin_layer_job(&on.grant, &on.look, PREVIEW_SIDE).and_then(|work| Job::start(work, wake, key, false, background)) {
             Ok(job) => on.pending = Some(job),
             Err(e) => on.error = Some(e),
         }
     } else if on.error.is_none() && on.stage.note.is_none() && on.stage.wants_original(&on.look) {
         let key = on.look.preview_frame;
-        match app.session.plugin_layer_original_job(&on.grant, &on.look, PREVIEW_SIDE).and_then(|work| Job::start(work, wake, key, true)) {
+        match app.session.plugin_layer_original_job(&on.grant, &on.look, PREVIEW_SIDE).and_then(|work| Job::start(work, wake, key, true, background)) {
             Ok(job) => on.pending = Some(job),
             Err(e) => on.stage.note = Some(e),
         }
