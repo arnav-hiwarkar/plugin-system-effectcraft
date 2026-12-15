@@ -281,7 +281,7 @@ Open **Effect → Plugin Package…** on one visible unlocked layer. Choose a sp
 
 The v9 panel supports named slider values, nudges and inline choices. A pass can apply a custom 3 × 3 matrix, threshold bloom, outline or CRT pattern. Dragging the comparison divider shows how the proposal differs from the original. Check fine details again at native resolution. Apply writes one Optical Stack with editable Strength. A saved project retains the bound settings. A later change to dimensions or working space can make a stack unavailable. Check Effect Controls for the reason.
 
-Desktop builds with `plugin-gpu` offer **Compare GPU with CPU on this preview** after Enable. This is a diagnostic for the proposed optical effect only. The comparison skips the layer cache, uses the current preview size and reads no extra project layers. A differing float keeps the CPU output. A scaled CRT pass, a busy device or a work limit also keeps CPU. The checkbox does not change the saved effect, playback or export.
+Desktop builds with `plugin-gpu` offer **Compare GPU with CPU on this preview** after Enable. This is a diagnostic for the proposed optical effect only. The comparison skips the layer cache, uses the current preview size and reads no extra project layers. A differing float keeps the CPU output. The CRT pass shares filtered row and column coverage with the CPU at reduced scales. A busy device or a work limit keeps CPU. The checkbox does not change the saved effect, playback or export.
 
 ### Exporting a saved stack
 
