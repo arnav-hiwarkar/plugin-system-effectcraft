@@ -90,8 +90,9 @@ impl CameraSample {
     }
 }
 
-/// The world → camera handedness, orthogonality and range checks the shared frame applies,
-/// plus the rigs EffectCraft can evaluate but not place against.
+/// Evaluate the active camera with the native camera code, expressions and parents included,
+/// and refuse rigs a pinhole frame cannot represent: a parent that skews or unevenly scales the
+/// camera, an orthographic view, or values the shared frame rejects.
 pub(super) fn sample(project: &Project, comp_id: ItemId, time: Tick, expr: Option<&dyn ExprHost>, footage: &dyn FootageSource) -> Result<CameraSample, String> {
     let comp = project.comp(comp_id).ok_or("The composition is gone.")?;
     let ctx = EvalCtx { expr, footage: Some(footage), ..EvalCtx::new(project, comp_id, comp, time) };

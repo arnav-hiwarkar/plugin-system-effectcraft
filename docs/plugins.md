@@ -81,6 +81,47 @@ geometry dimensions get keys only where the property varies. Short spans
 can have subframe keys. The new solids share the anchor's in and out points.
 Their animation uses each new layer's local time. Undo removes the whole group.
 
+### Formation in front of the camera
+
+A Formation can be placed relative to the composition's active camera instead of its center.
+Before **Enable**, choose **In front of the active camera** under Placement. The row names the
+camera (or the default composition camera when no camera layer is active) and its zoom in
+pixels. The button then reads **Enable for Selected Layer and Camera**. That click is the
+consent: EffectCraft reads the camera's position, orientation and zoom through its own camera
+evaluation, including parents and expressions. The values stay in EffectCraft. The package
+program sees only its usual instance fractions, never the camera.
+
+After Enable:
+
+- **Distance from camera** sets how far along the view axis the formation's center sits, in
+  composition pixels. **Focal Plane** returns to the camera's zoom distance, where the authored
+  spread matches the composition framing. Solids keep their framing at any distance; distance
+  changes their depth, parallax, lighting and world size.
+- **Turn solids with the camera** keeps the authored pitch and roll relative to the camera, so
+  the formation faces the lens even when the camera looks away from the composition center.
+  Clear it to keep world-aligned angles.
+- **Follow the camera across the layer's span** samples the camera at 33 times from the first
+  to the last visible frame, like animated formations. A moving camera's path becomes keys.
+  Fast camera moves between samples can drift slightly. The anchor must be at least two frames
+  long, and one camera layer must stay active for the whole span.
+
+The grant binds the camera layer and its frame at the playhead. Moving, retiming or switching
+the camera, or changing the placement choice, makes the review stale. Review again to continue.
+
+Refused rigs say why in the dialog and in the `camera` field of `plugin.review.offer`: an
+orthographic view, a camera whose parent skews or unevenly scales it, invalid camera values, or
+a different active camera during the span with Follow on. The viewer's 3D views do not count;
+placement always uses the composition's active camera.
+
+### Grouping and round solids
+
+Every Formation can **Group under a 3D null**. One **Formation Rig** null parents all solids. In
+composition space it sits at the composition center. In front of the camera it sits at the aim
+point and carries the camera's turn, and with Follow it carries the camera's keys while the
+solids keep camera-relative values. Move, rotate or scale the null to adjust the whole group.
+**Round segments** sets the facet count of spheres, cylinders and cones (8–64; spheres get half
+as many rings). Apply still adds everything in one undo step.
+
 ### Drift particle light
 
 Select a visible layer at least two frames long. Choose **Effect → Plugin Package… → Use Bundled Drift** or open Fireflies.craftplugin. Review and enable for that layer. Change Seed for another distribution, then tune speed and drag. Simulation seconds maps the layer span onto up to eight seconds of motion. The private preview uses the selection and current time. Cancel discards it. Apply creates one editable Drift effect and Undo removes it.
