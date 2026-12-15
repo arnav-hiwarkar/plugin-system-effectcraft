@@ -132,20 +132,26 @@ pub(super) fn offer(project: &Project, comp_id: ItemId, time: Tick) -> Result<Ca
 }
 
 /// Sample the camera at each motion pose across the anchor span. A different camera layer at
-/// any sample is refused: the switch would make the solids jump.
+/// any sample is refused: the switch would make the solids jump. Once `stopped` holds, no
+/// further sample is taken and none already taken is returned.
 pub(super) fn follow(
     target: &LayerTarget,
     bound: CameraSample,
     (first, last): (Tick, Tick),
     expr: Option<&dyn ExprHost>,
     footage: &dyn FootageSource,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<Vec<CameraSample>, String> {
     let span = i128::from(last.0) - i128::from(first.0);
     let n = Formation::SAMPLES;
     let mut frames = Vec::with_capacity(n);
     for i in 0..n {
         let time = Tick((i128::from(first.0) + span * i as i128 / (n - 1) as i128) as i64);
-        let sample = sample(&target.project, target.comp, time, expr, footage)?;
+        let sample = sample(&target.project, target.comp, time, expr, footage);
+        if stopped() {
+            return Err("Preview cancelled.".into());
+        }
+        let sample = sample?;
         if sample.camera != bound.camera {
             return Err("The active camera changes during the anchor's span. Trim the anchor or keep one camera active.".into());
         }

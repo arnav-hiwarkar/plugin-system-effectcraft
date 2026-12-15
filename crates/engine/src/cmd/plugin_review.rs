@@ -50,7 +50,7 @@ use effectcraft_keyframe::{Keyframe, Value as Param, set_key};
 use effectcraft_project::build::Ids;
 use effectcraft_project::{ItemId, LayerId, Project, Uid};
 use effectcraft_raster::Image;
-use effectcraft_render::{Backend, CancellableFootage, RenderOpts, Renderer};
+use effectcraft_render::{Backend, CancellableFootage, ExprHost, FootageSource, RenderOpts, Renderer};
 use effectcraft_time::Tick;
 use serde_json::{Value, json};
 
@@ -379,7 +379,9 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, pro
 }
 
 /// The private edit a package frame makes before it renders.
-type FrameEdit = fn(&mut Project, &LayerTarget, Tick, Option<&dyn effectcraft_render::ExprHost>) -> std::result::Result<Option<LightView>, String>;
+/// It gets the render's footage, which stops reading once the render is stopped, and that stop.
+type FrameEdit =
+    fn(&mut Project, &LayerTarget, Tick, Option<&dyn ExprHost>, &dyn FootageSource, &dyn Fn() -> bool) -> std::result::Result<Option<LightView>, String>;
 
 /// What every reply says, so no frontend presents a review as an installation.
 const REVIEW_ONLY: &str = "Review only: the package is not installed or enabled, and nothing in it runs.";
@@ -546,7 +548,7 @@ impl Session {
         look.camera.validate()?;
         let frames = if look.camera.follow && look.preview_pose.is_none() {
             let bounds = FrameSpan::motion_bounds(target)?;
-            camera::follow(target, bound, bounds, self.expr.as_deref(), self.footage.as_ref())?
+            camera::follow(target, bound, bounds, self.expr.as_deref(), self.footage.as_ref(), &|| false)?
         } else {
             vec![bound]
         };
@@ -577,22 +579,51 @@ impl Session {
         let target = self.plugin_grant_target(grant)?;
         self.validate_layer_look(grant, &target, look)?;
         let program = grant.inner.program(&self.plugin_review, &target, &look.custom, look.settings)?;
-        let camera = self.plugin_camera_track(&target, look)?;
+        let camera = match target.camera {
+            Some(bound) => {
+                look.camera.validate()?;
+                Some((bound, look.camera.follow && look.preview_pose.is_none()))
+            }
+            None => None,
+        };
+        let samples = grant.layers.clone();
         let owned = look.clone();
         self.plugin_frame_job(
             grant,
             target,
             look,
             max_side,
-            Some(move |project: &mut Project, target: &LayerTarget, time: Tick, expr: Option<&dyn effectcraft_render::ExprHost>| {
-                let look = owned;
-                if let Settings::Formation(layout) = &look.settings {
-                    formation::insert(project, target, layout, program.field(), look.preview_pose, look.solids, camera.as_ref())?;
-                } else {
-                    add_effect(project, target, &look, &program)?;
-                }
-                Ok(view::light(project, target, &look, time, expr))
-            }),
+            Some(
+                move |project: &mut Project,
+                      target: &LayerTarget,
+                      time: Tick,
+                      expr: Option<&dyn ExprHost>,
+                      footage: &dyn FootageSource,
+                      stopped: &dyn Fn() -> bool| {
+                    let look = owned;
+                    let camera = match camera {
+                        Some((bound, false)) => Some(camera::CameraTrack { frames: vec![bound], look: look.camera }),
+                        Some((bound, true)) => {
+                            let frames = match samples.follow() {
+                                Some(frames) => frames,
+                                None => {
+                                    let frames = camera::follow(target, bound, FrameSpan::motion_bounds(target)?, expr, footage, stopped)?;
+                                    samples.keep_follow(&frames, stopped);
+                                    frames
+                                }
+                            };
+                            Some(camera::CameraTrack { frames, look: look.camera })
+                        }
+                        None => None,
+                    };
+                    if let Settings::Formation(layout) = &look.settings {
+                        formation::insert(project, target, layout, program.field(), look.preview_pose, look.solids, camera.as_ref())?;
+                    } else {
+                        add_effect(project, target, &look, &program)?;
+                    }
+                    Ok(view::light(project, target, &look, time, expr))
+                },
+            ),
         )
     }
 
@@ -624,7 +655,14 @@ impl Session {
         edit: Option<E>,
     ) -> std::result::Result<impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> std::result::Result<LayerFrame, String> + Send + 'static + use<E>, String>
     where
-        E: FnOnce(&mut Project, &LayerTarget, Tick, Option<&dyn effectcraft_render::ExprHost>) -> std::result::Result<Option<LightView>, String>
+        E: FnOnce(
+                &mut Project,
+                &LayerTarget,
+                Tick,
+                Option<&dyn ExprHost>,
+                &dyn FootageSource,
+                &dyn Fn() -> bool,
+            ) -> std::result::Result<Option<LightView>, String>
             + Send
             + 'static,
     {
@@ -645,10 +683,11 @@ impl Session {
             if stopped() {
                 return Err("Preview cancelled.".into());
             }
+            let input = CancellableFootage { inner: footage.as_ref(), cancel: cancel.clone() };
             let edited = match edit {
                 Some(edit) => {
                     let mut project = (*target.project).clone();
-                    let light = edit(&mut project, &target, time, expr.as_deref())?;
+                    let light = edit(&mut project, &target, time, expr.as_deref(), &input, &stopped)?;
                     Some((project, light))
                 }
                 None => None,
@@ -661,7 +700,6 @@ impl Session {
                 None => (&*target.project, None),
             };
             let lease = layers.lease(inputs, &cancel);
-            let input = CancellableFootage { inner: footage.as_ref(), cancel: cancel.clone() };
             let mut renderer = Renderer::new(project, &input, opts);
             renderer.expr = expr.as_deref();
             renderer.cache = lease.as_ref().and_then(preview::Lease::cache);

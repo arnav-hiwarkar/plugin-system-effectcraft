@@ -12,6 +12,11 @@
 //! layer's pixels, so a changed control, operation, frame or preview size never meets an older
 //! buffer.
 //!
+//! It also keeps the camera samples Follow takes across the anchor span. They depend only on the
+//! grant's frozen target and bound camera, never on the package's controls, so later previews of
+//! the grant reuse them instead of evaluating the camera again. A render that was stopped keeps
+//! none.
+//!
 //! Limits: at most [`PreviewLayers::BUDGET`] bytes (least recently used buffers go first). One
 //! render holds it at a time; a render that starts while another holds it renders without it,
 //! with the same pixels. Inserts are gated by the render's stop flag, so a render interrupted
@@ -19,9 +24,11 @@
 //! footage source or a footage reload replace it with an empty one.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use effectcraft_render::{FootageSource, LayerCache, RenderOpts};
+
+use super::camera::CameraSample;
 
 /// What a kept buffer was rendered against besides the project, which the grant freezes.
 pub(super) struct Inputs {
@@ -44,7 +51,10 @@ impl Inputs {
 }
 
 #[derive(Default)]
-pub(super) struct PreviewLayers(Mutex<Option<(Inputs, LayerCache)>>);
+pub(super) struct PreviewLayers {
+    layers: Mutex<Option<(Inputs, LayerCache)>>,
+    follow: Mutex<Option<Vec<CameraSample>>>,
+}
 
 /// One render's exclusive hold on the shared buffers.
 pub(super) struct Lease<'a>(MutexGuard<'a, Option<(Inputs, LayerCache)>>);
@@ -67,7 +77,7 @@ impl PreviewLayers {
     /// Hold the buffers for one render against `inputs`, unless another render holds them.
     pub(super) fn lease(&self, inputs: Option<Inputs>, stop: &Arc<AtomicBool>) -> Option<Lease<'_>> {
         let inputs = inputs?;
-        let mut slot = self.0.try_lock().ok()?;
+        let mut slot = self.layers.try_lock().ok()?;
         if slot.as_ref().is_none_or(|(kept, _)| *kept != inputs) {
             *slot = Some((inputs, LayerCache::new(Self::BUDGET)));
         }
@@ -77,10 +87,26 @@ impl PreviewLayers {
         Some(Lease(slot))
     }
 
-    /// Let go of every buffer now, or when the render holding them finishes.
+    /// Let go of the kept camera samples now, and of every buffer now or when the render
+    /// holding them finishes.
     pub(super) fn forget(&self) {
-        if let Ok(mut slot) = self.0.try_lock() {
+        *self.follow.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        if let Ok(mut slot) = self.layers.try_lock() {
             *slot = None;
+        }
+    }
+
+    /// The camera samples Follow took for this grant, when an earlier render kept them.
+    pub(super) fn follow(&self) -> Option<Vec<CameraSample>> {
+        self.follow.lock().ok()?.clone()
+    }
+
+    /// Keep Follow's samples for later renders of this grant, unless `stopped` already holds.
+    pub(super) fn keep_follow(&self, frames: &[CameraSample], stopped: &dyn Fn() -> bool) {
+        if let Ok(mut slot) = self.follow.lock()
+            && !stopped()
+        {
+            *slot = Some(frames.to_vec());
         }
     }
 }
