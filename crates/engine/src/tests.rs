@@ -50,6 +50,7 @@ mod models;
 mod motion_blur_depth;
 mod paint;
 mod panels;
+mod plugin_review;
 mod project_items;
 mod project_release;
 mod proxy;

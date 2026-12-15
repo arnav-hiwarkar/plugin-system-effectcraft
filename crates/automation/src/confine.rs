@@ -74,6 +74,8 @@ const MAX_NUMBERED_FOLDERS: usize = 4096;
 
 /// Commands that read files named by these parameters.
 const READS: &[(&str, &[&str])] = &[
+    // One plugin package file, reviewed only (`plugin.review.import`).
+    ("plugin.review.import", &["path"]),
     ("file.open", &["path"]),
     ("file.openRecent", &["path"]),
     ("file.import", &["path", "paths"]),

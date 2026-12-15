@@ -218,6 +218,9 @@ pub struct Session {
     /// The JavaScript scripting engine (set by the host that links `effectcraft-script`):
     /// `script.run`, File ▸ Scripts ▸ Run Script File… (`.jsx`/`.js`) and the Script Console.
     pub script: Option<ScriptRunner>,
+    /// The plugin package under review (`plugin.review.*`, the shared Craft plugin kit's
+    /// `craft-plugin-review`): display data only, never installed, enabled or run.
+    pub plugin_review: craft_plugin_review::Review,
     /// ScriptUI windows and panels opened by scripts (see [`scriptui`]).
     pub script_ui: scriptui::ScriptUi,
     /// The last physical-memory reading (Settings ▸ Memory & CPU budgets); `None` = unknown
@@ -389,6 +392,7 @@ impl Default for Session {
             autosave_folder_override: None,
             snapshot: None,
             script: None,
+            plugin_review: Default::default(),
             script_ui: scriptui::ScriptUi::default(),
             sys_memory: None,
             memory_low: false,

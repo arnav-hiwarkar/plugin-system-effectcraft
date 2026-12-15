@@ -42,6 +42,8 @@ rayon = { workspace = true }
 image = { workspace = true }
 web-time = { workspace = true }
 exr = { workspace = true }
+# The shared Craft plugin kit's package review (local development path; review only, no runtime).
+craft-plugin-review = { path = "../../../plugins-craft-extensions/crates/craft-plugin-review" }
 
 [dev-dependencies]
 effectcraft-media = { workspace = true }

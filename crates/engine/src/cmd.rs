@@ -50,6 +50,7 @@ pub mod paint;
 pub mod panels_cmds;
 pub(crate) mod path_nulls;
 pub(crate) mod paths;
+mod plugin_review;
 mod project_items;
 pub(crate) mod prop;
 mod prop_groups;
@@ -198,6 +199,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(mask::specs());
         v.extend(paths::specs());
         v.extend(effect::specs());
+        v.extend(plugin_review::specs());
         v.extend(time::specs());
         v.extend(nav_more::specs());
         v.extend(render_queue::specs());
