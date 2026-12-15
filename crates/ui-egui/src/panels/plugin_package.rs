@@ -494,7 +494,8 @@ fn package_rows(ui: &mut egui::Ui, t: &Tokens, offer: &Offer, layer: Option<&str
 }
 
 /// Before Enable, a Formation can stay in composition space or be placed against the active
-/// camera. Choosing the camera is part of the consent; nothing reads it until Enable.
+/// camera. Choosing the camera is part of the consent. The editor only names it here; the
+/// package never sees it.
 fn camera_choice(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, offer: &Offer, camera: &mut bool) {
     let Some(state) = offer.camera() else { return };
     ui.add_space(6.0);
