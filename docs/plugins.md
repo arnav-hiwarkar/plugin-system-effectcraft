@@ -68,3 +68,9 @@ project retains those values independently of the package. A different count
 or shape requires a fresh import. Formation does not change the renderer,
 camera, lights or source media. The Studio sample uses a faceted preview camera.
 Check the actual composition view before committing the layout.
+
+### Drift particle light
+
+Select a visible layer at least two frames long. Choose **Effect → Plugin Package… → Use Bundled Drift** or open Fireflies.craftplugin. Review and enable for that layer. Change Seed for another distribution, then tune speed and drag. Simulation seconds maps the layer span onto up to eight seconds of motion. The private preview uses the selection and current time. Cancel discards it. Apply creates one editable Drift effect and Undo removes it.
+
+The three field outputs control simulation time, size and brightness over the layer. Varying channels become keyframes. A constant stays editable as one value. Particles brighten covered pixels only, so use an opaque dark layer to see them in isolation. Rendering uses the CPU with a bounded cache per thread. No package or particle state is needed to reopen the saved edit.

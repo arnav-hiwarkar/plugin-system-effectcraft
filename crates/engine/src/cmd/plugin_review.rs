@@ -4,7 +4,7 @@
 //! enabled or run, and every reply says `enabled: false`. EffectCraft keeps no plugin runtime of
 //! its own; the retired WebAssembly loader, Plug-in Library and effect helpers have no fallback.
 //!
-//! Beacon, Grade and Formation require user consent for one layer.
+//! Beacon, Drift, Grade and Formation require user consent for one layer.
 //!
 //! 1. Effect ▸ Plugin Package… (`plugin.package.open`) opens the dialog; the user picks a
 //!    `.craftplugin` file in the native chooser ([`Session::plugin_review_import_file`]) or
@@ -167,6 +167,7 @@ fn reviewed_controls(reviewed: Settings, look: &LayerLook) -> std::result::Resul
 fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, field: Option<&Field>) -> std::result::Result<Uid, String> {
     let (effect, motion) = match look.settings {
         Settings::Grade { .. } => ("ec.color.lumetri", None),
+        Settings::Drift(p) => (effectcraft_effects::drift::ID, Some(p.motion(field)?)),
         Settings::Beacon { .. } => (effectcraft_effects::beacon::ID, field.map(effectcraft_effects::beacon::motion).transpose()?),
         _ => return Err("Choose a layer effect package.".into()),
     };
@@ -186,7 +187,18 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, fie
     let same = fx.groups().filter(|g| g.match_id == spec.id).count();
     let name = if same == 0 { spec.name.to_string() } else { format!("{} {}", spec.name, same.saturating_add(1)) };
     let mut g = effectcraft_effects::instantiate(spec, &mut Ids(&mut next), &name, size);
-    if let Settings::Grade { contrast, saturation, strength } = look.settings {
+    if let Settings::Drift(p) = look.settings {
+        let [r, gc, b] = p.color.map(f64::from);
+        for (id, value) in [
+            ("seed", Param::Scalar(f64::from(p.seed))),
+            ("count", Param::Scalar(p.count as f64)),
+            ("speed", Param::Scalar(f64::from(p.speed))),
+            ("drag", Param::Scalar(f64::from(p.drag))),
+            ("tint", Param::Color([r, gc, b, 1.0])),
+        ] {
+            g.prop_mut(id).ok_or_else(|| format!("Drift is missing control {id}."))?.value = value;
+        }
+    } else if let Settings::Grade { contrast, saturation, strength } = look.settings {
         let text = Grade::bake(field, contrast, saturation, strength)?.cube();
         g.prop_mut("basicCorrection/inputLut").ok_or("Missing Input LUT.")?.value = Param::Enum(1);
         g.prop_mut("basicCorrection/inputLutFile").ok_or("Missing embedded LUT control.")?.value = Param::Str(text);
@@ -195,10 +207,24 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, fie
             g.prop_mut(id).ok_or_else(|| format!("Beacon is missing control {id}."))?.value = value;
         }
     }
-    if let Some(samples) = &motion {
+    let time_at = |i: usize| Tick((i128::from(start.0) + (i128::from(end.0) - i128::from(start.0)) * i as i128 / 64) as i64);
+    if let (Settings::Drift(_), Some(curve)) = (look.settings, &motion) {
+        for (channel, id) in ["age", "size", "intensity"].into_iter().enumerate() {
+            let prop = g.prop_mut(id).ok_or("Missing Drift animation control.")?;
+            prop.value = Param::Scalar(f64::from(curve[0][channel]));
+            if curve.iter().all(|p| p[channel] == curve[0][channel]) {
+                continue;
+            }
+            for (i, sample) in curve.iter().enumerate() {
+                let mut key = Keyframe::new(time_at(i), Param::Scalar(f64::from(sample[channel])));
+                key.spatial_auto = false;
+                set_key(&mut prop.keys, key);
+            }
+        }
+    } else if let Some(samples) = &motion {
         let Settings::Beacon { intensity, .. } = look.settings else { return Err("Choose a Beacon package.".into()) };
         for (i, &[x, y, gain]) in samples.iter().enumerate() {
-            let time = Tick((i128::from(start.0) + (i128::from(end.0) - i128::from(start.0)) * i as i128 / 64) as i64);
+            let time = time_at(i);
             let point = [x, y].map(f64::from);
             let position = std::array::from_fn(|c| (point[c] + look.light[c] - LayerLook::DEFAULT_LIGHT[c]).clamp(0.0, 1.0) * size[c]);
             for (id, value) in [("lightPosition", Param::Vec2(position)), ("intensity", Param::Scalar(f64::from(intensity * gain)))] {
@@ -252,6 +278,10 @@ impl Session {
         self.plugin_review.import(Reference::Beacon.bundled())
     }
 
+    pub fn plugin_review_import_bundled_drift(&mut self) -> std::result::Result<Status, String> {
+        self.plugin_review.import(Reference::Drift.bundled())
+    }
+
     pub fn plugin_review_import_bundled_grade(&mut self) -> std::result::Result<Status, String> {
         self.plugin_review.import(Reference::Grade.bundled())
     }
@@ -263,9 +293,10 @@ impl Session {
     /// Offer only operations with an editable native result.
     pub fn plugin_layer_offer(&self) -> std::result::Result<Offer, String> {
         use effectcraft_project::{ColorEngine, ColorSpace, HdrMode};
-        let package = self
-            .plugin_review
-            .offer_one_of(&[Reference::Beacon, Reference::Grade, Reference::Formation], Capabilities { field_v1: true, sliders: true, ..Default::default() })?;
+        let package = self.plugin_review.offer_one_of(
+            &[Reference::Beacon, Reference::Grade, Reference::Formation, Reference::Drift],
+            Capabilities { field_v1: true, sliders: true, ..Default::default() },
+        )?;
         if matches!(package.settings, Settings::Formation(_))
             && self.active_comp().is_none_or(|comp| comp.renderer != effectcraft_project::Renderer::Advanced3D)
         {
@@ -389,7 +420,12 @@ impl Session {
                 })
                 .map_err(|e| e.to_string());
         }
-        let label = if matches!(look.settings, Settings::Grade { .. }) { "Apply Color Grade" } else { "Apply Beacon" };
+        let label = match look.settings {
+            Settings::Grade { .. } => "Apply Color Grade",
+            Settings::Drift(_) => "Apply Drift",
+            Settings::Beacon { .. } => "Apply Beacon",
+            _ => return Err("Choose a layer effect package.".into()),
+        };
         self.edit(label, None, |project, state| {
             let uid = add_effect(project, &target, look, field.as_ref()).map_err(crate::EngineError::Other)?;
             state.selected_props = vec![(target.layer, uid)];

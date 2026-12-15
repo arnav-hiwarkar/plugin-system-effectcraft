@@ -30,6 +30,7 @@ mod distort;
 mod distort2;
 mod distort3;
 pub mod distort4;
+pub mod drift;
 pub mod face_track;
 pub mod fidelity;
 mod generate;
@@ -756,6 +757,7 @@ pub fn registry() -> &'static [EffectSpec] {
         v.extend(noise::specs());
         v.extend(generate2::specs());
         v.extend(beacon::specs());
+        v.extend(drift::specs());
         v.extend(distort2::specs());
         v.extend(perspective::specs());
         v.extend(transition::specs());
@@ -812,7 +814,7 @@ pub fn find(id: &str) -> Option<&'static EffectSpec> {
 /// Effects that come from a plugin package: a new one is added only after the user enables the
 /// package for one layer, never from menus, search, presets or `effect.apply`.
 pub fn needs_consent(id: &str) -> bool {
-    id == beacon::ID
+    id == beacon::ID || id == drift::ID
 }
 
 /// Every effect menus, search and `effect.apply` offer: the built-ins ([`registry`]) without

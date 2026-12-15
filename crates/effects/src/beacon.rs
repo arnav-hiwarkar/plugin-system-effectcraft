@@ -120,7 +120,7 @@ fn light(flare: &mut Flare, width: usize, frame: &mut [Px], anchor: (usize, usiz
 }
 
 /// Associated encoded pixel → associated linear light (alpha unchanged).
-fn decode(space: ColorSpace, px: Px) -> Px {
+pub(super) fn decode(space: ColorSpace, px: Px) -> Px {
     let a = px[3];
     if a <= 0.0 {
         return px;
@@ -129,7 +129,7 @@ fn decode(space: ColorSpace, px: Px) -> Px {
 }
 
 /// Associated linear light → associated encoded pixel (alpha unchanged).
-fn encode(space: ColorSpace, px: Px) -> Px {
+pub(super) fn encode(space: ColorSpace, px: Px) -> Px {
     let a = px[3];
     if a <= 0.0 {
         return px;

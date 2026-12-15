@@ -137,6 +137,7 @@ enum Act {
     Bundled,
     Grade,
     Formation,
+    Drift,
     Enable,
     ReviewAgain,
     Reset,
@@ -259,6 +260,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             }
             button(ui, "dialog.pluginPackage.cancel", "Cancel", false, true, Act::Cancel);
             button(ui, "dialog.pluginPackage.bundled", "Use Bundled Beacon", false, true, Act::Bundled);
+            button(ui, "dialog.pluginPackage.drift", "Use Bundled Drift", false, true, Act::Drift);
             button(ui, "dialog.pluginPackage.formation", "Use Bundled Formation", false, true, Act::Formation);
             button(ui, "dialog.pluginPackage.grade", "Use Bundled Grade", false, true, Act::Grade);
             button(ui, "dialog.pluginPackage.choose", "Choose Package...", false, true, Act::Choose);
@@ -278,6 +280,10 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             app.dialog = None;
         }
         Some(Act::Choose) => choose(app),
+        Some(Act::Drift) => {
+            let result = app.session.plugin_review_import_bundled_drift();
+            imported(app, result);
+        }
         Some(Act::Formation) => {
             let result = app.session.plugin_review_import_bundled_formation();
             imported(app, result);
@@ -414,8 +420,22 @@ fn package_rows(ui: &mut egui::Ui, t: &Tokens, offer: &Offer, layer: Option<&str
     });
 }
 
-/// Beacon's native controls over `look`, in the kit's ranges. Returns whether one changed.
+/// Native controls over `look`, in the kit's ranges. Returns whether one changed.
 fn controls(app: &mut EffectcraftApp, ui: &mut egui::Ui, look: &mut LayerLook) -> bool {
+    if let Settings::Drift(p) = &mut look.settings {
+        let mut changed = ui.add(egui::Slider::new(&mut p.seed, 0..=65535).text(tr("Seed"))).changed();
+        changed |= ui.add(egui::Slider::new(&mut p.count, 1..=2048).text(tr("Particles"))).changed();
+        changed |= ui.add(egui::Slider::new(&mut p.speed, 0.0..=1.0).text(tr("Speed"))).changed();
+        changed |= ui.add(egui::Slider::new(&mut p.drag, 0.0..=20.0).text(tr("Drag"))).changed();
+        changed |= ui.add(egui::Slider::new(&mut p.seconds, 0.0..=8.0).text(tr("Simulation seconds"))).changed();
+        changed |= ui.add(egui::Slider::new(&mut p.size, 0.0..=24.0).text(tr("Size"))).changed();
+        changed |= ui.add(egui::Slider::new(&mut p.intensity, 0.0..=8.0).text(tr("Intensity"))).changed();
+        ui.horizontal(|ui| {
+            changed |= crate::color_picker::srgb_color_button(ui, &mut p.color).changed();
+            ui.label(tr("Tint"));
+        });
+        return changed;
+    }
     if let Settings::Formation(layout) = &mut look.settings {
         ui.label(format!("{} {:?} · {}", layout.count, layout.shape, tr("editable 3D layers")));
         let mut changed = ui.add(egui::Slider::new(&mut layout.size, 0.005..=0.5).text(tr("Size"))).changed();
