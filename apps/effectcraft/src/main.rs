@@ -355,29 +355,9 @@ fn install_file_dialogs(app: &mut EffectcraftApp) -> Option<std::sync::mpsc::Rec
     }
 }
 
-/// External effect helpers are native programs, so they start at launch only when the user opts
-/// in with `EFFECTCRAFT_HELPERS=1`: an environment variable, outside the settings folder, so
-/// writing there alone can't run code at launch. Otherwise Effect ▸ Scan for Effect Helpers
-/// starts them.
-fn start_helpers_if_opted_in(session: &mut effectcraft_engine::Session) {
-    // A Nightly session starts no external helper from an inherited environment variable: the
-    // Launcher owns that session, and a stable shell's opt-in must not reach it.
-    if !stable_services() || session.helpers.is_none() || std::env::var_os("EFFECTCRAFT_HELPERS").is_none_or(|v| v != "1") {
-        return;
-    }
-    match session.execute("effect.helpers.scan", json!({})) {
-        Ok(r) => {
-            for e in r["errors"].as_array().into_iter().flatten() {
-                log::warn!("effect helpers: {}", e.as_str().unwrap_or("error"));
-            }
-        }
-        Err(e) => log::warn!("effect helpers: {e}"),
-    }
-}
-
 /// Run a normal desktop launch: install logging and the panic hook, parse arguments (`--version` exits before the
 /// session log is attached), scan fonts, honor the launch guard's backend choice and open the eframe window.
-/// Builds the session, loads settings, plugins, the requested project/media and the optional control server, then
+/// Builds the session, loads settings, the requested project/media and the optional control server, then
 /// reports startup failure through `startup_failed`. Returns the event loop's result.
 fn main() -> eframe::Result {
     // This program's own crash-reporter helper re-runs it with no profile tokens, so its mode is
@@ -577,26 +557,12 @@ fn run_desktop(reporter: &crash_report::Shutdown, arguments: &[std::ffi::OsStrin
             // Settings, shortcut presets and the crash-recovery sentinel live in the platform
             // config directory. Agent-driven runs (`--control`) skip crash recovery.
             if let Some(dir) = effectcraft_host::config_dir() {
-                // WebAssembly effect plug-ins in <config>/Plug-ins load before the menus are built.
-                let plugins = dir.join(effectcraft_engine::commands::PLUGINS_DIR);
-                if plugins.is_dir() {
-                    let _ = session.execute("effect.plugins.load", json!({"folder": plugins.to_string_lossy()}));
-                    // Packages installed from the Plug-in Library (<config>/Plug-ins/Library).
-                    // Each package that fails to load is logged by the library itself.
-                    if let Err(e) = session.execute("library.loadInstalled", json!({})) {
-                        log::warn!("plug-in library: {e}");
-                    }
-                }
-                start_helpers_if_opted_in(&mut session);
                 session.config = Some(std::sync::Arc::new(effectcraft_engine::config::DirConfig::new(dir)));
             }
             session.load_settings();
             // Fit the window to its monitor, or put it back where it was (still hidden).
             let saved_window = session.config.as_deref().and_then(window::load);
             let opened = cc.winit_window().map(|w| window::restore(w, saved_window));
-            // Scripts in Scripts/Startup run before a project opens (a failing one is reported in
-            // a toast).
-            let _ = session.execute("file.runStartupScripts", json!({}));
             let recovery = if control_port.is_none() { session.begin_recovery() } else { None };
             let project = files.iter().find(|f| is_project_file(f)).cloned();
             if let Some(p) = project {
@@ -859,12 +825,9 @@ impl eframe::App for Desktop {
             // `run_native`, so the session record is finished here too (once, whichever runs first).
             let shown = self.unclean_notice_shown.load(std::sync::atomic::Ordering::Relaxed);
             nightly_session::finish_once(&self.nightly_session, shown);
-            effectcraft_host::stop_helpers();
             if let Some((file, token)) = &self.control_token_file {
                 craft_control::auth::remove_token_file(file, token);
             }
-            // Scripts in Scripts/Shutdown run with the project closed.
-            let _ = self.app.session.execute("file.runShutdownScripts", json!({}));
         }) {
             log::warn!("could not mark crash reporter clean after teardown: {error}");
         }

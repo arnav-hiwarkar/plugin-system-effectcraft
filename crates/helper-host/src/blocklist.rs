@@ -11,7 +11,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-use crate::client::lock;
+use crate::lock;
 
 /// Crashes after which an effect is blocked.
 pub const CRASH_LIMIT: u32 = 3;

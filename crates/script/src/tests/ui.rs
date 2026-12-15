@@ -258,30 +258,20 @@ fn sample_scripts_and_installing() {
     s.execute("scriptui.click", json!({"widget": "ok"})).unwrap();
     let names = layer_names(&s);
     assert!(names.contains(&"Shot_B 1".to_string()) && names.contains(&"Shot_A 2".to_string()), "{names:?}");
-    // Install a script and a ScriptUI panel (they live in the settings store).
+    // Install a script (it lives in the settings store); ScriptUI panels no longer install.
     let dir = std::env::temp_dir().join(format!("ec-scripts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("Hello.jsx");
     std::fs::write(&file, "writeLn('hello from ' + $.fileName); 42").unwrap();
     s.execute("file.installScript", json!({"path": file.to_string_lossy()})).unwrap();
     let panel = dir.join("Mini Panel.jsx");
-    std::fs::write(&panel, "var p = this; p.add('button', undefined, 'Go').onClick = function () { writeLn('go'); }; p.layout.layout(true);").unwrap();
-    s.execute("file.installScriptUIPanel", json!({"path": panel.to_string_lossy()})).unwrap();
+    std::fs::write(&panel, "this.add('button', undefined, 'Go');").unwrap();
+    assert!(s.execute("file.installScriptUIPanel", json!({"path": panel.to_string_lossy()})).is_err());
     let list = s.execute("file.scripts.list", json!({})).unwrap();
     assert!(list.as_array().unwrap().iter().any(|e| e["name"] == "Hello.jsx" && e["source"] == "installed" && e["panel"] == false));
-    assert!(list.as_array().unwrap().iter().any(|e| e["name"] == "Mini Panel.jsx" && e["panel"] == true));
+    assert!(!list.as_array().unwrap().iter().any(|e| e["name"] == "Mini Panel.jsx"));
     let r = s.execute("file.runScript", json!({"name": "Hello.jsx"})).unwrap();
     assert_eq!(r["result"], 42);
-    // Window ▸ Mini Panel.jsx: a dockable panel; `this` is the panel.
-    let r = s.execute("window.scriptPanel", json!({"name": "Mini Panel.jsx"})).unwrap();
-    let wid = r["window"].as_u64().unwrap();
-    let w = s.script_ui.window(wid as u32).unwrap().clone();
-    assert_eq!((w.kind, w.title.as_str()), (WindowKind::Panel, "Mini Panel"));
-    let r = s.execute("scriptui.click", json!({"window": wid, "widget": "Go"})).unwrap();
-    assert_eq!(r["output"], "go");
-    // Opening it again brings the same panel forward.
-    let r = s.execute("window.scriptPanel", json!({"name": "Mini Panel.jsx"})).unwrap();
-    assert_eq!(r["window"], wid);
     // The sample panel docks too, and works.
     let r = s.execute("window.scriptPanel", json!({"name": "Layer Tools.jsx"})).unwrap();
     let tools = r["window"].as_u64().unwrap();
@@ -290,7 +280,6 @@ fn sample_scripts_and_installing() {
     s.execute("scriptui.click", json!({"window": tools, "widget": "Null at Centroid"})).unwrap();
     assert_eq!(s.active_comp().unwrap().layers.len(), before + 1);
     s.execute("scriptui.close", json!({"window": tools})).unwrap();
-    s.execute("scriptui.close", json!({"window": wid})).unwrap();
     assert!(s.execute("file.installScript", json!({"path": "/nope/x.txt"})).is_err());
     s.execute("file.uninstallScript", json!({"name": "Hello.jsx"})).unwrap();
     assert!(s.execute("file.runScript", json!({"name": "Hello.jsx"})).is_err());

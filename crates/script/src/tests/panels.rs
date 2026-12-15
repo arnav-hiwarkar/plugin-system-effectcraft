@@ -1,6 +1,7 @@
-//! ScriptUI Panels, as in After Effects: scripts in the user's `Scripts/ScriptUI Panels` folder
-//! (in the settings folder) are listed at the bottom of the Window menu, open as dockable panels
-//! with `this` = the panel, and the panels open when the app quits open again at the next launch.
+//! ScriptUI panels: the bundled panels are listed at the bottom of the Window menu, open as
+//! dockable panels with `this` = the panel, and the panels open when the app quits open again at
+//! the next launch. The user's `Scripts/ScriptUI Panels` folder is a retired extension path:
+//! scripts there are neither listed nor run, and their files stay untouched.
 
 use std::sync::Arc;
 
@@ -28,23 +29,35 @@ fn remembered(store: &MemoryConfig) -> serde_json::Value {
 }
 
 #[test]
-fn a_panel_dropped_in_the_folder_is_listed_and_opens_as_a_panel() {
+fn a_panel_dropped_in_the_retired_folder_stays_inert() {
     let store = Arc::new(MemoryConfig::default());
-    store.write(&format!("{PANELS_DIR}/Hello Panel.jsx"), PANEL).unwrap();
-    // Not a script: not listed.
-    store.write(&format!("{PANELS_DIR}/notes.txt"), "x").unwrap();
+    for name in ["Hello Panel.jsx", "Motion Kit/Animate.jsx"] {
+        store.write(&format!("{PANELS_DIR}/{name}"), PANEL).unwrap();
+    }
     let mut s = session(&store);
     let cx = effectcraft_engine::menus::DynCtx::default();
     let (entries, _) = effectcraft_engine::menus::dynamic(&s, "scriptPanels", &cx);
     let names: Vec<&str> = entries.iter().map(|e| e.label.as_str()).collect();
-    assert!(names.contains(&"Hello Panel.jsx") && !names.contains(&"notes.txt"), "{names:?}");
-    let e = entries.iter().find(|e| e.label == "Hello Panel.jsx").unwrap();
-    assert_eq!((e.command.as_str(), &e.params), ("window.scriptPanel", &json!({"name": "Hello Panel.jsx"})));
-    let r = s.execute("window.scriptPanel", json!({"name": "Hello Panel.jsx"})).unwrap();
+    assert!(names.contains(&"Layer Tools.jsx"), "the bundled panels stay: {names:?}");
+    let list = s.execute("file.scripts.list", json!({})).unwrap();
+    for name in ["Hello Panel.jsx", "Motion Kit/Animate.jsx"] {
+        assert!(!names.iter().any(|n| n.ends_with(name.rsplit('/').next().unwrap_or(name))), "{name} listed: {names:?}");
+        assert!(!list.as_array().unwrap().iter().any(|e| e["name"] == name), "{name}: {list}");
+        assert!(s.execute("window.scriptPanel", json!({"name": name})).is_err(), "{name} opened");
+        assert!(panel_window(&s, name).is_none());
+        assert_eq!(store.read(&format!("{PANELS_DIR}/{name}")).as_deref(), Some(PANEL), "{name}: the file stays");
+    }
+    assert!(s.drain_events().iter().all(|e| !matches!(e, effectcraft_engine::Event::Frontend { command, .. } if command == "window.scriptPanel")));
+}
+
+#[test]
+fn open_bundled_panels_open_again_at_the_next_launch() {
+    let store = Arc::new(MemoryConfig::default());
+    let mut s = session(&store);
+    let r = s.execute("window.scriptPanel", json!({"name": "Layer Tools.jsx"})).unwrap();
     let id = r["window"].as_u64().unwrap() as u32;
     let w = s.script_ui.window(id).unwrap();
-    assert_eq!((w.kind, w.title.as_str()), (WindowKind::Panel, "Hello Panel"));
-    assert_eq!(w.root.children[0].text, "Hello from a panel");
+    assert_eq!((w.kind, w.title.as_str()), (WindowKind::Panel, "Layer Tools"));
     // Frontends dock it (`window.scriptPanel {window}` for the UI).
     let events = s.drain_events();
     assert!(
@@ -52,61 +65,29 @@ fn a_panel_dropped_in_the_folder_is_listed_and_opens_as_a_panel() {
             .iter()
             .any(|e| matches!(e, effectcraft_engine::Event::Frontend { command, params } if command == "window.scriptPanel" && params["window"] == id))
     );
-}
-
-#[test]
-fn open_panels_open_again_at_the_next_launch() {
-    let store = Arc::new(MemoryConfig::default());
-    store.write(&format!("{PANELS_DIR}/Hello Panel.jsx"), PANEL).unwrap();
-    let mut s = session(&store);
-    s.execute("window.scriptPanel", json!({"name": "Hello Panel.jsx"})).unwrap();
-    s.execute("window.scriptPanel", json!({"name": "Layer Tools.jsx"})).unwrap();
-    assert_eq!(remembered(&store), json!({"open": ["Hello Panel.jsx", "Layer Tools.jsx"]}));
-    // Quit with both open; the next launch opens them again.
+    assert_eq!(remembered(&store), json!({"open": ["Layer Tools.jsx"]}));
+    // Quit with it open; the next launch opens it again.
     drop(s);
     let mut s = session(&store);
     let r = s.execute("window.restoreScriptPanels", json!({})).unwrap();
-    assert_eq!(r, json!({"opened": ["Hello Panel.jsx", "Layer Tools.jsx"], "failed": []}));
-    assert!(panel_window(&s, "Hello Panel.jsx").is_some() && panel_window(&s, "Layer Tools.jsx").is_some());
+    assert_eq!(r, json!({"opened": ["Layer Tools.jsx"], "failed": []}));
     // Closing a panel (its tab) forgets it.
     let id = panel_window(&s, "Layer Tools.jsx").unwrap();
     s.execute("scriptui.close", json!({"window": id})).unwrap();
-    assert_eq!(remembered(&store), json!({"open": ["Hello Panel.jsx"]}));
-    // A panel whose script was removed, or that fails, is reported and forgotten; the others open.
-    store.write(OPEN_PANELS_FILE, &json!({"open": ["Gone.jsx", "Broken.jsx", "Hello Panel.jsx"]}).to_string()).unwrap();
-    store.write(&format!("{PANELS_DIR}/Broken.jsx"), "throw new Error('nope');").unwrap();
+    assert_eq!(remembered(&store), json!({"open": []}));
+    // A remembered panel from the retired folder is reported and forgotten, its file kept; the
+    // bundled one opens.
+    store.write(&format!("{PANELS_DIR}/Hello Panel.jsx"), PANEL).unwrap();
+    store.write(OPEN_PANELS_FILE, &json!({"open": ["Gone.jsx", "Hello Panel.jsx", "Layer Tools.jsx"]}).to_string()).unwrap();
     let mut s = session(&store);
     let r = s.execute("window.restoreScriptPanels", json!({})).unwrap();
-    assert_eq!(r["opened"], json!(["Hello Panel.jsx"]));
+    assert_eq!(r["opened"], json!(["Layer Tools.jsx"]));
     let failed: Vec<&str> = r["failed"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
-    assert_eq!(failed, ["Gone.jsx", "Broken.jsx"]);
-    assert_eq!(remembered(&store), json!({"open": ["Hello Panel.jsx"]}));
+    assert_eq!(failed, ["Gone.jsx", "Hello Panel.jsx"]);
+    assert_eq!(remembered(&store), json!({"open": ["Layer Tools.jsx"]}));
+    assert_eq!(store.read(&format!("{PANELS_DIR}/Hello Panel.jsx")).as_deref(), Some(PANEL));
     // A corrupt list opens nothing (and is no error).
     store.write(OPEN_PANELS_FILE, "{not json").unwrap();
     let mut s = session(&store);
     assert_eq!(s.execute("window.restoreScriptPanels", json!({})).unwrap(), json!({"opened": [], "failed": []}));
-}
-
-/// A panel in a subfolder (Window ▸ Motion Kit ▸ Animate.jsx) is `Motion Kit/Animate.jsx`: it opens
-/// titled after its file and opens again at the next launch.
-#[test]
-fn a_panel_in_a_subfolder_opens_and_opens_again_at_the_next_launch() {
-    let store = Arc::new(MemoryConfig::default());
-    store.write(&format!("{PANELS_DIR}/Motion Kit/Animate.jsx"), PANEL).unwrap();
-    let mut s = session(&store);
-    let list = s.execute("file.scripts.list", json!({})).unwrap();
-    assert!(list.as_array().unwrap().iter().any(|e| e["name"] == "Motion Kit/Animate.jsx" && e["panel"] == true), "{list}");
-    let r = s.execute("window.scriptPanel", json!({"name": "Motion Kit/Animate.jsx"})).unwrap();
-    let w = s.script_ui.window(r["window"].as_u64().unwrap() as u32).unwrap();
-    assert_eq!((w.kind, w.title.as_str()), (WindowKind::Panel, "Animate"));
-    assert_eq!(remembered(&store), json!({"open": ["Motion Kit/Animate.jsx"]}));
-    // A saved name that leaves the folder, or goes two folders deep, fails and is forgotten.
-    store.write(OPEN_PANELS_FILE, &json!({"open": ["../Top.jsx", "Motion Kit/Animate.jsx", "a/b/c.jsx"]}).to_string()).unwrap();
-    drop(s);
-    let mut s = session(&store);
-    let r = s.execute("window.restoreScriptPanels", json!({})).unwrap();
-    assert_eq!(r["opened"], json!(["Motion Kit/Animate.jsx"]));
-    assert_eq!(r["failed"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect::<Vec<_>>(), ["../Top.jsx", "a/b/c.jsx"]);
-    assert!(panel_window(&s, "Motion Kit/Animate.jsx").is_some());
-    assert_eq!(remembered(&store), json!({"open": ["Motion Kit/Animate.jsx"]}));
 }

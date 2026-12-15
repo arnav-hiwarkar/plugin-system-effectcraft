@@ -636,13 +636,6 @@ pub(crate) fn run_js_named(s: &mut Session, code: &str, name: &str) -> Result<Va
     report_js(s, name, out)
 }
 
-/// Run the code of the script file at `path` (its `#include`s and `$.fileName` use that path),
-/// reported under its file name `name` (Startup and Shutdown scripts).
-pub(crate) fn run_js_file(s: &mut Session, code: &str, path: &str, name: &str) -> Result<Value> {
-    let out = run_js(s, code, path, false)?;
-    report_js(s, name, out)
-}
-
 /// Run JavaScript through the session's scripting engine.
 fn run_js(s: &mut Session, code: &str, name: &str, console: bool) -> Result<Value> {
     let runner = s.script.ok_or_else(|| EngineError::Other("JavaScript scripting is not available in this build".into()))?;

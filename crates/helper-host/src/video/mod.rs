@@ -159,15 +159,4 @@ mod tests {
         assert_eq!(bundle_helpers(Path::new("/opt/effectcraft/bin")), None);
         assert_eq!(bundle_helpers(Path::new("/opt/MacOS")), None);
     }
-
-    #[test]
-    fn effect_helper_scans_skip_the_video_helper() {
-        let dir = scratch("scan");
-        let effect = dir.join(if cfg!(windows) { "effectcraft-helper-ofx.exe" } else { "effectcraft-helper-ofx" });
-        std::fs::write(&effect, b"").unwrap();
-        std::fs::write(dir.join(program_file_name()), b"").unwrap();
-        assert_eq!(crate::find_helpers(std::slice::from_ref(&dir)), vec![effect.clone()]);
-        assert!(crate::find_helpers(&[dir.join(program_file_name())]).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

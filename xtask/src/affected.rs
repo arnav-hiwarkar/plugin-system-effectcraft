@@ -615,7 +615,7 @@ mod tests {
             (&["docs/gaps.md", "crates/svg/Cargo.toml"], true),
             // a manifest that is no member's (a fixture, an example outside the workspace) is just a file
             (&["crates/svg/tests/fixtures/Cargo.toml"], false),
-            (&["examples/plugins/posterize-bands/Cargo.toml"], false),
+            (&["examples/outside/Cargo.toml"], false),
             (&["crates/time/Cargo.toml.orig"], false),
             (&["crates/time/src/lib.rs"], false),
         ];

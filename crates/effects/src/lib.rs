@@ -57,7 +57,6 @@ pub mod ocio_config;
 pub mod paint;
 mod perspective;
 mod perspective2;
-pub mod plugin;
 pub mod psim;
 pub mod puppet;
 pub mod roto;
@@ -801,31 +800,20 @@ pub fn registry() -> &'static [EffectSpec] {
     })
 }
 
-/// A built-in effect or a registered plug-in by id.
+/// A built-in effect by id. Ids from retired plug-in systems find nothing: their saved
+/// occurrences stay in the project, inert, and `file.findMissing` lists them.
 pub fn find(id: &str) -> Option<&'static EffectSpec> {
-    registry().iter().find(|s| s.id == id).or_else(|| plugin::plugins().into_iter().find(|s| s.id == id))
+    registry().iter().find(|s| s.id == id)
 }
 
-/// Every effect: the built-ins ([`registry`]) and the registered plug-ins
-/// ([`plugin::register_plugin`]), sorted by category then name.
+/// Every effect: the built-ins ([`registry`]).
 pub fn all() -> Vec<&'static EffectSpec> {
-    let plugins = plugin::plugins();
-    let mut v: Vec<&'static EffectSpec> = registry().iter().collect();
-    if !plugins.is_empty() {
-        v.extend(plugins);
-        v.sort_by(|a, b| a.category.cmp(b.category).then(a.name.cmp(b.name)));
-    }
-    v
+    registry().iter().collect()
 }
 
-/// Effects & Presets categories: [`CATEGORIES`] then the plug-ins' own, alphabetically.
+/// Effects & Presets categories: [`CATEGORIES`].
 pub fn categories() -> Vec<&'static str> {
-    let mut v: Vec<&'static str> = CATEGORIES.to_vec();
-    let mut extra: Vec<&'static str> = plugin::plugins().iter().map(|s| s.category).filter(|c| !CATEGORIES.contains(c)).collect();
-    extra.sort_unstable();
-    extra.dedup();
-    v.extend(extra);
-    v
+    CATEGORIES.to_vec()
 }
 
 /// Legacy display names accepted for saved scripts and searches. Never display these as
@@ -1296,7 +1284,7 @@ pub const TIME_DEPENDENT: &[&str] = &[
 pub fn is_time_dependent(id: &str) -> bool {
     // Simulations replay from layer time 0, so every frame differs even when the defaults
     // happen to look static at the test's two sample times.
-    id.starts_with("ec.sim.") || TIME_DEPENDENT.contains(&id) || (!id.starts_with("ec.") && plugin::reads_other_times(id))
+    id.starts_with("ec.sim.") || TIME_DEPENDENT.contains(&id)
 }
 
 /// Does effect `id` read its own parameters at earlier times (the stepped particle systems sample
@@ -1329,40 +1317,6 @@ pub(crate) fn run_fx(id: &str, vals: &[(&str, Value)], img: Image, time: f64, en
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn plugin_parameter_limit_depends_on_manifest_api() {
-        use plugin::{PluginManifest, PluginParam, PluginParamKind};
-
-        let mut manifest = PluginManifest {
-            api: 2,
-            id: "org.example.many_parameters".into(),
-            name: "Many Parameters".into(),
-            category: "Test".into(),
-            version: String::new(),
-            author: String::new(),
-            description: String::new(),
-            params: Vec::new(),
-        };
-        let param = |index| PluginParam {
-            id: format!("control_{index}"),
-            name: format!("Control {index}"),
-            group: String::new(),
-            kind: PluginParamKind::Checkbox { default: false },
-        };
-        manifest.params.extend((0..1029).map(param));
-        assert!(manifest.validate().is_ok());
-        manifest.params.extend((1029..4096).map(param));
-        assert!(manifest.validate().is_ok());
-        manifest.params.push(param(4096));
-        assert!(manifest.validate().unwrap_err().contains("at most 4096"));
-
-        manifest.api = 1;
-        manifest.params.truncate(257);
-        assert!(manifest.validate().unwrap_err().contains("at most 256"));
-        manifest.params.pop();
-        assert!(manifest.validate().is_ok());
-    }
 
     /// #1938: Corner Pin's growth spans the pinned quad, and past the side cap or the pixel
     /// budget it is cut by one factor instead of being dropped.

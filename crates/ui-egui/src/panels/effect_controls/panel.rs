@@ -86,7 +86,7 @@ struct EffectHdr<'a> {
     layer_id: u64,
 }
 
-fn paint_header_name(app: &mut EffectcraftApp, ui: &mut egui::Ui, bp: &egui::Painter, h: &EffectHdr, effect: &str, name_area: Rect) {
+fn paint_header_name(app: &mut EffectcraftApp, bp: &egui::Painter, h: &EffectHdr, name_area: Rect) {
     let painter = bp.with_clip_rect(name_area);
     let mut at = pos2(h.tw.max.x + 6.0, h.r.center().y);
     if h.missing {
@@ -98,9 +98,6 @@ fn paint_header_name(app: &mut EffectcraftApp, ui: &mut egui::Ui, bp: &egui::Pai
     let visible = name.intersect(name_area);
     if visible.is_positive() {
         app.auto.add(&format!("effectControls.effect.{}.name", h.g.uid), visible, &h.g.name);
-    }
-    if !h.missing {
-        render_error_mark(app, ui, bp, effect, h.g, pos2(name.max.x + 8.0, h.r.center().y));
     }
 }
 
@@ -221,17 +218,6 @@ fn drop_payload(ui: &egui::Ui, rect: Rect, p: &egui::Painter, t: &Tokens, layer_
             egui::DragAndDrop::clear_payload(&ctx);
         }
     }
-}
-
-/// A plug-in effect whose last render failed (an effect helper that stopped, ...): a warning sign
-/// at `at`, after the effect's name, with the message on hover. The frame shows the input as is.
-fn render_error_mark(app: &mut EffectcraftApp, ui: &mut egui::Ui, bp: &egui::Painter, effect: &str, g: &PropGroup, at: egui::Pos2) {
-    let Some(err) = effectcraft_engine::effects::plugin::plugin_error(effect) else { return };
-    let wr = bp.text(at, Align2::LEFT_CENTER, "⚠", Tokens::semibold(12.0), app.tokens.warning);
-    let resp = ui.interact(wr.expand(2.0), egui::Id::unique(("ec-fx-error", g.uid)), Sense::hover());
-    app.auto.add(&format!("effectControls.effect.{}.error", g.uid), wr, &err);
-    resp.on_hover_text(err);
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
 }
 
 /// Reserve the Edit button in a Dropdown Menu Control header and open a draft for its own
@@ -397,7 +383,7 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
         if let Some(value) = editing.as_ref().cloned() {
             rename_field(app, ui, &hdr_cx, value, &mut actions);
         } else {
-            paint_header_name(app, ui, &bp, &hdr_cx, effect, name_area);
+            paint_header_name(app, &bp, &hdr_cx, name_area);
         }
         let rresp = ui.interact(reset, egui::Id::unique(("ec-reset", g.uid)), Sense::click());
         bp.text(reset.center(), Align2::CENTER_CENTER, crate::i18n::tr("Reset"), Tokens::ui(11.5), if rresp.hovered() { t.hot_text } else { t.text_dim });

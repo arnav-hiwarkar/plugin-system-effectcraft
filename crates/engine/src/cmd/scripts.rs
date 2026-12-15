@@ -1,15 +1,15 @@
 //! File ▸ Scripts and ScriptUI.
 //!
 //! * **Installed scripts** live in the settings store under `Scripts/` (File ▸ Scripts ▸ Install
-//!   Script File…) and `Scripts/ScriptUI Panels/` (Install ScriptUI Panel…), next to the
-//!   settings on the desktop, so dropping `.jsx` files in those folders works too. File ▸ Scripts
-//!   lists them with the bundled sample scripts and extensions ([`BUNDLED`]) and runs them by name; ScriptUI
-//!   panels appear at the bottom of the Window menu and open as dockable panels
-//!   (`window.scriptPanel`), running with `this` = the panel as in After Effects. A subfolder of
-//!   either folder (one level) is a submenu named after it; its scripts are named `Folder/File.jsx`.
-//! * **Startup and Shutdown scripts** in `Scripts/Startup/` and `Scripts/Shutdown/` run by
-//!   themselves, in alphabetical order: at launch (`file.runStartupScripts`) and as EffectCraft
-//!   quits, after the project is closed (`file.runShutdownScripts`).
+//!   Script File…), next to the settings on the desktop. File ▸ Scripts lists them with the
+//!   bundled sample scripts and extensions ([`BUNDLED`]) and runs them by name, only when the user
+//!   picks one. A subfolder (one level) is a submenu named after it; its scripts are named
+//!   `Folder/File.jsx`. The bundled ScriptUI panels appear at the bottom of the Window menu and
+//!   open as dockable panels (`window.scriptPanel`).
+//! * **Retired extension paths.** Third-party code that installs itself into the app is the Craft
+//!   plugin kit's job: the `Scripts/ScriptUI Panels/` folder is no longer read (installed panels
+//!   neither list nor open) and the `Scripts/Startup/` and `Scripts/Shutdown/` folders no longer
+//!   run. Their files stay where they are, untouched.
 //! * **ScriptUI windows** (`scriptui.*`): list the open script windows, read their control
 //!   trees, click buttons and set values like a user, close them (see [`crate::scriptui`]).
 //! * **Script settings** (`script.settings.*`): After Effects' `app.settings`, string values by
@@ -25,23 +25,15 @@ use crate::{EngineError, Event, Result, Session, cmd, scriptui};
 
 /// The settings-store folders of installed scripts.
 pub const SCRIPTS_DIR: &str = "Scripts";
+/// The retired installed-panel folder: never read, and kept out of File ▸ Scripts' submenus.
 pub const PANELS_DIR: &str = "Scripts/ScriptUI Panels";
-/// The settings-store folders whose scripts run at launch and as EffectCraft quits.
-pub const STARTUP_DIR: &str = "Scripts/Startup";
-pub const SHUTDOWN_DIR: &str = "Scripts/Shutdown";
 /// Commands that run script files or script code (a ScriptUI panel runs its script when it
 /// opens). Scripts and batches can't run them, and confined automation sessions refuse them.
-pub const RUNS_SCRIPTS: &[&str] =
-    &["script.run", "file.runScript", "file.runStartupScripts", "file.runShutdownScripts", "window.scriptPanel", "window.restoreScriptPanels"];
-/// Largest script file the Startup and Shutdown folders run (bytes), as `#include` and
-/// `$.evalFile` allow.
-const MAX_SCRIPT_BYTES: usize = 16 << 20;
-/// Modal dialogs a Shutdown script may open one after another; each closes as if canceled.
-const MAX_SHUTDOWN_DIALOGS: usize = 64;
+pub const RUNS_SCRIPTS: &[&str] = &["script.run", "file.runScript", "window.scriptPanel", "window.restoreScriptPanels"];
 /// [`PANELS_DIR`]'s name in [`SCRIPTS_DIR`]: it holds the panels, so it is not a folder of scripts.
 const PANELS_FOLDER: &str = "ScriptUI Panels";
-/// Subfolders of Scripts that hold scripts the app runs itself (panels; launch and quit, as in
-/// After Effects): never listed as File ▸ Scripts submenus.
+/// Subfolders of Scripts that belonged to retired extension paths (installed panels, launch and
+/// quit scripts): never listed as File ▸ Scripts submenus, so their scripts stay inert.
 const RESERVED_FOLDERS: [&str; 3] = [PANELS_FOLDER, "Startup", "Shutdown"];
 /// The ScriptUI panels open when EffectCraft last quit (settings store), reopened at launch.
 pub const OPEN_PANELS_FILE: &str = "scriptui_panels.json";
@@ -134,7 +126,7 @@ pub const BUNDLED: &[(&str, bool, &str, &str)] = &[
 pub struct ScriptEntry {
     /// File name (`Rename Layers.jsx`), or `Folder/File.jsx` in a subfolder: what commands take.
     pub name: String,
-    /// In the ScriptUI Panels folder: opens as a dockable panel.
+    /// A bundled ScriptUI panel: opens as a dockable panel.
     pub panel: bool,
     /// `installed`, `sample` or `extension` (bundled, see [`BUNDLED`]).
     pub source: &'static str,
@@ -178,18 +170,16 @@ pub(crate) fn windows_unsafe_name(name: &str) -> bool {
     name.contains(':') || name.ends_with(['.', ' ']) || device
 }
 
-/// Installed scripts and panels, then the bundled ones not shadowed by an installed one, by name.
+/// Installed scripts, then the bundled scripts and panels not shadowed by an installed one, by name.
 pub fn scripts(s: &Session) -> Vec<ScriptEntry> {
     let mut v: Vec<ScriptEntry> = vec![];
     if let Some(cfg) = &s.config {
-        for (dir, panel) in [(SCRIPTS_DIR, false), (PANELS_DIR, true)] {
-            // The folder itself, then each subfolder, whose scripts are named `Folder/File.jsx`.
-            let subfolders = cfg.list_dirs(dir).into_iter().map(|f| (format!("{dir}/{f}"), format!("{f}/")));
-            for (folder, prefix) in std::iter::once((dir.to_string(), String::new())).chain(subfolders) {
-                let names = cfg.list(&folder).into_iter().map(|n| format!("{prefix}{n}"));
-                for n in names.filter(|n| is_script(n) && is_script_name(n)) {
-                    v.push(ScriptEntry { name: n, panel, source: "installed" });
-                }
+        // The folder itself, then each subfolder, whose scripts are named `Folder/File.jsx`.
+        let subfolders = cfg.list_dirs(SCRIPTS_DIR).into_iter().map(|f| (format!("{SCRIPTS_DIR}/{f}"), format!("{f}/")));
+        for (folder, prefix) in std::iter::once((SCRIPTS_DIR.to_string(), String::new())).chain(subfolders) {
+            let names = cfg.list(&folder).into_iter().map(|n| format!("{prefix}{n}"));
+            for n in names.filter(|n| is_script(n) && is_script_name(n)) {
+                v.push(ScriptEntry { name: n, panel: false, source: "installed" });
             }
         }
     }
@@ -202,26 +192,21 @@ pub fn scripts(s: &Session) -> Vec<ScriptEntry> {
     v
 }
 
-/// The code of an installed or bundled script / panel.
+/// The code of an installed script or a bundled script / panel.
 pub fn script_code(s: &Session, name: &str, panel: Option<bool>) -> Option<(bool, String)> {
     if !is_script(name) || !is_script_name(name) {
         return None;
     }
-    if let Some(cfg) = &s.config {
-        for (dir, is_panel) in [(SCRIPTS_DIR, false), (PANELS_DIR, true)] {
-            if panel.is_some_and(|p| p != is_panel) {
-                continue;
-            }
-            if let Some(code) = cfg.read(&format!("{dir}/{name}")) {
-                return Some((is_panel, code));
-            }
-        }
+    if panel != Some(true)
+        && let Some(code) = s.config.as_ref().and_then(|cfg| cfg.read(&format!("{SCRIPTS_DIR}/{name}")))
+    {
+        return Some((false, code));
     }
     BUNDLED.iter().find(|(n, p, ..)| *n == name && panel.is_none_or(|w| w == *p)).map(|(_, p, _, c)| (*p, c.to_string()))
 }
 
-fn install(s: &mut Session, p: &Value, panel: bool) -> Result<Value> {
-    let c = if panel { "file.installScriptUIPanel" } else { "file.installScript" };
+fn install(s: &mut Session, p: &Value) -> Result<Value> {
+    let c = "file.installScript";
     let path = str_p(p, "path").ok_or_else(|| bad(c, "missing `path` (a .jsx / .js script)"))?;
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     if !is_script(&name) {
@@ -234,16 +219,11 @@ fn install(s: &mut Session, p: &Value, panel: bool) -> Result<Value> {
     let bytes = s.services.read_file(path).map_err(|e| EngineError::Other(format!("cannot read {path}: {e}")))?;
     let code = String::from_utf8(bytes).map_err(|_| bad(c, "the script is not UTF-8 text"))?;
     let cfg = s.config.clone().ok_or_else(|| EngineError::Other("this session has no settings folder to install scripts into".into()))?;
-    let dir = if panel { PANELS_DIR } else { SCRIPTS_DIR };
-    cfg.write(&format!("{dir}/{name}"), &code).map_err(|e| EngineError::Other(format!("cannot install {name}: {e}")))?;
+    cfg.write(&format!("{SCRIPTS_DIR}/{name}"), &code).map_err(|e| EngineError::Other(format!("cannot install {name}: {e}")))?;
     s.scripts_changed();
     // After Effects asks for a restart; our menus pick it up at once.
-    s.toast(if panel {
-        format!("Installed ScriptUI panel {name}: find it at the bottom of the Window menu")
-    } else {
-        format!("Installed script {name}: find it in File ▸ Scripts")
-    });
-    Ok(json!({"name": name, "panel": panel}))
+    s.toast(format!("Installed script {name}: find it in File ▸ Scripts"));
+    Ok(json!({"name": name, "panel": false}))
 }
 
 fn list(s: &mut Session, _: &Value) -> Result<Value> {
@@ -354,94 +334,10 @@ fn restore_panels(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"opened": opened, "failed": failed}))
 }
 
-/// Run the scripts in `dir` of the settings store one after another, in alphabetical order (case
-/// ignored), as After Effects runs its Startup and Shutdown folders. A script that fails is
-/// reported in a toast and the log and listed in `failed`; the next one still runs. A script waiting in a
-/// modal dialog is listed in `waiting` and goes on when the dialog closes; the next one runs
-/// meanwhile. With `quitting`, no window is left to show a dialog in, so each dialog closes as
-/// if canceled (`show()` returns 2) and the script runs on.
-fn run_folder(s: &mut Session, dir: &str, quitting: bool) -> Value {
-    let mut names: Vec<String> = s.config.as_ref().map(|c| c.list(dir)).unwrap_or_default().into_iter().filter(|n| is_script(n) && is_script_name(n)).collect();
-    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
-    let (mut ran, mut waiting, mut failed) = (vec![], vec![], vec![]);
-    for name in names {
-        let code = match s.config.as_ref().map(|c| c.read_bounded(&format!("{dir}/{name}"), MAX_SCRIPT_BYTES)) {
-            Some(Ok(Some(code))) => code,
-            read => {
-                let why = match read {
-                    Some(Err(e)) => format!(": {e}"),
-                    _ => String::new(),
-                };
-                let error = format!("{name}: cannot read the script{why}");
-                log::warn!("{dir}: {error}");
-                s.events.push(Event::Toast { message: error.clone(), error: true });
-                failed.push(json!({"name": name, "error": error}));
-                continue;
-            }
-        };
-        let is_waiting = |r: &Result<Value>| r.as_ref().is_ok_and(|v| v.get("waiting").and_then(Value::as_bool) == Some(true));
-        // In a settings folder on disk, the script runs as its file, so `#include`, `$.fileName`
-        // and `$.evalFile` find the files beside it.
-        let path = s.config.as_ref().and_then(|c| c.dir()).map(|d| d.join(dir).join(&name).to_string_lossy().into_owned()).unwrap_or_else(|| name.clone());
-        // Windows open before this script runs belong to other scripts, perhaps of the same name.
-        let before: Vec<u32> = s.script_ui.windows.iter().map(|w| w.id).collect();
-        let hosts_before = s.script_ui.task_hosts.clone();
-        let mut r = super::file_more::run_js_file(s, &code, &path, &name);
-        if !quitting {
-            // The Startup script's context: the one that scheduled tasks or holds the windows it
-            // opened (a task scheduled after its dialog closes runs there too).
-            let tasks = s.script_ui.task_hosts.iter().filter(|h| !hosts_before.contains(h)).copied();
-            let windows = s.script_ui.windows.iter().filter(|w| !before.contains(&w.id)).map(|w| w.host);
-            let hosts: Vec<u32> = tasks.chain(windows).collect();
-            for h in hosts {
-                if !s.script_ui.startup_hosts.contains(&h) {
-                    s.script_ui.startup_hosts.push(h);
-                }
-            }
-        }
-        let mut closed = 0;
-        while quitting && closed < MAX_SHUTDOWN_DIALOGS && is_waiting(&r) {
-            let Some(id) = s.script_ui.windows.iter().rev().find(|w| w.modal && w.script == path && !before.contains(&w.id)).map(|w| w.id) else { break };
-            // report_js reports an error the script throws after its dialog closes, as it does for an
-            // error in the script's first run.
-            r = scriptui::close(s, &json!({"window": id})).and_then(|out| super::file_more::report_js(s, &name, out));
-            closed += 1;
-        }
-        match r {
-            Ok(_) if is_waiting(&r) => waiting.push(name),
-            Ok(_) => ran.push(name),
-            Err(e) => {
-                // Also in the log: no frame draws a Shutdown script's toast.
-                log::warn!("{dir}: {e}");
-                failed.push(json!({"name": name, "error": e.to_string()}));
-            }
-        }
-    }
-    json!({"ran": ran, "waiting": waiting, "failed": failed})
-}
-
-/// `file.runStartupScripts`: run the scripts in `Scripts/Startup` (frontends call it once at
-/// launch, before a project opens).
-fn run_startup(s: &mut Session, _: &Value) -> Result<Value> {
-    Ok(run_folder(s, STARTUP_DIR, false))
-}
-
-/// `file.runShutdownScripts`: close the project, then run the scripts in `Scripts/Shutdown`
-/// (frontends call it as the app quits, after the unsaved-changes prompt).
-fn run_shutdown(s: &mut Session, _: &Value) -> Result<Value> {
-    s.replace_project(effectcraft_project::Project::default(), None);
-    // The app is quitting: nothing would show a Shutdown script's file dialog (File.saveDialog…),
-    // so it gets null at once instead of waiting.
-    let answers = std::mem::replace(&mut s.script_ui.answers_file_dialogs, false);
-    let r = run_folder(s, SHUTDOWN_DIR, true);
-    s.script_ui.answers_file_dialogs = answers;
-    Ok(r)
-}
-
 /// Window ▸ `<ScriptUI panel>`: run the panel script (or bring its panel forward).
 fn open_panel(s: &mut Session, p: &Value) -> Result<Value> {
     let c = "window.scriptPanel";
-    let name = str_p(p, "name").ok_or_else(|| bad(c, "missing `name` (a script in the ScriptUI Panels folder)"))?.to_string();
+    let name = str_p(p, "name").ok_or_else(|| bad(c, "missing `name` (a bundled ScriptUI panel)"))?.to_string();
     let file = name.rsplit_once('/').map_or(name.as_str(), |(_, f)| f);
     let title = file.trim_end_matches(".jsx").trim_end_matches(".js").to_string();
     if let Some(w) = s.script_ui.windows.iter().find(|w| w.kind == scriptui::WindowKind::Panel && w.script == name) {
@@ -476,16 +372,7 @@ pub fn specs() -> Vec<CommandSpec> {
             None,
             "{path (.jsx / .js)} → copies it to the Scripts folder; it appears in File ▸ Scripts",
             always,
-            |s, p| install(s, p, false)
-        ),
-        cmd!(
-            "file.installScriptUIPanel",
-            "Install ScriptUI Panel...",
-            ["File", "Scripts"],
-            None,
-            "{path (.jsx / .js)} → copies it to the ScriptUI Panels folder; it appears in the Window menu",
-            always,
-            |s, p| install(s, p, true)
+            install
         ),
         cmd!(
             "file.uninstallScript",
@@ -502,7 +389,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "ScriptUI Panel",
             [],
             None,
-            "{name (a script in the ScriptUI Panels folder, e.g. `Layer Tools.jsx`, or `Folder/Panel.jsx` in a subfolder)} → opens it as a dockable panel",
+            "{name (a bundled ScriptUI panel, e.g. `Layer Tools.jsx`)} → opens it as a dockable panel",
             always,
             open_panel
         ),
@@ -514,24 +401,6 @@ pub fn specs() -> Vec<CommandSpec> {
             "{} → reopens the ScriptUI panels open when EffectCraft last quit (frontends call it at launch) → {opened: [name], failed: [{name, error}]}",
             always,
             restore_panels
-        ),
-        cmd!(
-            "file.runStartupScripts",
-            "Run Startup Scripts",
-            [],
-            None,
-            "{} → runs the scripts in Scripts/Startup in alphabetical order (frontends call it at launch) → {ran: [name], waiting: [name] (in a modal dialog), failed: [{name, error}]}",
-            always,
-            run_startup
-        ),
-        cmd!(
-            "file.runShutdownScripts",
-            "Run Shutdown Scripts",
-            [],
-            None,
-            "{} → closes the project, then runs the scripts in Scripts/Shutdown in alphabetical order (frontends call it as the app quits; their modal dialogs close as if canceled) → {ran: [name], waiting: [name], failed: [{name, error}]}",
-            always,
-            run_shutdown
         ),
         crate::query!("script.settings.get", "Get Script Setting", "{section, key} → {have, value} (app.settings.haveSetting / getSetting)", settings_get),
         cmd!(
@@ -745,15 +614,12 @@ mod tests {
         let list = s.execute("file.scripts.list", json!({})).unwrap();
         let installed: Vec<(&str, bool)> =
             list.as_array().unwrap().iter().filter(|e| e["source"] == "installed").map(|e| (e["name"].as_str().unwrap(), e["panel"] == true)).collect();
-        assert_eq!(installed, [("Tools/Hello.jsx", false), ("Motion Kit/Animate.jsx", true), ("Top.jsx", true)]);
+        // Panels installed in the retired ScriptUI Panels folder are neither listed nor opened.
+        assert_eq!(installed, [("Tools/Hello.jsx", false)]);
         assert_eq!(s.execute("file.runScript", json!({"name": "Tools/Hello.jsx"})).unwrap()["ran"], "hello");
-        // A panel in a folder is titled after its file.
-        let r = s.execute("window.scriptPanel", json!({"name": "Motion Kit/Animate.jsx"})).unwrap();
-        let ran = r["result"]["ran"].as_str().unwrap_or_default();
-        assert!(ran.contains("animate") && ran.contains(r#"__uiDockPanel("Animate")"#), "{r}");
-        assert_eq!(script_code(&s, "Motion Kit/Animate.jsx", Some(true)), Some((true, "animate".to_string())));
-        // A script that is not a panel doesn't open as one.
-        for name in ["Tools/Hello.jsx", "Rename Layers.jsx"] {
+        assert_eq!(script_code(&s, "Motion Kit/Animate.jsx", Some(true)), None);
+        // A script that is not a panel doesn't open as one, nor does a retired installed panel.
+        for name in ["Tools/Hello.jsx", "Rename Layers.jsx", "Motion Kit/Animate.jsx", "Top.jsx"] {
             assert!(bad_params(&s.execute("window.scriptPanel", json!({"name": name}))), "{name}");
         }
         for name in [
@@ -782,26 +648,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A subfolder can be a link to an extension's own folder, outside the settings folder: its
-    /// scripts are listed and run from there, but uninstall never deletes through it.
+    /// A subfolder can be a link to a folder outside the settings folder: its scripts are listed
+    /// and run from there, but uninstall never deletes through it.
     #[cfg(unix)]
     #[test]
     fn uninstall_never_deletes_through_a_linked_subfolder() {
         let (mut s, root) = session_in_tmp("linked");
         std::fs::create_dir_all(root.join("extension")).unwrap();
         std::fs::write(root.join("extension").join("Animate.jsx"), "animate").unwrap();
-        std::os::unix::fs::symlink(root.join("extension"), root.join("settings").join(PANELS_DIR).join("Motion Kit")).unwrap();
+        std::os::unix::fs::symlink(root.join("extension"), root.join("settings").join(SCRIPTS_DIR).join("Motion Kit")).unwrap();
         let list = s.execute("file.scripts.list", json!({})).unwrap();
-        assert!(list.as_array().unwrap().iter().any(|e| e["name"] == "Motion Kit/Animate.jsx" && e["panel"] == true), "{list}");
-        assert_eq!(script_code(&s, "Motion Kit/Animate.jsx", Some(true)), Some((true, "animate".to_string())));
+        assert!(list.as_array().unwrap().iter().any(|e| e["name"] == "Motion Kit/Animate.jsx" && e["panel"] == false), "{list}");
+        assert_eq!(script_code(&s, "Motion Kit/Animate.jsx", None), Some((false, "animate".to_string())));
         let r = s.execute("file.uninstallScript", json!({"name": "Motion Kit/Animate.jsx"}));
         assert!(bad_params(&r), "{r:?}");
         assert!(root.join("extension").join("Animate.jsx").is_file(), "the extension's own file was deleted");
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Window ▸ Motion Kit ▸ Animate.jsx: a subfolder is a submenu named after it, where the folder
-    /// sorts; the entries outside folders stay as they were.
+    /// File ▸ Scripts ▸ Tools ▸ Hello.jsx: a subfolder is a submenu named after it, where the folder
+    /// sorts; the entries outside folders stay as they were. The Window menu lists only the
+    /// bundled panels: panels in the retired ScriptUI Panels folder stay inert.
     #[test]
     fn a_subfolder_is_a_submenu() {
         use crate::menus::{MenuNode, dynamic, dynamic_nodes};
@@ -813,16 +680,7 @@ mod tests {
         let cx = Default::default();
         let item =
             |label: &str, command: &str, name: &str| json!({"type": "item", "label": label, "command": command, "params": {"name": name}, "shortcut": null});
-        let menus = [
-            (
-                "scriptPanels",
-                json!({"type": "submenu", "label": "Motion Kit", "children": [
-                    item("Animate.jsx", "window.scriptPanel", "Motion Kit/Animate.jsx"),
-                    item("Rig.jsx", "window.scriptPanel", "Motion Kit/Rig.jsx"),
-                ]}),
-            ),
-            ("scripts", json!({"type": "submenu", "label": "Tools", "children": [item("Hello.jsx", "file.runScript", "Tools/Hello.jsx")]})),
-        ];
+        let menus = [("scripts", json!({"type": "submenu", "label": "Tools", "children": [item("Hello.jsx", "file.runScript", "Tools/Hello.jsx")]}))];
         for (menu, folder) in menus {
             let (nodes, _) = dynamic_nodes(&s, menu, &cx);
             let (entries, _) = dynamic(&s, menu, &cx);
@@ -840,7 +698,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(labels, ["Ease Presets.jsx", "Layer Tools.jsx", "Motion Kit", "Top.jsx"]);
+        assert_eq!(labels, ["Ease Presets.jsx", "Layer Tools.jsx"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -871,7 +729,7 @@ mod tests {
         s.execute("file.runScript", json!({"path": tool})).unwrap();
         s.execute("file.runScript", json!({"name": "Rename Layers.jsx"})).unwrap();
         std::fs::write(root.join("settings").join(PANELS_DIR).join("Panel.jsx"), "panel").unwrap();
-        s.execute("file.runScript", json!({"name": "Panel.jsx"})).unwrap();
+        assert!(bad_params(&s.execute("file.runScript", json!({"name": "Panel.jsx"}))), "a retired installed panel does not run");
         let (path, name) = (RecentScript::Path(tool.clone()), RecentScript::Name("Rename Layers.jsx".into()));
         assert_eq!(s.prefs.recent_scripts, [name.clone(), path.clone()]);
         let (e, _) = crate::menus::dynamic(&s, "recentScripts", &Default::default());
@@ -908,7 +766,7 @@ mod tests {
         let name = "Rename Layers.jsx";
         std::fs::write(root.join("settings").join(PANELS_DIR).join(name), "panel").unwrap();
         assert!(super::scripts(&s).iter().any(|entry| entry.name == name && !entry.panel));
-        assert!(script_code(&s, name, None).unwrap().0);
+        assert!(!script_code(&s, name, None).unwrap().0, "the retired installed panel is not read");
         let sample = BUNDLED.iter().find(|b| b.0 == name).unwrap().3;
         assert_eq!(s.execute("file.runScript", json!({"name": name})).unwrap()["ran"], sample);
         assert!(super::open_panel_names(&s).is_empty(), "the listed script runs instead of the panel");
@@ -1049,12 +907,11 @@ mod tests {
         let file = root.join("Hello.jsx");
         std::fs::write(&file, "hello").unwrap();
         s.execute("file.installScript", json!({"path": file.to_string_lossy()})).unwrap();
-        s.execute("file.installScriptUIPanel", json!({"path": file.to_string_lossy()})).unwrap();
-        let installed = [root.join("settings").join(SCRIPTS_DIR).join("Hello.jsx"), root.join("settings").join(PANELS_DIR).join("Hello.jsx")];
+        let installed = [root.join("settings").join(SCRIPTS_DIR).join("Hello.jsx")];
         assert!(installed.iter().all(|p| p.is_file()));
         assert_eq!(s.execute("file.runScript", json!({"name": "Hello.jsx"})).unwrap()["ran"], "hello");
-        let r = s.execute("window.scriptPanel", json!({"name": "Hello.jsx"})).unwrap();
-        assert!(r["result"]["ran"].as_str().is_some_and(|c| c.contains("hello")), "{r}");
+        assert!(bad_params(&s.execute("window.scriptPanel", json!({"name": "Hello.jsx"}))), "an installed script is not a panel");
+        assert!(s.execute("file.installScriptUIPanel", json!({"path": file.to_string_lossy()})).is_err(), "panels no longer install");
         // The bundled samples still run by name.
         let sample = BUNDLED.iter().find(|b| b.0 == "Rename Layers.jsx").unwrap().3;
         assert_eq!(s.execute("file.runScript", json!({"name": "Rename Layers.jsx"})).unwrap()["ran"], sample);
@@ -1080,7 +937,6 @@ mod tests {
         assert_eq!(listed(&s, "Rename Layers.jsx"), Some(("Rename Layers.jsx".into(), "File ▸ Scripts".into(), vec![])), "the bundled samples");
         assert_eq!(listed(&s, "Hello.jsx"), None);
         s.execute("file.installScript", json!({"path": script.to_string_lossy()})).unwrap();
-        s.execute("file.installScriptUIPanel", json!({"path": panel.to_string_lossy()})).unwrap();
         assert_eq!(listed(&s, "Hello.jsx"), Some(("Hello.jsx".into(), "File ▸ Scripts".into(), vec![])));
         assert_eq!(listed(&s, "Hello Panel.jsx"), None, "panels are in the Window menu");
         let r = s.execute("shortcuts.set", json!({"command": "file.runScript", "params": {"name": "Hello.jsx"}, "keys": "Cmd+Alt+Shift+F7"})).unwrap();

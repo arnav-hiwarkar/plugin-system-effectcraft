@@ -79,7 +79,7 @@ A pull request titled `fix(`, `fix:` or `fix!:`, or labelled `bug`, also runs re
 A craft-libs `rev` move is its own PR, opened before the change that needs it; before pushing it, run `cargo xtask pdf-deps`, `cargo xtask lock-patches` and `cargo check --workspace`.
 
 ### Paths and conventions
-- `unsafe`: none in the workspace, which sets `unsafe_code = "forbid"`. The example plug-in in `examples/plugins/` is outside the workspace and uses `unsafe` for the WebAssembly host calls.
+- `unsafe`: none in the workspace, which sets `unsafe_code = "forbid"`.
 - Attribution: each asset `X` has a sidecar `X.attribution` (asset, title, author, source, license, license-file, added, notes), and a line in [`ATTRIBUTION.md`](ATTRIBUTION.md); `cargo xtask assets` checks both. Code-drawn assets (`crates/ui-egui/src/icons.rs`, `crates/engine/src/home/demo.rs`, `crates/effects`) are listed there too. The ArtCraft marks in `docs/brand/` use `LicenseRef-ArtCraft-Trademark` under `docs/brand/LICENSE-brand.txt`.
 - Large real-file corpora: [storytold/photocraft-corpus](https://github.com/storytold/photocraft-corpus), fetched pinned and sha256-verified.
 - Run: `cargo run -p effectcraft -- --control 9877` (JSON lines, `docs/control-protocol.md`); the headless `snapshot` example renders a frame.

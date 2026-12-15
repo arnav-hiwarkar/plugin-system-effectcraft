@@ -64,7 +64,6 @@ effectcraft-host = { path = "crates/host" }
 effectcraft-ui-egui = { path = "crates/ui-egui" }
 effectcraft-automation = { path = "crates/automation" }
 effectcraft-script = { path = "crates/script" }
-effectcraft-plugin = { path = "crates/plugin" }
 effectcraft-helper-host = { path = "crates/helper-host" }
 
 # foundation
@@ -86,7 +85,6 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 # scripting (expressions)
 boa_engine = { version = "0.22", default-features = false }
 # WebAssembly effect plug-ins (sandboxed interpreter; MIT/Apache-2.0, pure Rust)
-wasmi = { version = "2", default-features = false, features = ["std", "validate", "wat", "deterministic", "portable-dispatch"] }
 
 # geometry / fonts
 kurbo = { version = "0.13", features = ["serde"] }
