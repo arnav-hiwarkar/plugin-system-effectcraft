@@ -85,6 +85,20 @@ pub fn budgeted(mut p: Drift) -> Drift {
     p
 }
 
+/// Effect Controls' note when the current time and size thin the swarm below its Particles
+/// control, so a keyed or expression-driven swarm never thins silently.
+pub(crate) fn warning(params: &crate::Params) -> Option<String> {
+    let [count, seconds, size] = ["count", "age", "size"].map(|id| params.f(id));
+    if ![count, seconds, size].iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let count = count.round().clamp(1.0, Drift::LIMIT as f64) as usize;
+    let fits = fit(seconds as f32, size as f32);
+    (fits < count).then(|| {
+        format!("At this simulation time and size Drift draws {fits} of {count} particles to stay within the particle budget. Lower the time, size or Particles to draw every one.")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +112,15 @@ mod tests {
         assert!(fitted.validate().is_ok(), "the thinned swarm is inside both budgets");
         let calm = Drift::default();
         assert_eq!(budgeted(calm), calm, "within budget nothing changes");
+    }
+
+    #[test]
+    fn thinning_is_reported_with_the_drawn_count() {
+        let params = |count: f64, age: f64, size: f64| crate::Params {
+            values: [("count", count), ("age", age), ("size", size)].into_iter().map(|(k, v)| (k.to_owned(), effectcraft_keyframe::Value::Scalar(v))).collect(),
+        };
+        let thinned = warning(&params(Drift::LIMIT as f64, 8.0, 24.0)).expect("an over-budget swarm warns");
+        assert!(thinned.contains(&fit(8.0, 24.0).to_string()), "{thinned}");
+        assert!(warning(&params(320.0, 2.0, 3.5)).is_none(), "a swarm inside the budget draws every particle");
     }
 }

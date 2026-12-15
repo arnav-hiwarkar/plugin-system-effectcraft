@@ -270,9 +270,12 @@ pub fn flatten_params(g: &PropGroup, eval: &mut dyn FnMut(&Property) -> Value) -
 
 /// The warning shown with effect instance `g` (Effect Controls, `effect.warning`), its
 /// parameters evaluated by `eval`: settings it can't render as asked, such as an OCIO config it
-/// can't read or transforms it passes through. `None` when it renders as asked.
+/// can't read, transforms it passes through or a Drift swarm thinned to its particle budget. `None` when it renders as asked.
 pub fn warning(g: &PropGroup, eval: &mut dyn FnMut(&Property) -> Value) -> Option<String> {
     let GroupKind::Effect { effect } = &g.kind else { return None };
+    if effect == drift::ID {
+        return drift::warning(&flatten_params(g, eval));
+    }
     // Only the effects that can warn evaluate their parameters.
     if !ocio::CUSTOM_CONFIG_FX.contains(&effect.as_str()) {
         return None;
