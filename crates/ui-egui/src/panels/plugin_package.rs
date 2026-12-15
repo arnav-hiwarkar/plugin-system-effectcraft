@@ -6,15 +6,17 @@
 //! 2. **Review**: the package's id, version, digest and the permission it asks for, switched off.
 //!    Nothing runs yet.
 //! 3. **Enable**: only this click asks the kit for a grant, for the one selected layer as it is now
-//!    (project state, composition, selection). A Formation can also be placed in front of the
-//!    active camera: that choice comes before Enable and binds the camera and its frame too.
+//!    (project state, composition, selection). A Motion is granted for the whole layer selection
+//!    in its order instead. A Formation can also be placed in front of the active camera: that
+//!    choice comes before Enable and binds the camera and its frame too.
 //! 4. **Preview**: native controls start from the package's settings; the frame is rendered from a
 //!    private copy of the project. One render runs at a time: a change of controls or frame
 //!    stops the render it makes obsolete, its result is never shown, and only the newest controls
 //!    render next. An edit, undo, redo, selection change or re-import makes the grant stale:
 //!    Apply is then refused and the dialog says why.
-//! 5. **Apply** adds a native effect in one undo step (saved with the project like any
-//!    effect) and spends the grant. **Cancel** drops the grant and leaves the project as it was.
+//! 5. **Apply** adds a native effect, Formation layers or Motion keys in one undo step (saved
+//!    with the project like any edit) and spends the grant. **Cancel** drops the grant and
+//!    leaves the project as it was.
 //!
 //! Automation ids: `dialog.pluginPackage.choose`, `dialog.pluginPackage.bundled`,
 //! `dialog.pluginPackage.enable`, `dialog.pluginPackage.reset`, `dialog.pluginPackage.apply`,
@@ -30,8 +32,8 @@
 mod paint;
 mod view;
 use effectcraft_engine::commands::plugin_review::{
-    CameraLook, DRIFT_LIMIT, Form, KEY_BUDGET, LayerFrame, LayerGrant, LayerLook, Links, Offer, PreviewTask, Settings, SolidLook, Status, drift_capacity,
-    motion_refusal,
+    CameraLook, DRIFT_LIMIT, Form, KEY_BUDGET, LayerFrame, LayerGrant, LayerLook, Links, MOTION_KEYS, MOTION_LIMIT, Offer, PreviewTask, Settings, SolidLook,
+    Status, drift_capacity, motion_refusal,
 };
 use effectcraft_engine::project::LayerId;
 use egui::{Color32, vec2};
@@ -274,24 +276,52 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 } else if matches!(offer.settings, Settings::Grade { .. }) {
                     ui.label(tr("Embeds a 3D table in Color Grading. The table clips RGB outside the SDR range."));
                 }
-                match offer.layer_name() {
-                    Ok(name) => ui.label(format!("{} {name}", tr("Selected layer"))),
-                    Err(reason) => ui.label(tr(reason)),
-                };
-                ui.add_space(6.0);
+                if let Settings::Motion(motion) = offer.settings {
+                    match offer.layer_names() {
+                        Ok(names) => ui.label(format!("{} ({}/{MOTION_LIMIT}) {}", tr("Selected layers in order"), names.len(), names.join(" → "))),
+                        Err(reason) => ui.label(tr(reason)),
+                    };
+                    ui.add_space(6.0);
+                    if motion.text_only {
+                        ui.label(tr("Text layers only."));
+                    }
+                    ui.label(tr("Adds 33 editable Position and Opacity keys to each layer, spanning the first layer's visible frames. Offsets are in composition pixels; selection order sets each layer's start."));
+                    ui.label(
+                        egui::RichText::new(tr(
+                            "Refuses parented layers, separate Position dimensions and any Position or Opacity keys or expressions. Existing keys are never replaced.",
+                        ))
+                        .color(t.text_dim),
+                    );
+                    ui.label(egui::RichText::new(format!("{} {MOTION_KEYS}", tr("Most keys one Motion writes:"))).color(t.text_dim));
+                } else {
+                    match offer.layer_name() {
+                        Ok(name) => ui.label(format!("{} {name}", tr("Selected layer"))),
+                        Err(reason) => ui.label(tr(reason)),
+                    };
+                    ui.add_space(6.0);
+                }
                 if let Settings::Formation(layout) = offer.settings {
                     ui.label(format!("{} {:?} · {}", layout.count, layout.shape, tr("new 3D layers above the selection")));
-                    if offer.required.object_time {
+                    if offer.required.simulation {
+                        ui.label(tr("Physics runs once per preview over 33 samples. Each changing property gets 33 editable keys from the first frame to the last visible frame."));
+                    } else if offer.required.object_time {
                         ui.label(tr("Each changing property gets 33 editable keys from the first frame to the last visible frame."));
                     }
                     camera_choice(app, ui, t, offer, camera);
+                } else if matches!(offer.settings, Settings::Motion(_)) {
+                    ui.label(
+                        egui::RichText::new(tr("Enable to preview the motion on the selected layers. Apply adds the keys in one undo step.")).color(t.text_dim),
+                    );
                 } else {
                     ui.label(egui::RichText::new(tr("Enable to preview this effect on the selected layer. Apply adds one editable effect.")).color(t.text_dim));
                 }
                 error.clone()
             }
             Flow::Enabled(on) => {
-                let layer = app.session.active_comp().and_then(|c| c.layer(on.layer)).map(|l| l.name.clone()).unwrap_or_default();
+                let mut layer = app.session.active_comp().and_then(|c| c.layer(on.layer)).map(|l| l.name.clone()).unwrap_or_default();
+                if let more @ 1.. = on.grant.motion_layers().len().saturating_sub(1) {
+                    layer = format!("{layer} + {more} {}", tr("more, in selection order"));
+                }
                 package_rows(ui, t, &on.offer, Some(&layer));
                 ui.add_space(8.0);
                 if on.preview.is_some() || on.error.is_none() {
@@ -312,7 +342,8 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     on.dirty = true;
                     ctx.request_repaint();
                 }
-                if on.offer.required.object_time {
+                let motion = matches!(on.look.settings, Settings::Motion(_));
+                if on.offer.required.object_time || motion {
                     let previous = on.look.preview_pose;
                     let mut scrub = previous.is_some();
                     if ui.checkbox(&mut scrub, tr("Inspect motion poses")).changed() {
@@ -323,7 +354,11 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     }
                     if let Some(i) = &mut on.look.preview_pose {
                         ui.add(egui::Slider::new(i, 0..=LayerLook::POSES - 1).text(tr("Pose")));
-                        ui.label(tr("Only the solids move in this preview. The playhead stays fixed. Apply writes the full motion."));
+                        ui.label(tr(if motion {
+                            "Only the selected layers move in this preview. The playhead stays fixed. Apply writes the full motion."
+                        } else {
+                            "Only the solids move in this preview. The playhead stays fixed. Apply writes the full motion."
+                        }));
                     }
                     if on.look.preview_pose != previous {
                         on.dirty = true;
@@ -398,6 +433,8 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 Flow::Offered { offer, error, camera } => {
                     if error.is_some() || offer.layer_name().is_err() {
                         button(ui, "dialog.pluginPackage.review", "Review Again", false, true, Act::ReviewAgain);
+                    } else if matches!(offer.settings, Settings::Motion(_)) {
+                        button(ui, "dialog.pluginPackage.enable", "Enable for Selected Layers", true, true, Act::Enable);
                     } else if *camera {
                         button(ui, "dialog.pluginPackage.enable", "Enable for Selected Layer and Camera", true, true, Act::Enable);
                     } else {
@@ -489,12 +526,12 @@ fn enable(app: &mut EffectcraftApp) {
     });
     app.plugin_package = Some(match granted {
         Ok((grant, paint)) => Flow::Enabled(Box::new(Enabled {
+            layer: grant.motion_layers().first().copied().unwrap_or(layer),
             paint,
             stage: view::Stage::new(offer.settings, &offer.controls, offer.field.is_some(), app.session.plugin_layer_frames(&grant).ok()),
             look: LayerLook::from_grant(&offer, &grant),
             offer,
             grant,
-            layer,
             preview: None,
             pending: None,
             dirty: true,
@@ -511,7 +548,9 @@ fn apply(app: &mut EffectcraftApp) {
     let camera = grant.uses_camera();
     match app.session.plugin_layer_apply(grant, &look) {
         Ok(_) => {
-            app.ui.status = if matches!(look.settings, Settings::Formation(_)) {
+            app.ui.status = if matches!(look.settings, Settings::Motion(_)) {
+                tr("Motion keys added. Undo removes them.").to_string()
+            } else if matches!(look.settings, Settings::Formation(_)) {
                 if camera {
                     tr("3D layers added in front of the camera. Undo removes this formation.").to_string()
                 } else {

@@ -1,6 +1,6 @@
 use super::camera::{CameraTrack, inverse};
 use super::{LayerTarget, Param, Project, Uid, write_track};
-use craft_plugin_review::recipe::{Field, Formation, Instance, Solid};
+use craft_plugin_review::recipe::{Field, Formation, Instance, Simulation, Solid};
 use effectcraft_geom::{Mat4, Vec3};
 use effectcraft_project::{Layer, LayerId, LayerSource, PrimitiveKind, Renderer, build};
 
@@ -270,7 +270,39 @@ fn link_poses(poses: &[Pose], count: usize, samples: usize, solids: &SolidLook, 
     out
 }
 
-fn rows(layout: &Formation, field: Option<&Field>, preview_pose: Option<usize>) -> Result<Vec<Instance>, String> {
+/// Where a placement's rows come from: the reviewed program, its optional physics and the one
+/// pose a preview inspects. `stopped` ends a simulation the preview no longer needs.
+pub(super) struct Poses<'a> {
+    pub field: Option<&'a Field>,
+    pub simulation: Option<Simulation>,
+    pub pose: Option<usize>,
+    pub stopped: &'a dyn Fn() -> bool,
+}
+
+impl Poses<'_> {
+    fn animated(&self) -> bool {
+        self.field.is_some_and(Field::uses_time) || self.simulation.is_some()
+    }
+}
+
+/// The reviewed rows: the package's poses, or with physics the shared simulation over the same
+/// samples. A pose preview keeps one sample's row; a simulated pose still runs the simulation
+/// from its start, so it shows the same row Apply writes.
+fn rows(layout: &Formation, poses: &Poses) -> Result<Vec<Instance>, String> {
+    let Poses { field, simulation, pose: preview_pose, stopped } = *poses;
+    let count = usize::from(layout.count);
+    if let Some(simulation) = simulation {
+        let mut rows = simulation.poses(layout, field, || stopped())?;
+        if rows.len() != Formation::SAMPLES * count {
+            return Err("The simulated poses are incomplete.".into());
+        }
+        let Some(i) = preview_pose else { return Ok(rows) };
+        if i >= Formation::SAMPLES {
+            return Err("Choose a valid pose in an animated Formation.".into());
+        }
+        rows.truncate((i + 1) * count);
+        return Ok(rows.split_off(i * count));
+    }
     let Some(i) = preview_pose else { return Ok(layout.keyframes(field)?) };
     if i >= Formation::SAMPLES || !field.is_some_and(Field::uses_time) {
         return Err("Choose a valid pose in an animated Formation.".into());
@@ -345,12 +377,11 @@ pub(super) fn insert(
     project: &mut Project,
     target: &LayerTarget,
     layout: &Formation,
-    field: Option<&Field>,
-    preview_pose: Option<usize>,
+    poses: &Poses,
     solids: SolidLook,
     camera: Option<&CameraTrack>,
 ) -> Result<Placement, String> {
-    let animated = field.is_some_and(Field::uses_time);
+    let animated = poses.animated();
     let follow = camera.is_some_and(|c| c.frames.len() > 1);
     if let Some(refusal) = motion_refusal(layout, animated, follow, solids.group) {
         return Err(refusal);
@@ -374,7 +405,7 @@ pub(super) fn insert(
     if size[0].min(size[1]) == 0.0 {
         return Err("The composition has no dimensions.".into());
     }
-    let rows = rows(layout, field, preview_pose)?;
+    let rows = rows(layout, poses)?;
     let count = usize::from(layout.count);
     let row_samples = rows.len() / count;
     let camera_samples = camera.map_or(1, |c| c.frames.len());

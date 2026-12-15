@@ -4,29 +4,33 @@
 //! enabled or run, and every reply says `enabled: false`. EffectCraft keeps no plugin runtime of
 //! its own; the retired WebAssembly loader, Plug-in Library and effect helpers have no fallback.
 //!
-//! Beacon, Drift, Grade and Formation require user consent for one layer.
+//! Beacon, Drift, Grade and Formation require user consent for one layer. Motion requires
+//! consent for the ordered layer selection (1 to [`MOTION_LIMIT`] layers), and keys only
+//! Position and Opacity on layers where neither has keys or an expression.
 //!
 //! 1. Effect ▸ Plugin Package… (`plugin.package.open`) opens the dialog; the user picks a
 //!    `.craftplugin` file in the native chooser ([`Session::plugin_review_import_file`]) or
 //!    imports the bundled Beacon package explicitly. The package's [`Offer`] shows its id,
 //!    digest, version and permission, switched off.
 //! 2. Only the dialog's Enable button calls [`Session::plugin_layer_enable`]. The [`Grant`] is
-//!    for one [`LayerTarget`]: the project state, active composition, the one selected layer and
-//!    the layer selection at that moment. No command enables, so no agent or script can consent
-//!    for the user.
+//!    for one [`LayerTarget`]: the project state, active composition, the one selected layer (or
+//!    Motion's ordered selection) and the layer selection at that moment. No command enables,
+//!    so no agent or script can consent for the user.
 //! 3. While enabled, [`Session::plugin_layer_preview`] renders the frame with the light on a
 //!    private copy of the project: nothing is recorded or saved, and the only pixels kept are
 //!    the grant's own bounded memory buffers (see the `preview` module), gone with the grant. The
 //!    original frame renders straight from the granted project, without a copy. Cancel drops the
 //!    grant and leaves the project as it was.
 //! 4. [`Session::plugin_layer_apply`] checks the grant against the current target (an edit,
-//!    undo, redo, selection change or a re-import makes it stale), adds a native effect in
-//!    one undo step and spends the grant. The effect is then an ordinary registry effect: it
-//!    keyframes, saves and renders like any other, and a saved project needs no package.
+//!    undo, redo, selection change or a re-import makes it stale), adds a native effect, native
+//!    Formation layers or native Motion keys in one undo step and spends the grant. The result
+//!    is then ordinary project data: it keyframes, saves and renders like any other, and a saved
+//!    project needs no package.
 
 mod camera;
 mod formation;
 mod holdout;
+mod motion;
 mod preview;
 mod view;
 pub use camera::{CameraLook, CameraOffer};
@@ -35,15 +39,20 @@ pub use craft_plugin_review::recipe::{MAX_POINTS, StrokePoint};
 pub use effectcraft_effects::drift::fit as drift_capacity;
 pub use formation::{Budget, Form, KEY_BUDGET, Links, SolidLook, motion_refusal};
 pub use holdout::BrushBoard;
+pub use motion::MOTION_KEYS;
 pub use view::{FrameSpan, LayerFrame, LightView};
 
 /// The most particles a reviewed Drift may ask for.
 pub const DRIFT_LIMIT: usize = craft_plugin_review::recipe::Drift::LIMIT;
 
+/// The most layers one reviewed Motion may key.
+pub const MOTION_LIMIT: usize = craft_plugin_review::recipe::Motion::LIMIT;
+
 use std::path::Path;
 use std::sync::Arc;
 
 use craft_plugin_review::glow::MAX_PACKAGE_BYTES;
+use craft_plugin_review::recipe::Motion;
 use craft_plugin_review::{Adapter, BoundProgram, reference::Reference};
 pub use craft_plugin_review::{Control, ControlPoint, Grant, PreviewTask, Settings, Status, control_widget};
 use effectcraft_keyframe::{Keyframe, Value as Param, set_key};
@@ -66,6 +75,8 @@ pub struct LayerTarget {
     revision: u64,
     comp: ItemId,
     layer: LayerId,
+    /// Every layer the grant is for, in selection order: only `layer` except for Motion.
+    layers: Arc<[LayerId]>,
     selection_epoch: u64,
     render_context: preview::RenderContext,
     time: effectcraft_time::Tick,
@@ -78,6 +89,7 @@ impl PartialEq for LayerTarget {
             && self.revision == other.revision
             && self.comp == other.comp
             && self.layer == other.layer
+            && self.layers == other.layers
             && self.selection_epoch == other.selection_epoch
             && self.render_context == other.render_context
             && self.time == other.time
@@ -91,6 +103,7 @@ impl std::fmt::Debug for LayerTarget {
             .field("revision", &self.revision)
             .field("comp", &self.comp)
             .field("layer", &self.layer)
+            .field("layers", &self.layers)
             .field("camera", &self.camera)
             .finish()
     }
@@ -100,6 +113,11 @@ impl LayerTarget {
     /// The layer the light goes on.
     pub fn layer(&self) -> LayerId {
         self.layer
+    }
+
+    /// Every layer the grant is for, in selection order.
+    pub fn layers(&self) -> &[LayerId] {
+        &self.layers
     }
 }
 
@@ -111,6 +129,8 @@ pub struct LayerGrant {
     /// A camera sample taken since Enable found the bound frame.
     camera_matched: std::sync::atomic::AtomicBool,
     layers: Arc<preview::PreviewLayers>,
+    /// The reviewed Motion and the ordered layers it was granted for. None for other operations.
+    motion: Option<(Motion, Arc<[LayerId]>)>,
 }
 
 impl LayerGrant {
@@ -125,6 +145,14 @@ impl LayerGrant {
     pub fn cancel(&self) {
         self.inner.cancel();
         self.layers.forget();
+    }
+
+    /// The layers a Motion grant keys, in selection order. Empty for other operations.
+    pub fn motion_layers(&self) -> &[LayerId] {
+        match &self.motion {
+            Some((_, layers)) => &layers[..],
+            None => &[],
+        }
     }
 }
 
@@ -148,6 +176,13 @@ impl Offer {
         let target = self.target.as_ref().map_err(String::as_str)?;
         let layer = target.project.comp(target.comp).and_then(|c| c.layer(target.layer)).ok_or("The layer is gone.")?;
         Ok(&layer.name)
+    }
+
+    /// The names of every layer the offer is bound to, in selection order.
+    pub fn layer_names(&self) -> std::result::Result<Vec<&str>, &str> {
+        let target = self.target.as_ref().map_err(String::as_str)?;
+        let comp = target.project.comp(target.comp).ok_or("The composition is gone.")?;
+        target.layers.iter().map(|id| comp.layer(*id).map(|l| l.name.as_str()).ok_or("A layer is gone.")).collect()
     }
 
     /// The active camera a Formation could be placed against, or why it cannot. None for other
@@ -258,6 +293,11 @@ fn reviewed_controls(reviewed: Settings, look: &LayerLook) -> std::result::Resul
         && (offered.count != edited.count || offered.shape != edited.shape)
     {
         return Err("Review the new layer count and shape before placing solids.".into());
+    }
+    if let (Settings::Motion(offered), Settings::Motion(edited)) = (reviewed, look.settings)
+        && offered != edited
+    {
+        return Err("Motion settings come only from the reviewed package.".into());
     }
     look.settings.validate()
 }
@@ -445,7 +485,7 @@ impl Session {
     /// Offer only operations with an editable native result.
     pub fn plugin_layer_offer(&self) -> std::result::Result<Offer, String> {
         use effectcraft_project::{ColorEngine, ColorSpace, HdrMode};
-        let package = self.plugin_review.offer_for(Adapter::EffectLayerV7)?;
+        let package = self.plugin_review.offer_for(Adapter::EffectLayerV8)?;
         if matches!(package.settings, Settings::Formation(_))
             && self.active_comp().is_none_or(|comp| comp.renderer != effectcraft_project::Renderer::Advanced3D)
         {
@@ -469,8 +509,12 @@ impl Session {
         {
             return Err(refusal);
         }
-        let target = self.plugin_layer_target().and_then(|target| {
-            if package.required.object_time {
+        let motion = match package.settings {
+            Settings::Motion(m) => Some(m),
+            _ => None,
+        };
+        let target = self.layer_target(motion.as_ref()).and_then(|target| {
+            if package.required.object_time || motion.is_some() {
                 FrameSpan::motion_bounds(&target)?;
             }
             Ok(target)
@@ -485,17 +529,34 @@ impl Session {
     /// The one layer an effect grant would be for now: the single selected layer of the active
     /// composition, when it can hold effects.
     pub fn plugin_layer_target(&self) -> std::result::Result<LayerTarget, String> {
+        self.layer_target(None)
+    }
+
+    /// With `motion`, the whole layer selection in its order, each layer accepted by
+    /// [`motion::refusal`]; the first one anchors the motion's span. Otherwise one effect layer.
+    fn layer_target(&self, motion: Option<&Motion>) -> std::result::Result<LayerTarget, String> {
         let comp = self.active_comp().ok_or("Open a composition first.")?;
         let comp_id = self.active_comp_id().ok_or("Open a composition first.")?;
         let selection = &self.state.selected_layers;
-        let &[layer] = selection.as_slice() else {
-            return Err(if selection.is_empty() { "Select a layer first." } else { "Select only one layer." }.into());
+        let layer = match (motion, selection.as_slice()) {
+            (Some(m), [first, ..]) => {
+                motion::admit(comp, selection, m)?;
+                *first
+            }
+            (None, &[layer]) => layer,
+            (_, []) => return Err("Select a layer first.".into()),
+            (None, _) => return Err("Select only one layer.".into()),
         };
         let l = comp.layer(layer).ok_or("The selected layer is gone.")?;
         if l.switches.locked || !l.switches.video || !l.is_active_at(self.time()) {
-            return Err("Choose an unlocked, visible layer at the current frame.".into());
+            return Err(if motion.is_some() {
+                "Start the selection with an unlocked layer visible at the current frame."
+            } else {
+                "Choose an unlocked, visible layer at the current frame."
+            }
+            .into());
         }
-        if l.effects().is_none() {
+        if motion.is_none() && l.effects().is_none() {
             return Err(format!("{} cannot hold effects.", l.name));
         }
         Ok(LayerTarget {
@@ -503,6 +564,7 @@ impl Session {
             revision: self.revision,
             comp: comp_id,
             layer,
+            layers: if motion.is_some() { selection.as_slice().into() } else { Arc::from([layer]) },
             selection_epoch: self.plugin_selection_epoch,
             render_context: preview::RenderContext::capture(self),
             time: self.time(),
@@ -520,7 +582,11 @@ impl Session {
     /// state, frame, expressions and footage), so the sample's inputs have not changed. Renders,
     /// brushes and Apply always sample.
     fn plugin_grant_target_at(&self, grant: &LayerGrant, settled: bool) -> std::result::Result<LayerTarget, String> {
-        let mut target = self.plugin_layer_target().inspect_err(|_| grant.cancel())?;
+        let mut target = self.layer_target(grant.motion.as_ref().map(|(m, _)| m)).inspect_err(|_| grant.cancel())?;
+        if grant.motion.as_ref().is_some_and(|(_, layers)| *layers != target.layers) {
+            grant.cancel();
+            return Err("The layer selection or its order changed. Review the current selection again.".into());
+        }
         target.camera = grant.camera;
         grant.inner.check(&self.plugin_review, &target).inspect_err(|_| grant.layers.forget())?;
         if let Some(bound) = grant.camera
@@ -542,10 +608,18 @@ impl Session {
     /// With `camera` the user also allows this Formation to read the active camera shown in the
     /// offer. Only then are the position and zoom evaluated and bound to this grant.
     pub fn plugin_layer_enable(&mut self, offer: &Offer, camera: bool) -> std::result::Result<LayerGrant, String> {
-        let mut target = self.plugin_layer_target()?;
+        let motion = match offer.settings {
+            Settings::Motion(m) => Some(m),
+            _ => None,
+        };
+        if motion.is_some() && camera {
+            return Err("Only Formation packages can be placed against the camera.".into());
+        }
+        let mut target = self.layer_target(motion.as_ref())?;
         if offer.target.as_ref().map_err(Clone::clone)? != &target {
             return Err("The layer or frame changed. Review the current target again.".into());
         }
+        let target_layers = target.layers.clone();
         let mut bound = None;
         let inner = self.plugin_review.enable_with(&offer.package, || {
             if camera {
@@ -559,7 +633,8 @@ impl Session {
             }
             Ok(target)
         })?;
-        Ok(LayerGrant { inner, camera: bound, camera_matched: Default::default(), layers: Arc::default() })
+        let motion = motion.map(|m| (m, target_layers));
+        Ok(LayerGrant { inner, camera: bound, camera_matched: Default::default(), layers: Arc::default(), motion })
     }
 
     /// The package's settings while `grant` still holds for the current target. The dialog
@@ -644,7 +719,10 @@ impl Session {
                         None => None,
                     };
                     if let Settings::Formation(layout) = &look.settings {
-                        formation::insert(project, target, layout, program.field(), look.preview_pose, look.solids, camera.as_ref())?;
+                        let poses = formation::Poses { field: program.field(), simulation: program.simulation(), pose: look.preview_pose, stopped };
+                        formation::insert(project, target, layout, &poses, look.solids, camera.as_ref())?;
+                    } else if let Settings::Motion(m) = &look.settings {
+                        motion::insert(project, target, m, program.field(), look.preview_pose, stopped)?;
                     } else {
                         add_effect(project, target, &look, &program)?;
                     }
@@ -767,12 +845,23 @@ impl Session {
             let label = if camera.is_some() { "Apply Camera Formation" } else { "Apply Formation" };
             return self
                 .edit(label, None, |project, state| {
-                    let placement =
-                        formation::insert(project, &target, layout, program.field(), None, look.solids, camera.as_ref()).map_err(crate::EngineError::Other)?;
+                    let poses = formation::Poses { field: program.field(), simulation: program.simulation(), pose: None, stopped: &|| false };
+                    let placement = formation::insert(project, &target, layout, &poses, look.solids, camera.as_ref()).map_err(crate::EngineError::Other)?;
                     state.selected_layers = placement.layers;
                     state.selected_props.clear();
                     state.selected_keys.clear();
                     Ok(placement.first_position)
+                })
+                .map_err(|e| e.to_string());
+        }
+        if let Settings::Motion(m) = &look.settings {
+            return self
+                .edit("Apply Motion", None, |project, state| {
+                    let keyed = motion::insert(project, &target, m, program.field(), None, &|| false).map_err(crate::EngineError::Other)?;
+                    let first = keyed.layers.first().map(|&(_, uid)| uid).ok_or_else(|| crate::EngineError::Other("No layer was keyed.".into()))?;
+                    state.selected_props = keyed.layers;
+                    state.selected_keys.clear();
+                    Ok(first)
                 })
                 .map_err(|e| e.to_string());
         }
@@ -832,6 +921,10 @@ fn offer(s: &mut Session, _: &Value) -> Result<Value> {
         "operation": offer.settings.operation().name(),
         "field": offer.field_summary(),
         "permission": offer.permission,
+        "layers": match offer.layer_names() {
+            Ok(names) => json!(names),
+            Err(reason) => json!({"unavailable": reason}),
+        },
         "camera": offer.camera().map(|camera| match camera {
             Ok(c) => json!({"name": c.name, "note": "Camera evaluation requires Enable for Selected Layer and Camera."}),
             Err(reason) => json!({"unavailable": reason}),
@@ -876,7 +969,7 @@ pub fn specs() -> Vec<CommandSpec> {
         crate::query!(
             "plugin.review.offer",
             "Plugin Package Offer",
-            "{} → {status, operation, field, permission, camera: {name, note} | {unavailable} | null, enabled: false, note}: what enabling the reviewed operation would grant; only the user enables it",
+            "{} → {status, operation, field, permission, layers: [name] (selection order) | {unavailable}, camera: {name, note} | {unavailable} | null, enabled: false, note}: what enabling the reviewed operation would grant; only the user enables it",
             offer
         ),
         cmd!(
