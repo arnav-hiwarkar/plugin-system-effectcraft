@@ -149,3 +149,14 @@ After Enable, open **Variations** under **Package controls**. Try Glide, Switchb
 ### Authored rig defaults
 
 Carousel is an API 1.23 package with a grouped set of round solids. The optional Rig declaration initializes grouping and segment count. Distance, turn and follow take effect only if you choose the active camera before enabling. The camera remains a native target. Reset Controls restores the package values.
+
+### Working on the preview
+
+After Enable, **On the preview** chooses what a drag on the private preview does.
+
+- **Light Position** (Beacon) drags or clicks the light onto the frame. Arrow keys nudge it by 1%, or 10% with Shift. The handle is mapped through the layer as that frame shows it, so moved, scaled, rotated and 3D layers place correctly. When the package animates the light, the handle offsets the whole path.
+- A Beacon package with an X/Y pair of 0–1 sliders, named like "Target X" and "Target Y", gets a handle with that name. It is shown at those fractions of the layer, as in Studio. The sliders stay available. Other operations keep such pairs as sliders only.
+- **Compare with original** renders the same frame without the package once, then splits the two. Drag the divider, or use Original, Split and Package.
+- **Inspect another frame** renders any frame of the layer's visible span without moving the playhead. Release the slider, or step with the arrows, to render it. Formation poses and frame inspection are exclusive.
+
+A drag renders nothing until release. One private render runs at a time, and a result for older settings is discarded. A stale grant clears the preview, its handles and the original frame. Apply still adds one native edit and writes the full span.

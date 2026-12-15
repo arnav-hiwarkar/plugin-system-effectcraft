@@ -1,0 +1,301 @@
+//! The preview canvas: drag Beacon's light or an author's X/Y control pair on the rendered frame,
+//! compare the package with the original frame, and inspect other frames of the layer.
+//!
+//! A drag only moves the handle; the private preview re-renders once, on release. Handles are
+//! placed through the frame the image shows, so a moved, scaled, rotated or 3D layer maps exactly.
+
+use effectcraft_engine::commands::plugin_review::{Control, ControlPoint, FrameSpan, LayerLook, LightView, Settings};
+use egui::{Color32, Pos2, Rect, Sense, Stroke, TextureHandle, Ui, pos2, vec2};
+
+use super::{EffectcraftApp, PREVIEW_SIDE};
+use crate::i18n::tr;
+use crate::theme::Tokens;
+
+/// What a drag on the preview does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Tool {
+    #[default]
+    View,
+    Compare,
+    Light,
+    Point(usize),
+}
+
+/// The image on screen and the frame it was rendered for.
+pub(super) struct Shown {
+    pub texture: TextureHandle,
+    pub comp: [f64; 2],
+    /// The [`LayerLook::preview_frame`] the image was rendered for.
+    pub key: Option<u32>,
+    pub frame: Option<u32>,
+    pub light: Option<LightView>,
+}
+
+/// Dialog-only state of the canvas. Nothing here reaches the project until Apply.
+pub(super) struct Stage {
+    pub tool: Tool,
+    /// Width share of the original frame in Compare, from the left.
+    split: f32,
+    /// The handle under the pointer, in layer fractions, until release.
+    drag: Option<[f64; 2]>,
+    /// The frame under the slider while it is dragged.
+    scrub: Option<u32>,
+    pub span: Option<FrameSpan>,
+    points: Vec<ControlPoint>,
+    /// The package moves the light over time.
+    animated: bool,
+    pub original: Option<(Option<u32>, TextureHandle)>,
+    pub note: Option<String>,
+}
+
+impl Stage {
+    pub fn new(settings: Settings, controls: &[Control], animated: bool, span: Option<FrameSpan>) -> Self {
+        let beacon = matches!(settings, Settings::Beacon { .. });
+        let points = if beacon { Control::points(controls) } else { Vec::new() };
+        Stage { tool: if beacon { Tool::Light } else { Tool::View }, split: 0.5, drag: None, scrub: None, span, points, animated, original: None, note: None }
+    }
+
+    /// Forget everything tied to the granted frame.
+    pub fn stale(&mut self) {
+        self.drag = None;
+        self.scrub = None;
+        self.original = None;
+        self.note = None;
+    }
+
+    /// The original frame the comparison needs and does not have.
+    pub fn wants_original(&self, look: &LayerLook) -> bool {
+        self.tool == Tool::Compare && self.original.as_ref().is_none_or(|(key, _)| *key != look.preview_frame)
+    }
+
+    /// Choose what a drag does. Returns nothing: the choice alone renders nothing new.
+    pub fn tools(&mut self, ui: &mut Ui, app: &mut EffectcraftApp, look: &LayerLook, controls: &[Control], t: &Tokens) {
+        let beacon = matches!(look.settings, Settings::Beacon { .. });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(tr("On the preview")).color(t.text_dim));
+            let mut tool = |ui: &mut Ui, app: &mut EffectcraftApp, id: &str, value: Tool, label: &str| {
+                let r = ui.selectable_value(&mut self.tool, value, label);
+                app.auto.add(&format!("dialog.pluginPackage.{id}"), r.rect, label);
+                if r.changed() {
+                    self.drag = None;
+                    self.note = None;
+                    ui.ctx().request_repaint();
+                }
+            };
+            tool(ui, app, "viewOnly", Tool::View, tr("View"));
+            tool(ui, app, "compare", Tool::Compare, tr("Compare with original"));
+            if beacon {
+                tool(ui, app, "lightHandle", Tool::Light, tr("Light Position"));
+            }
+            let points = self.points.clone();
+            for (i, point) in points.iter().enumerate() {
+                tool(ui, app, &format!("point{i}"), Tool::Point(i), point.label.as_str());
+            }
+        });
+        if !beacon && !Control::points(controls).is_empty() {
+            ui.label(egui::RichText::new(tr("This operation does not place its X/Y controls on the frame. Use the sliders below.")).color(t.text_dim));
+        }
+    }
+
+    /// Frame inspection: any frame of the layer's visible span, rendered once the slider settles.
+    /// Returns whether the requested frame changed.
+    pub fn frames(&mut self, ui: &mut Ui, app: &mut EffectcraftApp, look: &mut LayerLook, t: &Tokens) -> bool {
+        let Some(span) = self.span.filter(|s| s.count > 1) else { return false };
+        let before = look.preview_frame;
+        let mut on = before.is_some();
+        let r = ui.checkbox(&mut on, tr("Inspect another frame"));
+        app.auto.add("dialog.pluginPackage.inspectFrame", r.rect, "Inspect another frame");
+        if r.changed() {
+            look.preview_frame = on.then(|| span.enabled_at.unwrap_or(0));
+            if on {
+                look.preview_pose = None;
+            }
+            self.scrub = None;
+        }
+        if let Some(current) = look.preview_frame {
+            let last = span.count - 1;
+            ui.horizontal(|ui| {
+                let step = |ui: &mut Ui, app: &mut EffectcraftApp, id: &str, label: &str, enabled: bool| {
+                    let r = ui.add_enabled(enabled, egui::Button::new(label));
+                    app.auto.add(&format!("dialog.pluginPackage.{id}"), r.rect, label);
+                    r.clicked()
+                };
+                if step(ui, app, "previousFrame", "◀", current > 0) {
+                    look.preview_frame = Some(current - 1);
+                }
+                let mut value = self.scrub.unwrap_or(current);
+                let first = span.first;
+                let r = ui.add(egui::Slider::new(&mut value, 0..=last).custom_formatter(move |v, _| format!("{}", first + v as i64)).text(tr("Frame")));
+                app.auto.add("dialog.pluginPackage.frame", r.rect, "Frame");
+                if r.changed() {
+                    self.scrub = Some(value);
+                }
+                if !r.dragged()
+                    && let Some(settled) = self.scrub.take()
+                {
+                    look.preview_frame = Some(settled);
+                }
+                if step(ui, app, "nextFrame", "▶", current < last) {
+                    look.preview_frame = Some(current + 1);
+                }
+            });
+            ui.label(
+                egui::RichText::new(tr("The playhead stays where you enabled. Release the slider to render the frame. Apply still writes the whole span."))
+                    .color(t.text_dim),
+            );
+        }
+        if look.preview_frame != before {
+            self.note = None;
+        }
+        look.preview_frame != before
+    }
+
+    /// Draw the preview and its handles. Returns whether `look` changed (on release only).
+    pub fn canvas(&mut self, ui: &mut Ui, app: &mut EffectcraftApp, look: &mut LayerLook, shown: &Shown, live: bool, t: &Tokens) -> bool {
+        let [w, h] = shown.texture.size().map(|v| v.max(1) as f32);
+        let width = ui.available_width().min(PREVIEW_SIDE as f32 * w / h);
+        let size = vec2(width, width * h / w);
+        let current = shown.key == look.preview_frame;
+        let handle = match self.tool {
+            Tool::Light => Some(look.light),
+            Tool::Point(i) => self.points.get(i).and_then(|p| Some([f64::from(*look.custom.get(p.x)?), f64::from(*look.custom.get(p.y)?)])),
+            Tool::View | Tool::Compare => None,
+        };
+        let interactive = live && (self.tool == Tool::Compare || (handle.is_some() && current && shown.light.is_some()));
+        let (rect, response) = ui.allocate_exact_size(size, if interactive { Sense::click_and_drag() } else { Sense::hover() });
+        let name = match (self.tool, handle) {
+            (Tool::Compare, _) => tr("Preview, comparison divider").to_string(),
+            (_, Some([x, y])) => format!("{} · X {:.0}% · Y {:.0}%", tr("Preview, drag to place"), x * 100.0, y * 100.0),
+            _ => tr("Preview").to_string(),
+        };
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Unknown, interactive, &name));
+        app.auto.add("dialog.pluginPackage.preview", rect, "Preview");
+        let painter = ui.painter_at(rect);
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        painter.image(shown.texture.id(), rect, uv, Color32::WHITE);
+        let mut changed = false;
+        if self.tool == Tool::Compare {
+            self.compare(ui, rect, &response, interactive, look, t);
+        } else if let (Some(value), Some(view)) = (handle, shown.light.filter(|_| current)) {
+            let to_screen = |f: [f64; 2]| -> Option<Pos2> {
+                let c = view.to_comp(f)?;
+                Some(rect.min + vec2((c[0] / shown.comp[0]) as f32 * rect.width(), (c[1] / shown.comp[1]) as f32 * rect.height()))
+            };
+            if interactive {
+                if let Some(p) = response.interact_pointer_pos()
+                    && (response.is_pointer_button_down_on() || response.clicked() || response.drag_stopped())
+                {
+                    let comp = [f64::from((p.x - rect.left()) / rect.width()) * shown.comp[0], f64::from((p.y - rect.top()) / rect.height()) * shown.comp[1]];
+                    if let Some(f) = view.to_fraction(comp) {
+                        self.drag = Some(f);
+                    }
+                }
+                if response.clicked() || response.drag_stopped() {
+                    if let Some(f) = self.drag.take() {
+                        changed = self.commit(look, f);
+                    }
+                } else if !ui.input(|i| i.pointer.any_down()) {
+                    self.drag = None;
+                }
+                if response.has_focus() {
+                    let nudge = ui.input(|i| {
+                        let step = if i.modifiers.shift { 0.1 } else { 0.01 };
+                        [
+                            (egui::Key::ArrowLeft, [-step, 0.0]),
+                            (egui::Key::ArrowRight, [step, 0.0]),
+                            (egui::Key::ArrowUp, [0.0, -step]),
+                            (egui::Key::ArrowDown, [0.0, step]),
+                        ]
+                        .into_iter()
+                        .filter(|(key, _)| i.key_pressed(*key))
+                        .fold([0.0, 0.0], |a, (_, d)| [a[0] + d[0], a[1] + d[1]])
+                    });
+                    if nudge != [0.0, 0.0] {
+                        changed |= self.commit(look, [(value[0] + nudge[0]).clamp(0.0, 1.0), (value[1] + nudge[1]).clamp(0.0, 1.0)]);
+                    }
+                }
+            }
+            let at = self.drag.unwrap_or(value);
+            if let Some(center) = to_screen(at).filter(|c| rect.expand(12.0).contains(*c)) {
+                painter.circle_stroke(center, 9.0, Stroke::new(4.0, Color32::BLACK));
+                painter.circle_stroke(center, 9.0, Stroke::new(2.0, Color32::WHITE));
+                painter.circle_filled(center, 3.0, t.accent);
+            }
+            let caption = if self.drag.is_some() { tr("Release to render the preview") } else { tr("Drag or click to place. Arrow keys nudge.") };
+            ui.label(egui::RichText::new(format!("X {:.1}%   Y {:.1}%   ·   {caption}", at[0] * 100.0, at[1] * 100.0)).color(t.text_dim));
+            if self.animated && self.tool == Tool::Light {
+                ui.label(egui::RichText::new(tr("The package animates the light: this handle offsets the whole path.")).color(t.text_dim));
+            }
+        } else if handle.is_some() {
+            ui.label(egui::RichText::new(tr("Updating the preview before handles can be placed…")).color(t.text_dim));
+        }
+        if let Some(i) = shown.frame.and_then(|i| self.span.map(|s| s.first + i64::from(i))) {
+            ui.label(egui::RichText::new(format!("{} {i}", tr("Frame"))).color(t.text_dim));
+        }
+        changed
+    }
+
+    fn commit(&mut self, look: &mut LayerLook, f: [f64; 2]) -> bool {
+        match self.tool {
+            Tool::Light if look.light != f => {
+                look.light = f;
+                true
+            }
+            Tool::Point(i) => {
+                let Some(point) = self.points.get(i) else { return false };
+                let mut changed = false;
+                for (index, v) in [(point.x, f[0]), (point.y, f[1])] {
+                    if let Some(slot) = look.custom.get_mut(index)
+                        && *slot != v as f32
+                    {
+                        *slot = v as f32;
+                        changed = true;
+                    }
+                }
+                changed
+            }
+            _ => false,
+        }
+    }
+
+    fn compare(&mut self, ui: &mut Ui, rect: Rect, response: &egui::Response, interactive: bool, look: &LayerLook, t: &Tokens) {
+        let Some((_, original)) = self.original.as_ref().filter(|(key, _)| *key == look.preview_frame) else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(egui::RichText::new(tr("Rendering the original frame…")).color(t.text_dim));
+            });
+            return;
+        };
+        if interactive && let Some(p) = response.interact_pointer_pos() {
+            self.split = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        }
+        if response.has_focus() {
+            ui.input(|i| {
+                if i.key_pressed(egui::Key::ArrowLeft) {
+                    self.split = (self.split - 0.05).max(0.0);
+                }
+                if i.key_pressed(egui::Key::ArrowRight) {
+                    self.split = (self.split + 0.05).min(1.0);
+                }
+            });
+        }
+        let x = rect.left() + rect.width() * self.split;
+        let painter = ui.painter_at(rect);
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        painter.with_clip_rect(Rect::from_min_max(rect.min, pos2(x, rect.bottom())).intersect(painter.clip_rect())).image(
+            original.id(),
+            rect,
+            uv,
+            Color32::WHITE,
+        );
+        painter.vline(x, rect.y_range(), Stroke::new(1.5, Color32::WHITE));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(tr("Left: original. Right: with the package.")).color(t.text_dim));
+            for (label, split) in [("Original", 1.0), ("Split", 0.5), ("Package", 0.0)] {
+                if ui.button(tr(label)).clicked() {
+                    self.split = split;
+                }
+            }
+        });
+    }
+}

@@ -18,10 +18,13 @@
 //! `dialog.pluginPackage.enable`, `dialog.pluginPackage.reset`, `dialog.pluginPackage.apply`,
 //! `dialog.pluginPackage.cancel`, `dialog.pluginPackage.placeCamera`,
 //! `dialog.pluginPackage.cameraDistance`, `dialog.pluginPackage.cameraFollow`,
-//! `dialog.pluginPackage.group`.
+//! `dialog.pluginPackage.group`, `dialog.pluginPackage.preview`, `dialog.pluginPackage.compare`,
+//! `dialog.pluginPackage.lightHandle`, `dialog.pluginPackage.point<N>`, `dialog.pluginPackage.inspectFrame`,
+//! `dialog.pluginPackage.frame`.
 
 mod paint;
-use effectcraft_engine::commands::plugin_review::{CameraLook, LayerGrant, LayerLook, Offer, PreviewTask, Settings, Solid, SolidLook, Status};
+mod view;
+use effectcraft_engine::commands::plugin_review::{CameraLook, LayerFrame, LayerGrant, LayerLook, Offer, PreviewTask, Settings, Solid, SolidLook, Status};
 use effectcraft_engine::project::LayerId;
 use egui::{Color32, vec2};
 
@@ -61,11 +64,20 @@ pub(crate) struct Enabled {
     layer: LayerId,
     look: LayerLook,
     paint: Option<paint::Paint>,
-    preview: Option<egui::TextureHandle>,
-    pending: Option<PreviewTask<effectcraft_engine::raster::Image>>,
+    preview: Option<view::Shown>,
+    pending: Option<Job>,
+    stage: view::Stage,
     /// The controls changed since the last preview.
     dirty: bool,
     error: Option<String>,
+}
+
+/// The one private render in flight: the package frame, or the original frame for Compare.
+struct Job {
+    task: PreviewTask<LayerFrame>,
+    /// The [`LayerLook::preview_frame`] it renders.
+    key: Option<u32>,
+    original: bool,
 }
 
 /// Open the dialog: on the package already under review, or on Choose.
@@ -203,17 +215,32 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 let layer = app.session.active_comp().and_then(|c| c.layer(on.layer)).map(|l| l.name.clone()).unwrap_or_default();
                 package_rows(ui, t, &on.offer, Some(&layer));
                 ui.add_space(8.0);
-                if let Some(tex) = &on.preview {
-                    let size = tex.size_vec2();
-                    let r = ui.add(egui::Image::new((tex.id(), size)).max_size(vec2(ui.available_width(), PREVIEW_SIDE as f32)));
-                    app.auto.add("dialog.pluginPackage.preview", r.rect, "Preview");
+                if on.preview.is_some() || on.error.is_none() {
+                    on.stage.tools(ui, app, &on.look, &on.offer.controls, t);
+                }
+                if let Some(shown) = &on.preview {
+                    let live = on.error.is_none();
+                    if on.stage.canvas(ui, app, &mut on.look, shown, live, t) {
+                        on.dirty = true;
+                        ctx.request_repaint();
+                    }
+                }
+                if let Some(note) = &on.stage.note {
+                    ui.label(egui::RichText::new(note.as_str()).color(t.text_dim));
                 }
                 ui.add_space(8.0);
+                if on.stage.frames(ui, app, &mut on.look, t) {
+                    on.dirty = true;
+                    ctx.request_repaint();
+                }
                 if on.offer.required.object_time {
                     let previous = on.look.preview_pose;
                     let mut scrub = previous.is_some();
                     if ui.checkbox(&mut scrub, tr("Inspect motion poses")).changed() {
                         on.look.preview_pose = scrub.then_some(0);
+                        if scrub {
+                            on.look.preview_frame = None;
+                        }
                     }
                     if let Some(i) = &mut on.look.preview_pose {
                         ui.add(egui::Slider::new(i, 0..=LayerLook::POSES - 1).text(tr("Pose")));
@@ -359,6 +386,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 if let Some(paint) = &mut on.paint {
                     paint.reset(&mut on.look);
                 }
+                on.stage.stale();
                 on.dirty = true;
             }
         }
@@ -383,6 +411,7 @@ fn enable(app: &mut EffectcraftApp) {
     app.plugin_package = Some(match granted {
         Ok((grant, paint)) => Flow::Enabled(Box::new(Enabled {
             paint,
+            stage: view::Stage::new(offer.settings, &offer.controls, offer.field.is_some(), app.session.plugin_layer_frames(&grant).ok()),
             look: LayerLook::from_offer(&offer),
             offer,
             grant,
@@ -427,41 +456,49 @@ fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
     if let Err(e) = app.session.plugin_layer_check(&on.grant) {
         on.pending = None;
         on.preview = None;
+        on.stage.stale();
         if on.paint.take().is_some() {
             on.look = LayerLook::from_offer(&on.offer);
         }
         on.error = Some(format!("{e} {}", tr("Review the current selection again.")));
         return;
     }
-    if let Some(pending) = &on.pending {
-        let Some(result) = pending.poll() else { return };
+    if let Some(job) = &on.pending {
+        let Some(result) = job.task.poll() else { return };
+        let (key, original) = (job.key, job.original);
         on.pending = None;
-        if !on.dirty {
-            match result {
-                Ok(img) => {
-                    let background = app.session.active_comp().map_or([0.0; 3], |c| c.background);
-                    let rgba = img.to_rgba8_over(background);
-                    let image = egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &rgba);
-                    match &mut on.preview {
-                        Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
-                        None => on.preview = Some(ctx.load_texture("plugin-package-preview", image, egui::TextureOptions::LINEAR)),
-                    }
-                }
-                Err(e) => on.error = Some(e),
+        let background = app.session.active_comp().map_or([0.0; 3], |c| c.background);
+        let texture = |name: &str, frame: &LayerFrame| {
+            let rgba = frame.image.to_rgba8_over(background);
+            let image = egui::ColorImage::from_rgba_unmultiplied([frame.image.width as usize, frame.image.height as usize], &rgba);
+            ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
+        };
+        match result {
+            Ok(frame) if original => on.stage.original = Some((key, texture("plugin-package-original", &frame))),
+            Err(e) if original => on.stage.note = Some(format!("{} {e}", tr("The original frame could not be rendered."))),
+            _ if on.dirty => {}
+            Ok(frame) => {
+                let texture = texture("plugin-package-preview", &frame);
+                on.preview = Some(view::Shown { texture, comp: frame.comp, key, frame: frame.frame, light: frame.light });
             }
+            Err(e) => on.error = Some(e),
         }
     }
+    let wake = ctx.clone();
+    let wake = move || wake.request_repaint();
     if on.dirty {
         on.dirty = false;
         on.error = None;
-        let wake = ctx.clone();
-        match app
-            .session
-            .plugin_layer_job(&on.grant, &on.look, PREVIEW_SIDE)
-            .and_then(|work| PreviewTask::start_interruptible(work, move || wake.request_repaint()))
-        {
-            Ok(task) => on.pending = Some(task),
+        let key = on.look.preview_frame;
+        match app.session.plugin_layer_job(&on.grant, &on.look, PREVIEW_SIDE).and_then(|work| PreviewTask::start_interruptible(work, wake)) {
+            Ok(task) => on.pending = Some(Job { task, key, original: false }),
             Err(e) => on.error = Some(e),
+        }
+    } else if on.error.is_none() && on.stage.note.is_none() && on.stage.wants_original(&on.look) {
+        let key = on.look.preview_frame;
+        match app.session.plugin_layer_original_job(&on.grant, &on.look, PREVIEW_SIDE).and_then(|work| PreviewTask::start_interruptible(work, wake)) {
+            Ok(task) => on.pending = Some(Job { task, key, original: true }),
+            Err(e) => on.stage.note = Some(e),
         }
     }
 }
