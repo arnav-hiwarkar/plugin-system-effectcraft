@@ -108,25 +108,25 @@ fn beacon_needs_a_fresh_grant_for_one_layer() {
     let offer = s.plugin_layer_offer().unwrap();
     assert!(!offer.status.enabled, "offered switched off");
 
-    let grant = s.plugin_layer_enable(&offer).unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
     s.execute("layer.select", json!({"layers":[other]})).unwrap();
     s.execute("layer.select", json!({"layers":[lid]})).unwrap();
     assert!(s.plugin_layer_check(&grant).is_err());
-    assert!(s.plugin_layer_enable(&offer).is_err());
-    let grant = s.plugin_layer_enable(&s.plugin_layer_offer().unwrap()).unwrap();
+    assert!(s.plugin_layer_enable(&offer, false).is_err());
+    let grant = s.plugin_layer_enable(&s.plugin_layer_offer().unwrap(), false).unwrap();
     let look = LayerLook::new(s.plugin_layer_check(&grant).unwrap());
     let before = s.project.clone();
     s.state.selected_layers = vec![LayerId(lid), LayerId(other)];
-    assert!(s.plugin_layer_enable(&s.plugin_layer_offer().unwrap()).is_err(), "two layers are not one target");
+    assert!(s.plugin_layer_enable(&s.plugin_layer_offer().unwrap(), false).is_err(), "two layers are not one target");
     assert!(s.plugin_layer_apply(grant, &look).is_err(), "selection changed");
     assert!(std::sync::Arc::ptr_eq(&before, &s.project), "a stale grant changes nothing");
 
     s.state.selected_layers = vec![LayerId(lid)];
-    let grant = s.plugin_layer_enable(&s.plugin_layer_offer().unwrap()).unwrap();
+    let grant = s.plugin_layer_enable(&s.plugin_layer_offer().unwrap(), false).unwrap();
     s.plugin_review_import_bundled_beacon().unwrap();
     assert!(s.plugin_layer_apply(grant, &look).is_err(), "a re-import invalidates the grant");
 
-    let grant = s.plugin_layer_enable(&s.plugin_layer_offer().unwrap()).unwrap();
+    let grant = s.plugin_layer_enable(&s.plugin_layer_offer().unwrap(), false).unwrap();
     let frame = s.plugin_layer_preview(&grant, &look, 32).unwrap();
     assert!(frame.width > 0 && frame.width <= 32, "a small private preview");
     assert!(std::sync::Arc::ptr_eq(&before, &s.project), "the preview leaves the project as it was");
@@ -135,4 +135,52 @@ fn beacon_needs_a_fresh_grant_for_one_layer() {
     assert_eq!((s.history.undo.len(), beacons(&s, lid)), (steps + 1, 1), "one Beacon in one undo step");
     assert!(s.undo());
     assert_eq!(beacons(&s, lid), 0);
+}
+
+/// A camera Formation reads the active camera only after the user chose it at Enable, lands in
+/// front of that camera even when it looks away from the composition center, groups under one
+/// null and is one undo step. Moving the camera afterwards makes the grant stale.
+#[test]
+fn camera_formation_lands_in_front_of_the_bound_camera() {
+    use effectcraft_geom::Vec3;
+    use effectcraft_project::LayerSource;
+    let mut s = Session::default();
+    s.execute("comp.new", json!({"name": "Main", "width": 64, "height": 48, "frameRate": 30, "duration": 1})).unwrap();
+    s.execute("comp.renderer", json!({"renderer": "advanced3d"})).unwrap();
+    let cam = s.execute("layer.newCamera", json!({"position": [32, 24, -300], "poi": [600, 24, -300]})).unwrap()["layer"].as_u64().unwrap();
+    let lid = s.execute("layer.newSolid", json!({"color": "#808080", "width": 64, "height": 48})).unwrap()["layer"].as_u64().unwrap();
+    s.state.selected_layers = vec![LayerId(lid)];
+    s.plugin_review_import_bundled_formation().unwrap();
+    let offer = s.plugin_layer_offer().unwrap();
+    assert!(offer.camera().is_some_and(|c| c.is_ok()), "the active camera is offered");
+
+    let grant = s.plugin_layer_enable(&offer, true).unwrap();
+    s.execute("prop.set", json!({"layer": cam, "path": "transform/position", "value": [40, 24, -300]})).unwrap();
+    assert!(s.plugin_layer_check(&grant).is_err(), "a moved camera is a different target");
+
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, true).unwrap();
+    assert!(grant.uses_camera());
+    let mut look = LayerLook::from_offer(&offer);
+    look.solids.group = true;
+    let steps = s.history.undo.len();
+    s.plugin_layer_apply(grant, &look).unwrap();
+    assert_eq!(s.history.undo.len(), steps + 1, "one undo step");
+
+    let cid = s.active_comp_id().unwrap();
+    let comp = s.active_comp().unwrap();
+    let ctx = effectcraft_render::EvalCtx::new(&s.project, cid, comp, s.time());
+    let camera = effectcraft_render::three_d::active_camera(&ctx);
+    let rigs = comp.layers.iter().filter(|l| matches!(l.source, LayerSource::Null)).count();
+    let solids: Vec<_> = comp.layers.iter().filter(|l| matches!(l.source, LayerSource::Primitive { .. })).collect();
+    assert_eq!(rigs, 1, "one group null");
+    assert!(!solids.is_empty() && solids.iter().all(|l| l.parent.is_some()), "the solids hang from the null");
+    for layer in solids {
+        let center = ctx.world_matrix(layer).apply(Vec3::ZERO);
+        assert!(camera.depth(center) > 0.0, "{} is behind the camera", layer.name);
+        let p = camera.project(64.0, 48.0, center).unwrap();
+        assert!((-32.0..=96.0).contains(&p.x) && (-24.0..=72.0).contains(&p.y), "{} is out of view at {p:?}", layer.name);
+    }
+    assert!(s.undo());
+    assert!(s.active_comp().unwrap().layers.iter().all(|l| !matches!(l.source, LayerSource::Primitive { .. } | LayerSource::Null)));
 }

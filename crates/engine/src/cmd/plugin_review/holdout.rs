@@ -1,4 +1,4 @@
-use super::{Grant, LayerLook, LayerTarget, Session, Settings, StrokePoint, reviewed_controls};
+use super::{LayerGrant, LayerLook, LayerTarget, Session, Settings, StrokePoint, reviewed_controls};
 use craft_plugin_review::recipe::{Holdout, Pack};
 use std::{collections::VecDeque, sync::Arc};
 
@@ -10,12 +10,12 @@ pub struct BrushBoard {
 }
 
 impl Session {
-    pub fn plugin_layer_brushes(&self, grant: &Grant<LayerTarget>) -> Result<Option<BrushBoard>, String> {
-        let target = self.plugin_layer_target().inspect_err(|_| grant.cancel())?;
-        if !matches!(grant.check(&self.plugin_review, &target)?, Settings::Beacon { .. }) {
+    pub fn plugin_layer_brushes(&self, grant: &LayerGrant) -> Result<Option<BrushBoard>, String> {
+        let target = self.plugin_grant_target(grant)?;
+        if !matches!(grant.inner.check(&self.plugin_review, &target)?, Settings::Beacon { .. }) {
             return Ok(None);
         }
-        let Some(pack) = grant.brushes(&self.plugin_review, &target)? else { return Ok(None) };
+        let Some(pack) = grant.inner.brushes(&self.plugin_review, &target)? else { return Ok(None) };
         let comp = target.project.comp(target.comp).ok_or("The composition is gone.")?;
         let layer = comp.layer(target.layer).ok_or("The layer is gone.")?;
         let size = effectcraft_render::effect_bounds(&target.project, comp, layer).0;
@@ -23,9 +23,15 @@ impl Session {
         Ok(Some(BrushBoard { pack, current: blank.clone(), blank, undo: VecDeque::new() }))
     }
 
-    pub(super) fn validate_layer_look(&self, grant: &Grant<LayerTarget>, target: &LayerTarget, look: &LayerLook) -> Result<(), String> {
-        reviewed_controls(grant.check(&self.plugin_review, target)?, look)?;
-        if look.holdout.is_some() && (!matches!(look.settings, Settings::Beacon { .. }) || grant.brushes(&self.plugin_review, target)?.is_none()) {
+    pub(super) fn validate_layer_look(&self, grant: &LayerGrant, target: &LayerTarget, look: &LayerLook) -> Result<(), String> {
+        reviewed_controls(grant.inner.check(&self.plugin_review, target)?, look)?;
+        if matches!(look.settings, Settings::Formation(_)) {
+            look.solids.validate()?;
+            if grant.camera {
+                look.camera.validate()?;
+            }
+        }
+        if look.holdout.is_some() && (!matches!(look.settings, Settings::Beacon { .. }) || grant.inner.brushes(&self.plugin_review, target)?.is_none()) {
             return Err("Choose a Beacon with a brush pack to paint the holdout.".into());
         }
         Ok(())
