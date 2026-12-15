@@ -325,6 +325,7 @@ async fn export_with(cx: &Cx<'_>, progress: &mut dyn FnMut(&Progress) -> bool, t
         f if f.is_sequence() => sequence(cx, comp, w, h, &mut st).await?,
         f => return Err(ExportError::Unsupported(f.label().into())),
     };
+    cx.check_effects()?;
     report.seconds = t0.elapsed().as_secs_f64();
     report.frames = total;
     (report.width, report.height) = (w, h);
@@ -388,6 +389,7 @@ async fn sequence(cx: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut State<'_>) 
         let ks: Vec<u64> = (i..end).filter(|k| !(cx.settings.skip_existing && cx.frame_exists(&sequence_path(cx.path, f0 + *k as i64)))).collect();
         let written: Vec<Result<u64>> = cx
             .frames(comp, ks, |k, img| {
+                cx.check_effects()?;
                 let path = sequence_path(cx.path, f0 + k as i64);
                 // Encode in memory first: the storage hook decides where it fits.
                 let mut buf = std::io::Cursor::new(Vec::new());
@@ -399,6 +401,7 @@ async fn sequence(cx: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut State<'_>) 
                 f.finish()
             })
             .await;
+        cx.check_effects()?;
         for r in written {
             bytes += r?;
         }
@@ -536,6 +539,7 @@ async fn gif_export(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut State<'_
             .frames(comp, (i..end).collect(), |_, img| craft_gif::write::prepare_frame(w, h, job.pixels_with(&img, comp, job.output.channels, w, h, false), 10))
             .await;
         let t = Instant::now();
+        job.check_effects()?;
         let wrote = frames.into_iter().try_for_each(|frame| {
             clock += cs_per_frame;
             let d = (clock.round() as u64).saturating_sub(emitted).max(1);

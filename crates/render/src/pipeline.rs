@@ -629,10 +629,25 @@ impl<'a> Renderer<'a> {
         self.comp_frame_noting_gpu_loss(comp_id, t).0
     }
 
+    /// Render for a caller that must not publish a frame with a refused effect.
+    pub fn comp_frame_checked(&self, comp_id: ItemId, t: Tick) -> Result<Image, &'static str> {
+        let local = std::sync::OnceLock::new();
+        let report = self.effect_refusal.unwrap_or(&local);
+        let image = Renderer { effect_refusal: Some(report), ..*self }.comp_frame(comp_id, t);
+        match report.get() {
+            Some(reason) => Err(*reason),
+            None => Ok(image),
+        }
+    }
+
     /// [`Self::comp_frame`], and whether the CPU rendered it because the accelerator declined it
     /// while no longer [available](Accelerator::available). Decided when the accelerator answers:
     /// a frame it rendered never counts, whatever another frame does to the device afterwards.
     pub fn comp_frame_noting_gpu_loss(&self, comp_id: ItemId, t: Tick) -> (Image, bool) {
+        if self.effect_refusal.is_none() {
+            let refusal = std::sync::OnceLock::new();
+            return Renderer { effect_refusal: Some(&refusal), ..*self }.comp_frame_noting_gpu_loss(comp_id, t);
+        }
         let lost = std::cell::Cell::new(false);
         let img = self
             .comp_frame_with(comp_id, t, false, |a| {

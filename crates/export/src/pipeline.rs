@@ -261,6 +261,8 @@ pub(crate) struct Cx<'a> {
     /// and transform-only layers render once per job (the GPU compositor then uploads them
     /// once). One per compositor; the job's own (dropped with it) or a Render Queue run's.
     caches: Caches<'a>,
+    /// Shared by both compositors, interlaced fields and concurrent batches.
+    effect_refusal: std::sync::OnceLock<&'static str>,
     /// The compositor the job renders on, once chosen ([`Cx::backend`]).
     choice: Mutex<Option<Choice>>,
     /// GPU frames rendered at once and why, once settled ([`Cx::gpu_inflight`]).
@@ -404,6 +406,7 @@ impl<'a> Cx<'a> {
             job,
             project,
             caches,
+            effect_refusal: Default::default(),
             choice: Mutex::new(None),
             gpu_frames: Mutex::new(None),
             gpu_rendered: Default::default(),
@@ -578,7 +581,16 @@ impl<'a> Cx<'a> {
         r.expr = self.job.expr;
         r.accel = self.job.accel;
         r.cache = Some(self.caches.of(on));
+        r.effect_refusal = Some(&self.effect_refusal);
         r
+    }
+
+    /// A declined effect cannot be replaced by the unchanged input in an export.
+    pub(crate) fn check_effects(&self) -> crate::Result<()> {
+        match self.effect_refusal.get() {
+            Some(reason) => Err(crate::ExportError::Unsupported(format!("An effect could not render. {reason}"))),
+            None => Ok(()),
+        }
     }
 
     /// A frame at `t`, and whether the CPU rendered it because the GPU was lost meanwhile.

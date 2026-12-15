@@ -319,6 +319,7 @@ pub(crate) async fn webm(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut Sta
         // alpha side by side.
         let pixels: Vec<Vec<u8>> =
             job.frames(comp, (i..end).collect(), |_, img| job.pixels(&img, comp, if alpha { Channels::Rgba } else { colour_channels }, w, h)).await;
+        job.check_effects()?;
         let mut frames: Vec<Frame> = Vec::with_capacity(pixels.len());
         let t = Instant::now();
         for (j, px) in pixels.iter().enumerate() {

@@ -10,6 +10,13 @@ impl Session {
         self.renderer(opts).comp_frame(comp, t)
     }
 
+    /// Refuse incomplete frames before saving or returning pixels to a caller.
+    pub(crate) fn render_checked(&self, comp: ItemId, t: Tick, opts: RenderOpts) -> Result<Image> {
+        self.renderer(opts)
+            .comp_frame_checked(comp, t)
+            .map_err(|reason| EngineError::Other(format!("Frame at {:.3} s could not render an effect. {reason}", t.seconds())))
+    }
+
     /// The renderer [`Session::render`] uses: the session's footage, expressions, layer cache and
     /// accelerator, and the render prefs (nested switches, draft shadows) over `opts`.
     pub fn renderer(&self, opts: RenderOpts) -> Renderer<'_> {
@@ -74,7 +81,7 @@ impl Session {
         let c = self.project.comp(comp).ok_or(EngineError::NoComp)?;
         let long = c.width.max(c.height).max(1) as f64;
         let scale = if max_side == 0 { 1.0 } else { (max_side as f64 / long).min(1.0) };
-        let img = self.render(comp, t, RenderOpts { scale, backend: effectcraft_render::Backend::Auto, ..Default::default() });
+        let img = self.render_checked(comp, t, RenderOpts { scale, backend: effectcraft_render::Backend::Auto, ..Default::default() })?;
         Ok((img.width, img.height, img.to_rgba8_over(c.background)))
     }
 
@@ -193,7 +200,7 @@ impl Session {
         let c = self.project.comp(comp).ok_or(EngineError::NoComp)?;
         let long = c.width.max(c.height).max(1) as f64;
         let scale = if max_side == 0 { 1.0 } else { (max_side as f64 / long).min(1.0) };
-        let img = self.render(comp, t, RenderOpts { scale, backend: effectcraft_render::Backend::Auto, ..Default::default() });
+        let img = self.render_checked(comp, t, RenderOpts { scale, backend: effectcraft_render::Backend::Auto, ..Default::default() })?;
         Ok((img.width, img.height, img.to_rgba8()))
     }
 

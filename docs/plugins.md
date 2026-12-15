@@ -282,3 +282,9 @@ Open **Effect → Plugin Package…** on one visible unlocked layer. Choose a sp
 The v9 panel supports named slider values, nudges and inline choices. A pass can apply a custom 3 × 3 matrix, threshold bloom, outline or CRT pattern. Dragging the comparison divider shows how the proposal differs from the original. Check fine details again at native resolution. Apply writes one Optical Stack with editable Strength. A saved project retains the bound settings. A later change to dimensions or working space can make a stack unavailable. Check Effect Controls for the reason.
 
 Desktop builds with `plugin-gpu` offer **Compare GPU with CPU on this preview** after Enable. This is a diagnostic for the proposed optical effect only. The comparison skips the layer cache, uses the current preview size and reads no extra project layers. A differing float keeps the CPU output. A scaled CRT pass, a busy device or a work limit also keeps CPU. The checkbox does not change the saved effect, playback or export.
+
+### Exporting a saved stack
+
+If a saved optical effect refuses its input, the Render Queue fails the job and uses its normal partial-output cleanup. This includes failures in a nested composition or one field of an interlaced frame. The first reported reason appears in the export error. Frame commands for PNG, layered PSD, ProEXR and clipboard copies also refuse to publish a frame with a missing effect. These checks apply to effects the renderer evaluates. Skipped frames, disabled effects and existing sequence files are outside the check.
+
+To recover, restore a supported working space or reduce the source dimensions, then render the affected frame again. Disabling the effect is an explicit way to export without it. The interactive viewer can still show the input and log a warning when an effect refuses it.

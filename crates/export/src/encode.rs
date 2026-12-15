@@ -407,6 +407,7 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
     // Each batch encodes while the next one renders.
     let first_end = batch.min(total);
     let first: Vec<Pixels> = batch_frames((0..first_end).collect()).await;
+    job.check_effects()?;
     let next_end = (first_end + batch).min(total);
     let (pending, mut ready) = job
         .beside(beside, batch_frames((first_end..next_end).collect()), || -> Result<Vec<Packet>> {
@@ -418,6 +419,7 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
         })
         .await?;
     let pending = pending?;
+    job.check_effects()?;
     drop(first);
     st.advance(first_end)?;
 
@@ -526,6 +528,7 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
             })
             .await?;
         done?;
+        job.check_effects()?;
         ready = next;
         st.advance(end - i)?;
         i = end;
