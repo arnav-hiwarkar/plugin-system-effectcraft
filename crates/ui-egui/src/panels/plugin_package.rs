@@ -382,7 +382,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
         Some(Act::ReviewAgain) => app.plugin_package = Some(offered(app)),
         Some(Act::Reset) => {
             if let Some(Flow::Enabled(on)) = &mut app.plugin_package {
-                on.look = LayerLook::from_offer(&on.offer);
+                on.look = LayerLook::from_grant(&on.offer, &on.grant);
                 if let Some(paint) = &mut on.paint {
                     paint.reset(&mut on.look);
                 }
@@ -412,7 +412,7 @@ fn enable(app: &mut EffectcraftApp) {
         Ok((grant, paint)) => Flow::Enabled(Box::new(Enabled {
             paint,
             stage: view::Stage::new(offer.settings, &offer.controls, offer.field.is_some(), app.session.plugin_layer_frames(&grant).ok()),
-            look: LayerLook::from_offer(&offer),
+            look: LayerLook::from_grant(&offer, &grant),
             offer,
             grant,
             layer,
@@ -458,7 +458,7 @@ fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
         on.preview = None;
         on.stage.stale();
         if on.paint.take().is_some() {
-            on.look = LayerLook::from_offer(&on.offer);
+            on.look = LayerLook::from_grant(&on.offer, &on.grant);
         }
         on.error = Some(format!("{e} {}", tr("Review the current selection again.")));
         return;
@@ -541,7 +541,7 @@ fn camera_choice(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, offer:
     app.auto.add("dialog.pluginPackage.placeComposition", r.rect, "Composition space");
     match state {
         Ok(found) => {
-            let r = ui.radio_value(camera, true, format!("{} {} · {:.0} px", tr("In front of the active camera:"), found.name, found.focal));
+            let r = ui.radio_value(camera, true, format!("{} {}", tr("In front of the active camera:"), found.name));
             app.auto.add("dialog.pluginPackage.placeCamera", r.rect, "In front of the active camera");
             if *camera {
                 ui.label(
@@ -568,12 +568,16 @@ fn placement(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut E
         app.auto.add(&format!("dialog.pluginPackage.{id}"), r.rect, label);
         r.changed()
     };
-    if on.grant.uses_camera() {
+    if let Some(focal) = on.grant.camera_focal() {
         let Some(Ok(camera)) = on.offer.camera() else { return false };
         ui.separator();
-        ui.label(format!("{} {} · {:.0} px", tr("Camera"), camera.name, camera.focal));
-        let range = CameraLook::range(camera.focal);
+        ui.label(format!("{} {} · {:.0} px", tr("Camera"), camera.name, focal));
+        let range = CameraLook::range(focal);
         ui.horizontal(|ui| {
+            if range.start() == range.end() {
+                ui.label(format!("{} {:.0} px", tr("Distance from camera"), range.start()));
+                return;
+            }
             let slider = egui::Slider::new(&mut look.camera.distance, range.clone()).logarithmic(true).suffix(" px").text(tr("Distance from camera"));
             let r = ui.add(slider);
             app.auto.add("dialog.pluginPackage.cameraDistance", r.rect, "Distance from camera");
@@ -581,7 +585,7 @@ fn placement(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut E
             let r = ui.button(tr("Focal Plane"));
             app.auto.add("dialog.pluginPackage.cameraFocalPlane", r.rect, "Focal Plane");
             if r.clicked() {
-                look.camera.distance = camera.focal.clamp(*range.start(), *range.end());
+                look.camera.distance = focal.clamp(*range.start(), *range.end());
                 changed = true;
             }
         });

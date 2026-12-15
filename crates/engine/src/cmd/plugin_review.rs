@@ -98,12 +98,16 @@ impl LayerTarget {
 /// part of the granted target, so turning it on or off later makes the grant stale.
 pub struct LayerGrant {
     inner: Grant<LayerTarget>,
-    camera: bool,
+    camera: Option<camera::CameraSample>,
 }
 
 impl LayerGrant {
     pub fn uses_camera(&self) -> bool {
-        self.camera
+        self.camera.is_some()
+    }
+
+    pub fn camera_focal(&self) -> Option<f64> {
+        self.camera.map(|frame| frame.focal)
     }
 
     pub fn cancel(&self) {
@@ -134,7 +138,7 @@ impl Offer {
     }
 
     /// The active camera a Formation could be placed against, or why it cannot. None for other
-    /// operations. Nothing is read from the camera unless the user chooses it before Enable.
+    /// operations. Only the name and layer identity are read before Enable.
     pub fn camera(&self) -> Option<std::result::Result<&CameraOffer, &str>> {
         self.camera.as_ref().map(|c| c.as_ref().map_err(String::as_str))
     }
@@ -180,14 +184,22 @@ impl LayerLook {
     }
 
     pub fn from_offer(offer: &Offer) -> Self {
+        Self::defaults(offer, None)
+    }
+
+    pub fn from_grant(offer: &Offer, grant: &LayerGrant) -> Self {
+        Self::defaults(offer, grant.camera_focal())
+    }
+
+    fn defaults(offer: &Offer, focal: Option<f64>) -> Self {
         let mut look = Self { custom: offer.defaults(), ..Self::new(offer.settings) };
-        if let Some(Ok(camera)) = offer.camera() {
-            look.camera = CameraLook::new(camera.focal);
+        if let Some(focal) = focal {
+            look.camera = CameraLook::new(focal);
         }
         if let Some(craft_plugin_review::recipe::ToolDefaults::Rig { distance_zoom, follow, face, group, segments }) = offer.tool {
             look.solids = SolidLook { group, smoothness: segments };
-            if let Some(Ok(camera)) = offer.camera() {
-                let distance = (camera.focal * f64::from(distance_zoom)).clamp(CameraLook::NEAREST, CameraLook::FARTHEST);
+            if let Some(focal) = focal {
+                let distance = (focal * f64::from(distance_zoom)).clamp(CameraLook::NEAREST, CameraLook::FARTHEST);
                 look.camera = CameraLook { distance, follow, face };
             }
         }
@@ -411,8 +423,7 @@ impl Session {
         });
         let camera = matches!(package.settings, Settings::Formation(_)).then(|| -> std::result::Result<CameraOffer, String> {
             let comp = self.active_comp_id().ok_or("Open a composition first.")?;
-            let sample = camera::sample(&self.project, comp, self.time(), self.expr.as_deref(), self.footage.as_ref())?;
-            Ok(camera::offer(&self.project, comp, sample))
+            camera::offer(&self.project, comp, self.time())
         });
         Ok(Offer { package, target, camera })
     }
@@ -420,13 +431,6 @@ impl Session {
     /// The one layer an effect grant would be for now: the single selected layer of the active
     /// composition, when it can hold effects.
     pub fn plugin_layer_target(&self) -> std::result::Result<LayerTarget, String> {
-        self.plugin_layer_target_as(false)
-    }
-
-    /// The target with the active camera evaluated at the current frame when `camera` is set.
-    /// The camera's identity and frame then belong to the target, so moving, retiming or
-    /// switching it makes a grant stale like any other edit.
-    fn plugin_layer_target_as(&self, camera: bool) -> std::result::Result<LayerTarget, String> {
         let comp = self.active_comp().ok_or("Open a composition first.")?;
         let comp_id = self.active_comp_id().ok_or("Open a composition first.")?;
         let selection = &self.state.selected_layers;
@@ -447,36 +451,48 @@ impl Session {
             layer,
             selection_epoch: self.plugin_selection_epoch,
             time: self.time(),
-            camera: if camera { Some(camera::sample(&self.project, comp_id, self.time(), self.expr.as_deref(), self.footage.as_ref())?) } else { None },
+            camera: None,
         })
     }
 
     fn plugin_grant_target(&self, grant: &LayerGrant) -> std::result::Result<LayerTarget, String> {
-        self.plugin_layer_target_as(grant.camera).inspect_err(|_| grant.cancel())
+        let mut target = self.plugin_layer_target().inspect_err(|_| grant.cancel())?;
+        target.camera = grant.camera;
+        grant.inner.check(&self.plugin_review, &target)?;
+        if let Some(bound) = grant.camera {
+            let frame = camera::sample(&self.project, target.comp, target.time, self.expr.as_deref(), self.footage.as_ref()).inspect_err(|_| grant.cancel())?;
+            if frame != bound {
+                grant.cancel();
+                return Err("The active camera changed. Review the current camera again.".into());
+            }
+        }
+        Ok(target)
     }
 
     /// Enable the reviewed layer effect for the current target. Only the user's Enable
     /// click in the plugin package dialog calls this; no command does.
     ///
     /// With `camera` the user also allows this Formation to read the active camera shown in the
-    /// offer. The camera must still be the one reviewed, at the same position and zoom.
+    /// offer. Only then are the position and zoom evaluated and bound to this grant.
     pub fn plugin_layer_enable(&mut self, offer: &Offer, camera: bool) -> std::result::Result<LayerGrant, String> {
         let mut target = self.plugin_layer_target()?;
         if offer.target.as_ref().map_err(Clone::clone)? != &target {
             return Err("The layer or frame changed. Review the current target again.".into());
         }
-        if camera {
-            let reviewed = match offer.camera() {
-                Some(Ok(reviewed)) => reviewed.sample(),
-                Some(Err(reason)) => return Err(reason.to_string()),
-                None => return Err("Only Formation packages can be placed against the camera.".into()),
-            };
-            target = self.plugin_layer_target_as(true)?;
-            if target.camera != Some(reviewed) {
-                return Err("The active camera changed. Review the current camera again.".into());
+        let mut bound = None;
+        let inner = self.plugin_review.enable_with(&offer.package, || {
+            if camera {
+                let reviewed = offer.camera().ok_or("Only Formation packages can be placed against the camera.")??;
+                let frame = camera::sample(&self.project, target.comp, target.time, self.expr.as_deref(), self.footage.as_ref())?;
+                if reviewed.camera != frame.camera {
+                    return Err("The active camera changed. Review the current camera again.".into());
+                }
+                bound = Some(frame);
+                target.camera = bound;
             }
-        }
-        Ok(LayerGrant { inner: self.plugin_review.enable(&offer.package, target)?, camera })
+            Ok(target)
+        })?;
+        Ok(LayerGrant { inner, camera: bound })
     }
 
     /// The package's settings while `grant` still holds for the current target.
@@ -594,7 +610,7 @@ impl Session {
     /// changing nothing, when the grant is stale: the project, composition, selection or the
     /// reviewed package changed since the user enabled it.
     pub fn plugin_layer_apply(&mut self, grant: LayerGrant, look: &LayerLook) -> std::result::Result<Uid, String> {
-        let target = self.plugin_layer_target_as(grant.camera)?;
+        let target = self.plugin_grant_target(&grant)?;
         self.validate_layer_look(&grant, &target, look)?;
         let program = grant.inner.program(&self.plugin_review, &target, &look.custom, look.settings)?;
         let look = LayerLook { preview_pose: None, preview_frame: None, ..look.clone() };
@@ -670,7 +686,7 @@ fn offer(s: &mut Session, _: &Value) -> Result<Value> {
         "field": offer.field_summary(),
         "permission": offer.permission,
         "camera": offer.camera().map(|camera| match camera {
-            Ok(c) => json!({"name": c.name, "focalPx": c.focal, "note": "Only the user can allow camera placement before Enable."}),
+            Ok(c) => json!({"name": c.name, "note": "Camera evaluation requires Enable for Selected Layer and Camera."}),
             Err(reason) => json!({"unavailable": reason}),
         }),
         "enabled": false,
@@ -713,7 +729,7 @@ pub fn specs() -> Vec<CommandSpec> {
         crate::query!(
             "plugin.review.offer",
             "Plugin Package Offer",
-            "{} → {status, operation, field, permission, camera: {name, focalPx} | {unavailable} | null, enabled: false, note}: what enabling the reviewed operation would grant; only the user enables it",
+            "{} → {status, operation, field, permission, camera: {name, note} | {unavailable} | null, enabled: false, note}: what enabling the reviewed operation would grant; only the user enables it",
             offer
         ),
         cmd!(

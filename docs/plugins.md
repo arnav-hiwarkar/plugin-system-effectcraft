@@ -85,8 +85,7 @@ Their animation uses each new layer's local time. Undo removes the whole group.
 
 A Formation can be placed relative to the composition's active camera instead of its center.
 Before **Enable**, choose **In front of the active camera** under Placement. The row names the
-camera (or the default composition camera when no camera layer is active) and its zoom in
-pixels. The button then reads **Enable for Selected Layer and Camera**. That click is the
+camera or the default composition camera. The zoom appears only after camera consent. The button then reads **Enable for Selected Layer and Camera**. That click is the
 consent: EffectCraft reads the camera's position, orientation and zoom through its own camera
 evaluation, including parents and expressions. The values stay in EffectCraft. The package
 program sees only its usual instance fractions, never the camera.
@@ -108,7 +107,7 @@ After Enable:
 The grant binds the camera layer and its frame at the playhead. Moving, retiming or switching
 the camera, or changing the placement choice, makes the review stale. Review again to continue.
 
-Refused rigs say why in the dialog and in the `camera` field of `plugin.review.offer`: an
+The review command reports the camera name only. After consent, the dialog explains refused rigs including an
 orthographic view, a camera whose parent skews or unevenly scales it, invalid camera values, or
 a different active camera during the span with Follow on. The viewer's 3D views do not count;
 placement always uses the composition's active camera.

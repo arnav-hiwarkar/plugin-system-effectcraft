@@ -27,7 +27,7 @@ impl Session {
         reviewed_controls(grant.inner.check(&self.plugin_review, target)?, look)?;
         if matches!(look.settings, Settings::Formation(_)) {
             look.solids.validate()?;
-            if grant.camera {
+            if grant.uses_camera() {
                 look.camera.validate()?;
             }
         }

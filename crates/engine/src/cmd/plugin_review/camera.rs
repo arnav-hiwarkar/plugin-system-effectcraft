@@ -9,12 +9,12 @@ use effectcraft_render::{EvalCtx, ExprHost, FootageSource};
 /// It never leaves the editor: the package program sees only its own instance fractions.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraSample {
-    camera: Option<LayerId>,
+    pub(super) camera: Option<LayerId>,
     eye: [f64; 3],
     right: [f64; 3],
     down: [f64; 3],
     forward: [f64; 3],
-    focal: f64,
+    pub(super) focal: f64,
     viewport: [u32; 2],
 }
 
@@ -22,8 +22,7 @@ pub struct CameraSample {
 #[derive(Clone, Debug)]
 pub struct CameraOffer {
     pub name: String,
-    pub focal: f64,
-    sample: CameraSample,
+    pub(super) camera: Option<LayerId>,
 }
 
 /// Placement controls while a camera grant is held. `distance` is native world pixels from
@@ -45,7 +44,7 @@ impl CameraLook {
     }
 
     pub fn range(focal: f64) -> std::ops::RangeInclusive<f64> {
-        (focal * 0.1).max(Self::NEAREST)..=(focal * 20.0).min(Self::FARTHEST)
+        (focal * 0.1).clamp(Self::NEAREST, Self::FARTHEST)..=(focal * 20.0).clamp(Self::NEAREST, Self::FARTHEST)
     }
 
     pub(super) fn validate(&self) -> Result<(), String> {
@@ -125,18 +124,11 @@ pub(super) fn sample(project: &Project, comp_id: ItemId, time: Tick, expr: Optio
 }
 
 /// The active camera's name for the review row.
-pub(super) fn offer(project: &Project, comp_id: ItemId, sample: CameraSample) -> CameraOffer {
-    let name = match sample.camera.and_then(|id| project.comp(comp_id)?.layer(id)) {
-        Some(layer) => layer.name.clone(),
-        None => "Default composition camera".into(),
-    };
-    CameraOffer { name, focal: sample.focal, sample }
-}
-
-impl CameraOffer {
-    pub(super) fn sample(&self) -> CameraSample {
-        self.sample
-    }
+pub(super) fn offer(project: &Project, comp_id: ItemId, time: Tick) -> Result<CameraOffer, String> {
+    let comp = project.comp(comp_id).ok_or("Open a composition first.")?;
+    let layer = comp.active_camera(time);
+    let name = layer.map_or_else(|| "Default composition camera".into(), |l| l.name.clone());
+    Ok(CameraOffer { name, camera: layer.map(|l| l.id) })
 }
 
 /// Sample the camera at each motion pose across the anchor span. A different camera layer at
