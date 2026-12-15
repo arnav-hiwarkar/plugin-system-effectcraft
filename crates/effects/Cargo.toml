@@ -24,5 +24,5 @@ serde_json = { workspace = true }
 log = { workspace = true }
 chrono = { workspace = true }
 # The shared Craft plugin kit's Beacon light (local development path; compiled in, nothing loaded at run time).
-craft-plugin-lab = { git = "https://github.com/arnav-hiwarkar/plugins-craft-extensions", rev = "0bb467b6524c0c5a2010b551b44a8a15786b86be", default-features = false, features = ["beacon", "swarm", "parallel-optics"] }
+craft-plugin-lab = { git = "https://github.com/arnav-hiwarkar/plugins-craft-extensions", rev = "4e632c7ae432b29152e16e8b94ed61105c46ce31", default-features = false, features = ["beacon", "swarm", "parallel-optics"] }
 
