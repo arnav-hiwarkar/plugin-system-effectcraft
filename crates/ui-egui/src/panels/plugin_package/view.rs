@@ -25,6 +25,7 @@ pub(super) enum Tool {
 pub(super) struct Shown {
     pub texture: TextureHandle,
     pub gpu_report: Option<String>,
+    pub report: Vec<String>,
     pub comp: [f64; 2],
     /// The [`LayerLook::preview_frame`] the image was rendered for.
     pub key: Option<u32>,

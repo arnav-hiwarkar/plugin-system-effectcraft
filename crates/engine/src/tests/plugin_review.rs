@@ -535,3 +535,138 @@ fn simulated_pivots_are_granted_in_order_and_reopen_as_native_keys() {
     s.plugin_review_clear();
     assert_eq!(counts(&reopen_reviewed_project(&mut s)), [0, 33, 33]);
 }
+
+fn timing_bytes(mode: craft_plugin_review::recipe::TimingMode, frames: i16) -> Vec<u8> {
+    use craft_plugin_review::{
+        Settings,
+        recipe::{Recipe, Timing},
+    };
+    Recipe::new("org.example.timing", [1, 0, 0], Settings::Timing(Timing { mode, frames, reverse: false })).unwrap().pack().unwrap()
+}
+
+#[test]
+fn timing_preserves_selected_layer_durations_and_unselected_times() {
+    use craft_plugin_review::recipe::TimingMode::*;
+    for mode in [Shift, Sequence, TrimIn, TrimOut] {
+        let mut s = Session::default();
+        s.execute("comp.new", json!({"width":80,"height":80,"frameRate":30,"duration":5})).unwrap();
+        let cid = s.active_comp_id().unwrap();
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let id = LayerId(s.execute("layer.newSolid", json!({"color":"#7290aa"})).unwrap()["layer"].as_u64().unwrap());
+            let comp = std::sync::Arc::make_mut(&mut s.project).comp_mut(cid).unwrap();
+            comp.layer_mut(id).unwrap().out_point = comp.frame_rate.tick_of(30);
+            ids.push(id);
+        }
+        s.state.selected_layers = ids[..2].to_vec();
+        s.plugin_review_import(&timing_bytes(mode, 6)).unwrap();
+        let offer = s.plugin_layer_offer().unwrap();
+        let grant = s.plugin_layer_enable(&offer, false).unwrap();
+        let look = LayerLook::from_grant(&offer, &grant);
+        let before = s.project.clone();
+        let steps = s.history.undo.len();
+        assert_eq!(s.plugin_layer_frames(&grant).unwrap().count, 150);
+        let mut later = look.clone();
+        later.preview_frame = Some(42);
+        let frame = s.plugin_layer_job(&grant, &later, 80).unwrap()(Default::default()).unwrap();
+        assert_eq!(frame.frame, Some(42));
+        assert_eq!(frame.report.len(), 3);
+        assert_eq!(*s.project, *before);
+        s.plugin_layer_apply(grant, &look).unwrap();
+        assert_eq!(s.history.undo.len(), steps + 1);
+        let comp = s.active_comp().unwrap();
+        let span = |index: usize| {
+            let l = comp.layer(ids[index]).unwrap();
+            [l.start_time, l.in_point, l.out_point].map(|t| comp.frame_rate.frame_at(t))
+        };
+        assert_eq!(span(0), [0, 0, 30]);
+        assert_eq!(
+            span(1),
+            match mode {
+                Shift => [6, 6, 36],
+                Sequence => [36, 36, 66],
+                TrimIn => [0, 6, 30],
+                TrimOut => [0, 0, 24],
+                _ => unreachable!(),
+            }
+        );
+        assert_eq!(span(2), [0, 0, 30]);
+        assert!(s.undo());
+        assert_eq!(*s.project, *before);
+        assert!(s.redo());
+        reopen_reviewed_project(&mut s);
+    }
+}
+
+fn timing_fixture() -> (Session, Vec<crate::KeyRef>) {
+    let (mut s, layer, prop) = super::setup();
+    let layer = LayerId(layer);
+    let keys = s
+        .active_comp()
+        .unwrap()
+        .layer(layer)
+        .unwrap()
+        .props
+        .find(prop)
+        .unwrap()
+        .keys
+        .iter()
+        .map(|k| crate::KeyRef { layer, prop, time: k.time })
+        .collect::<Vec<_>>();
+    s.state.selected_layers = vec![layer];
+    s.state.selected_keys = keys.clone();
+    (s, keys)
+}
+
+#[test]
+fn timing_checks_key_order_refuses_collisions_and_transfers_only_one_attribute() {
+    use craft_plugin_review::recipe::TimingMode::*;
+    for mode in [MoveKeys, Ease, CopyEase, CopyValue] {
+        let (mut s, keys) = timing_fixture();
+        if mode == CopyEase {
+            s.state.selected_keys = vec![keys[0]];
+            s.execute_checked("keys.easyEase", json!({})).unwrap();
+            s.state.selected_keys = keys.clone();
+        }
+        s.plugin_review_import(&timing_bytes(mode, if mode == MoveKeys { 12 } else { 0 })).unwrap();
+        let offer = s.plugin_layer_offer().unwrap();
+        let grant = s.plugin_layer_enable(&offer, false).unwrap();
+        let look = LayerLook::from_grant(&offer, &grant);
+        let before = s.project.clone();
+        s.state.selected_keys.reverse();
+        assert!(s.plugin_layer_apply(grant, &look).is_err());
+        assert_eq!(*s.project, *before);
+        s.state.selected_keys = keys.clone();
+        let offer = s.plugin_layer_offer().unwrap();
+        let grant = s.plugin_layer_enable(&offer, false).unwrap();
+        let look = LayerLook::from_grant(&offer, &grant);
+        let steps = s.history.undo.len();
+        assert_eq!(s.plugin_layer_job(&grant, &look, 64).unwrap()(Default::default()).unwrap().report.len(), 4);
+        assert_eq!(*s.project, *before);
+        s.plugin_layer_apply(grant, &look).unwrap();
+        assert_eq!(s.history.undo.len(), steps + 1);
+        let comp = s.active_comp().unwrap();
+        let track = &comp.layer(keys[0].layer).unwrap().props.find(keys[0].prop).unwrap().keys;
+        assert_eq!(track.len(), 3);
+        for (i, key) in track.iter().enumerate() {
+            assert_eq!(key.time, keys[i].time + comp.frame_rate.tick_of(if mode == MoveKeys { 6 * i as i64 } else { 0 }));
+            assert_eq!(key.value.as_f64(), if mode == CopyValue { 0. } else { 25. * i as f64 });
+            if matches!(mode, Ease | CopyEase) {
+                assert_eq!(key.in_interp, effectcraft_keyframe::Interp::Bezier);
+            }
+        }
+        assert!(s.undo());
+        assert_eq!(*s.project, *before);
+        assert!(s.redo());
+        reopen_reviewed_project(&mut s);
+    }
+    let (mut s, keys) = timing_fixture();
+    s.state.selected_keys = vec![keys[0]];
+    s.plugin_review_import(&timing_bytes(MoveKeys, 30)).unwrap();
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let look = LayerLook::from_grant(&offer, &grant);
+    let before = s.project.clone();
+    assert!(s.plugin_layer_apply(grant, &look).unwrap_err().contains("merge or cross"));
+    assert_eq!(*s.project, *before);
+}

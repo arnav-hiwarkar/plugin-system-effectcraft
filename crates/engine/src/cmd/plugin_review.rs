@@ -34,6 +34,7 @@ mod formation;
 mod holdout;
 mod motion;
 mod preview;
+mod timing;
 mod view;
 pub use camera::{CameraLook, CameraOffer};
 pub use craft_plugin_review::recipe::Solid;
@@ -54,7 +55,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use craft_plugin_review::glow::MAX_PACKAGE_BYTES;
-use craft_plugin_review::recipe::Motion;
+use craft_plugin_review::recipe::{Motion, Timing};
 use craft_plugin_review::{Adapter, BoundProgram, reference::Reference};
 pub use craft_plugin_review::{Control, ControlPoint, Grant, PreviewTask, Settings, Status, control_widget};
 use effectcraft_keyframe::{Keyframe, Value as Param, set_key};
@@ -79,6 +80,8 @@ pub struct LayerTarget {
     layer: LayerId,
     /// Every layer the grant is for, in selection order: only `layer` except for Motion.
     layers: Arc<[LayerId]>,
+    keys: Arc<[crate::KeyRef]>,
+    timeline: bool,
     selection_epoch: u64,
     render_context: preview::RenderContext,
     time: effectcraft_time::Tick,
@@ -92,6 +95,8 @@ impl PartialEq for LayerTarget {
             && self.comp == other.comp
             && self.layer == other.layer
             && self.layers == other.layers
+            && self.keys == other.keys
+            && self.timeline == other.timeline
             && self.selection_epoch == other.selection_epoch
             && self.render_context == other.render_context
             && self.time == other.time
@@ -134,6 +139,7 @@ pub struct LayerGrant {
     layers: Arc<preview::PreviewLayers>,
     /// The reviewed Motion, what it animates and the ordered layers it was granted for. None
     /// for other operations.
+    timing: Option<Timing>,
     motion: Option<(Motion, MotionUnits, Arc<[LayerId]>)>,
 }
 
@@ -182,6 +188,14 @@ impl std::ops::Deref for Offer {
 }
 
 impl Offer {
+    pub fn selected_layers(&self) -> &[LayerId] {
+        self.target.as_ref().map_or(&[], LayerTarget::layers)
+    }
+
+    pub fn selected_key_count(&self) -> usize {
+        self.target.as_ref().map_or(0, |t| t.keys.len())
+    }
+
     pub fn layer_name(&self) -> std::result::Result<&str, &str> {
         let target = self.target.as_ref().map_err(String::as_str)?;
         let layer = target.project.comp(target.comp).and_then(|c| c.layer(target.layer)).ok_or("The layer is gone.")?;
@@ -460,7 +474,7 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, pro
 
 /// The private edit a package frame makes before it renders.
 /// It gets the render's footage, which stops reading once the render is stopped, and that stop.
-type ProposedFrame = (Option<LightView>, Option<Uid>);
+type ProposedFrame = (Option<LightView>, Option<Uid>, Vec<String>);
 type FrameEdit =
     fn(&mut Project, &LayerTarget, Tick, Option<&dyn ExprHost>, &dyn FootageSource, &dyn Fn() -> bool) -> std::result::Result<ProposedFrame, String>;
 
@@ -522,7 +536,7 @@ impl Session {
     /// ignore `units`.
     pub fn plugin_motion_offer(&self, units: MotionUnits) -> std::result::Result<Offer, String> {
         use effectcraft_project::{ColorEngine, ColorSpace, HdrMode};
-        let package = self.plugin_review.offer_for(Adapter::EffectLayerV12)?;
+        let package = self.plugin_review.offer_for(Adapter::EffectLayerV13)?;
         if matches!(package.settings, Settings::Formation(_))
             && self.active_comp().is_none_or(|comp| comp.renderer != effectcraft_project::Renderer::Advanced3D)
         {
@@ -551,7 +565,8 @@ impl Session {
             _ => None,
         };
         let units = if motion.is_some() { units } else { MotionUnits::Layers };
-        let target = self.layer_target(motion.as_ref().map(|m| (m, units))).and_then(|target| {
+        let timing = if let Settings::Timing(t) = package.settings { Some(t) } else { None };
+        let target = self.layer_target(motion.as_ref().map(|m| (m, units)), timing).and_then(|target| {
             if package.required.optics {
                 let comp = self.project.comp(target.comp).ok_or("Open a composition first.")?;
                 let layer = comp.layer(target.layer).ok_or("Select a layer first.")?;
@@ -573,24 +588,29 @@ impl Session {
     /// The one layer an effect grant would be for now: the single selected layer of the active
     /// composition, when it can hold effects.
     pub fn plugin_layer_target(&self) -> std::result::Result<LayerTarget, String> {
-        self.layer_target(None)
+        self.layer_target(None, None)
     }
 
     /// With `motion`, the whole layer selection in its order, each layer accepted by
     /// [`motion::refusal`] for what it animates; the first one anchors the motion's span.
     /// Otherwise one effect layer.
-    fn layer_target(&self, motion: Option<(&Motion, MotionUnits)>) -> std::result::Result<LayerTarget, String> {
+    fn layer_target(&self, motion: Option<(&Motion, MotionUnits)>, timing: Option<Timing>) -> std::result::Result<LayerTarget, String> {
         let comp = self.active_comp().ok_or("Open a composition first.")?;
         let comp_id = self.active_comp_id().ok_or("Open a composition first.")?;
         let selection = &self.state.selected_layers;
-        let layer = match (motion, selection.as_slice()) {
-            (Some((m, units)), [first, ..]) => {
+        let keys = if timing.is_some_and(|t| t.mode.keys()) { self.state.selected_keys.as_slice() } else { &[] };
+        let layer = match (motion, selection.as_slice(), timing) {
+            (_, [first, ..], Some(t)) => {
+                timing::admit(comp, selection, keys, t)?;
+                *first
+            }
+            (Some((m, units)), [first, ..], None) => {
                 motion::admit(comp, selection, m, units)?;
                 *first
             }
-            (None, &[layer]) => layer,
-            (_, []) => return Err("Select a layer first.".into()),
-            (None, _) => return Err("Select only one layer.".into()),
+            (None, &[layer], None) => layer,
+            (_, [], _) => return Err("Select a layer first.".into()),
+            (None, _, None) => return Err("Select only one layer.".into()),
         };
         let l = comp.layer(layer).ok_or("The selected layer is gone.")?;
         if l.switches.locked || !l.switches.video || !l.is_active_at(self.time()) {
@@ -601,7 +621,7 @@ impl Session {
             }
             .into());
         }
-        if motion.is_none() && l.effects().is_none() {
+        if motion.is_none() && timing.is_none() && l.effects().is_none() {
             return Err(format!("{} cannot hold effects.", l.name));
         }
         Ok(LayerTarget {
@@ -609,7 +629,9 @@ impl Session {
             revision: self.revision,
             comp: comp_id,
             layer,
-            layers: if motion.is_some() { selection.as_slice().into() } else { Arc::from([layer]) },
+            layers: selection.as_slice().into(),
+            keys: keys.into(),
+            timeline: timing.is_some(),
             selection_epoch: self.plugin_selection_epoch,
             render_context: preview::RenderContext::capture(self),
             time: self.time(),
@@ -627,7 +649,7 @@ impl Session {
     /// state, frame, expressions and footage), so the sample's inputs have not changed. Renders,
     /// brushes and Apply always sample.
     fn plugin_grant_target_at(&self, grant: &LayerGrant, settled: bool) -> std::result::Result<LayerTarget, String> {
-        let mut target = self.layer_target(grant.motion.as_ref().map(|(m, units, _)| (m, *units))).inspect_err(|_| grant.cancel())?;
+        let mut target = self.layer_target(grant.motion.as_ref().map(|(m, units, _)| (m, *units)), grant.timing).inspect_err(|_| grant.cancel())?;
         if grant.motion.as_ref().is_some_and(|(_, _, layers)| *layers != target.layers) {
             grant.cancel();
             return Err("The layer selection or its order changed. Review the current selection again.".into());
@@ -657,11 +679,12 @@ impl Session {
             Settings::Motion(m) => Some(m),
             _ => None,
         };
-        if motion.is_some() && camera {
+        let timing = if let Settings::Timing(t) = offer.settings { Some(t) } else { None };
+        if (motion.is_some() || timing.is_some()) && camera {
             return Err("Only Formation packages can be placed against the camera.".into());
         }
         let units = offer.units;
-        let mut target = self.layer_target(motion.as_ref().map(|m| (m, units)))?;
+        let mut target = self.layer_target(motion.as_ref().map(|m| (m, units)), timing)?;
         if offer.target.as_ref().map_err(Clone::clone)? != &target {
             return Err("The layer or frame changed. Review the current target again.".into());
         }
@@ -680,7 +703,7 @@ impl Session {
             Ok(target)
         })?;
         let motion = motion.map(|m| (m, units, target_layers));
-        Ok(LayerGrant { inner, optics: offer.required.optics, camera: bound, camera_matched: Default::default(), layers: Arc::default(), motion })
+        Ok(LayerGrant { inner, timing, optics: offer.required.optics, camera: bound, camera_matched: Default::default(), layers: Arc::default(), motion })
     }
 
     /// The package's settings while `grant` still holds for the current target. The dialog
@@ -766,15 +789,20 @@ impl Session {
                         None => None,
                     };
                     let mut proposed = None;
+                    let mut report = Vec::new();
                     if let Settings::Formation(layout) = &look.settings {
                         let poses = formation::Poses { field: program.field(), simulation: program.simulation(), pose: look.preview_pose, stopped };
                         formation::insert(project, target, layout, &poses, look.solids, camera.as_ref())?;
+                    } else if let Settings::Timing(t) = look.settings {
+                        let plan = timing::plan(target, t, program.field(), stopped)?;
+                        plan.apply(project, target)?;
+                        report = plan.report;
                     } else if let Settings::Motion(m) = &look.settings {
                         motion::insert(project, target, (m, units), (program.field(), program.simulation()), look.keys, look.preview_pose, stopped)?;
                     } else {
                         proposed = Some(add_effect(project, target, &look, &program)?);
                     }
-                    Ok((view::light(project, target, &look, time, expr), proposed))
+                    Ok((view::light(project, target, &look, time, expr), proposed, report))
                 },
             ),
         )
@@ -831,21 +859,18 @@ impl Session {
                 return Err("Preview cancelled.".into());
             }
             let input = CancellableFootage { inner: footage.as_ref(), cancel: cancel.clone() };
-            let edited = match edit {
+            let (edited, (light, proposed, report)) = match edit {
                 Some(edit) => {
                     let mut project = (*target.project).clone();
                     let light = edit(&mut project, &target, time, expr.as_deref(), &input, &stopped)?;
-                    Some((project, light))
+                    (Some(project), light)
                 }
-                None => None,
+                None => (None, (None, None, Vec::new())),
             };
             if stopped() {
                 return Err("Preview cancelled.".into());
             }
-            let (project, (light, proposed)) = match &edited {
-                Some((project, light)) => (project, *light),
-                None => (&*target.project, (None, None)),
-            };
+            let project = edited.as_ref().unwrap_or(&*target.project);
             let lease = layers.lease(inputs, &cancel);
             let refusal = std::sync::OnceLock::new();
             let mut renderer = Renderer::new(project, &input, opts);
@@ -878,7 +903,7 @@ impl Session {
             if let Some(reason) = proposed_refusal.get() {
                 return Err((*reason).into());
             }
-            Ok(LayerFrame { image, comp: size, frame, light, gpu_report: comparison.map(|c| c.report()) })
+            Ok(LayerFrame { image, report, comp: size, frame, light, gpu_report: comparison.map(|c| c.report()) })
         })
     }
 
@@ -903,6 +928,18 @@ impl Session {
                     state.selected_props.clear();
                     state.selected_keys.clear();
                     Ok(placement.first_position)
+                })
+                .map_err(|e| e.to_string());
+        }
+        if let Settings::Timing(t) = look.settings {
+            let plan = timing::plan(&target, t, program.field(), &|| false)?;
+            return self
+                .edit(t.mode.label(), None, |project, state| {
+                    plan.apply(project, &target).map_err(crate::EngineError::Other)?;
+                    if let Some(selection) = plan.selection {
+                        state.selected_keys = selection;
+                    }
+                    Ok(plan.first)
                 })
                 .map_err(|e| e.to_string());
         }

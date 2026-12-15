@@ -279,6 +279,27 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 } else if matches!(offer.settings, Settings::Grade { .. }) {
                     ui.label(tr("Embeds a 3D table in Color Grading. The table clips RGB outside the SDR range."));
                 }
+                if let Settings::Timing(timing) = offer.settings {
+                    ui.strong(timing.mode.label());
+                    if timing.mode.uses_frames() {
+                        ui.label(format!("Maximum shift or gap · {:+} frames", timing.frames));
+                    }
+                    match offer.layer_names() {
+                        Ok(names) => ui.label(format!("Layer selection ({}) · {}", names.len(), names.join(" → "))),
+                        Err(reason) => ui.label(tr(reason)),
+                    };
+                    if timing.mode.keys() {
+                        ui.label(format!("{} selected keys · Position, Rotation, Scale or Opacity", offer.selected_key_count()));
+                        if timing.mode.transfer() {
+                            ui.label(tr("The first selected key supplies the other selected keys. Inspect the source and destinations before Apply."));
+                        }
+                    } else {
+                        ui.label(tr("Layer timing also moves or trims any audio belonging to those layers."));
+                    }
+                    if timing.reverse {
+                        ui.label(tr("Use reverse selection order."));
+                    }
+                }
                 if let Settings::Motion(motion) = offer.settings {
                     if offer.required.layer_contacts {
                         ui.label(tr("After Enable, simulate circular contacts at selected layer pivots. Selection order connects the springs. Apply bakes 33 poses before your key spacing choice. Layer outlines and pixels are ignored."));
@@ -347,6 +368,8 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                         ui.label(tr("Each changing property gets 33 editable keys from the first frame to the last visible frame."));
                     }
                     camera_choice(app, ui, t, offer, camera);
+                } else if matches!(offer.settings, Settings::Timing(_)) {
+                    ui.weak(tr("Enable to preview any composition frame privately. Apply writes the listed changes in one undo step."));
                 } else if matches!(offer.settings, Settings::Motion(_)) {
                     ui.label(
                         egui::RichText::new(tr("Enable to preview the motion on the selected layers. Apply adds the keys in one undo step.")).color(t.text_dim),
@@ -358,7 +381,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             }
             Flow::Enabled(on) => {
                 let mut layer = app.session.active_comp().and_then(|c| c.layer(on.layer)).map(|l| l.name.clone()).unwrap_or_default();
-                if let more @ 1.. = on.grant.motion_layers().len().saturating_sub(1) {
+                if let more @ 1.. = on.offer.selected_layers().len().saturating_sub(1) {
                     layer = format!("{layer} + {more} {}", tr("more, in selection order"));
                 }
                 package_rows(ui, t, &on.offer, Some(&layer));
@@ -380,6 +403,13 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     }
                 }
                 if let Some(shown) = &on.preview {
+                    if !shown.report.is_empty() && !on.dirty && on.pending.is_none() && on.error.is_none() {
+                        egui::ScrollArea::vertical().id_salt("timing_change_list").max_height(128.0).show(ui, |ui| {
+                            for row in &shown.report {
+                                ui.label(row);
+                            }
+                        });
+                    }
                     let live = on.error.is_none();
                     if on.stage.canvas(ui, app, &mut on.look, shown, live, t) {
                         on.dirty = true;
@@ -495,7 +525,9 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 Flow::Offered { offer, error, camera } => {
                     if error.is_some() || offer.layer_name().is_err() {
                         button(ui, "dialog.pluginPackage.review", "Review Again", false, true, Act::ReviewAgain);
-                    } else if matches!(offer.settings, Settings::Motion(_)) {
+                    } else if matches!(offer.settings, Settings::Timing(t) if t.mode.keys()) {
+                        button(ui, "dialog.pluginPackage.enable", "Enable for Selected Keys", true, true, Act::Enable);
+                    } else if matches!(offer.settings, Settings::Motion(_) | Settings::Timing(_)) {
                         button(ui, "dialog.pluginPackage.enable", "Enable for Selected Layers", true, true, Act::Enable);
                     } else if *camera {
                         button(ui, "dialog.pluginPackage.enable", "Enable for Selected Layer and Camera", true, true, Act::Enable);
@@ -581,14 +613,14 @@ fn enable(app: &mut EffectcraftApp) {
             return;
         }
     };
-    let layer = app.session.plugin_layer_target().map(|target| target.layer()).unwrap_or_default();
+    let layer = offer.selected_layers().first().copied().unwrap_or_default();
     let granted = app.session.plugin_layer_enable(&offer, camera).and_then(|grant| {
         let paint = app.session.plugin_layer_brushes(&grant)?.map(paint::Paint::new);
         Ok((grant, paint))
     });
     app.plugin_package = Some(match granted {
         Ok((grant, paint)) => Flow::Enabled(Box::new(Enabled {
-            layer: grant.motion_layers().first().copied().unwrap_or(layer),
+            layer,
             paint,
             stage: view::Stage::new(offer.settings, &offer.controls, offer.field.is_some(), app.session.plugin_layer_frames(&grant).ok()),
             look: LayerLook::from_grant(&offer, &grant),
@@ -611,7 +643,9 @@ fn apply(app: &mut EffectcraftApp) {
     let units = grant.motion_units();
     match app.session.plugin_layer_apply(grant, &look) {
         Ok(_) => {
-            app.ui.status = if matches!(look.settings, Settings::Motion(_)) && units != MotionUnits::Layers {
+            app.ui.status = if matches!(look.settings, Settings::Timing(_)) {
+                tr("Timeline changes applied. Undo restores the previous timing and keys.").to_string()
+            } else if matches!(look.settings, Settings::Motion(_)) && units != MotionUnits::Layers {
                 tr("Text animators added. Undo removes them.").to_string()
             } else if matches!(look.settings, Settings::Motion(_)) {
                 tr("Motion keys added. Undo removes them.").to_string()
@@ -668,7 +702,15 @@ fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
             _ if on.dirty => {}
             Ok(Shot { pixels, frame }) => {
                 let texture = texture("plugin-package-preview", pixels, on.preview.take().map(|old| old.texture));
-                on.preview = Some(view::Shown { texture, gpu_report: frame.gpu_report, comp: frame.comp, key, frame: frame.frame, light: frame.light });
+                on.preview = Some(view::Shown {
+                    texture,
+                    report: frame.report,
+                    gpu_report: frame.gpu_report,
+                    comp: frame.comp,
+                    key,
+                    frame: frame.frame,
+                    light: frame.light,
+                });
             }
             Err(e) => on.error = Some(e),
         }

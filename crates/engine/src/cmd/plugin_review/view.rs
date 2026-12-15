@@ -8,6 +8,7 @@ use effectcraft_render::{EvalCtx, ExprHost};
 pub struct LayerFrame {
     pub image: Image,
     pub gpu_report: Option<String>,
+    pub report: Vec<String>,
     /// The composition size the image covers, in composition pixels.
     pub comp: [f64; 2],
     /// The frame this image shows, as an index into [`FrameSpan`].
@@ -66,8 +67,8 @@ impl FrameSpan {
             let index = rate.frame_at(t);
             if rate.tick_of(index) < t { index.saturating_add(1) } else { index }
         };
-        let first = on_or_after(layer.in_point);
-        let end = on_or_after(layer.out_point);
+        // A sequence can move items beyond the old anchor's visible span.
+        let (first, end) = if target.timeline { (0, on_or_after(comp.duration)) } else { (on_or_after(layer.in_point), on_or_after(layer.out_point)) };
         if first >= end {
             return Err("No composition frame starts inside this layer.".into());
         }
@@ -99,7 +100,7 @@ impl FrameSpan {
         }
         let span = Self::of(target)?;
         if i >= span.count {
-            return Err("Choose a frame inside the layer's visible span.".into());
+            return Err("Choose a frame inside the preview span.".into());
         }
         let rate = target.project.comp(target.comp).ok_or("The composition is gone.")?.frame_rate;
         Ok(rate.tick_of(span.first.saturating_add(i64::from(i))))

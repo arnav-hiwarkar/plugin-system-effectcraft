@@ -185,6 +185,16 @@ Import Shade.craftplugin in **Effect → Plugin Package…**. Choose a layer at 
 
 Undo stroke restores up to 16 previous gestures. Clear holdout discards all strokes. Cancel discards the draft. Apply bakes the mask and motion into one native Beacon. Adjust **Holdout Strength** after adoption. Repainting requires another review. A project stores only the fixed coverage plane, up to 256 samples on the long side, and native controls. A pack requiring pen pressure is refused at review. Use a separate pressure-independent pack for interchange with PhotoCraft.
 
+## Timing on layers and selected keys
+
+Select one to 32 unlocked, visible picture layers. Make the first layer active at the playhead. In **Effect → Plugin Package…**, choose a Timing package. Check the operation, frame limit and ordered layer list. Timing a whole layer also affects its audio. Changing selection order, moving the playhead or editing the project ends the grant.
+
+* **RippleTime** staggers in selection order. **Upbeat** advances everything equally. **Relay** sequences layers from the first layer's start. **Headroom** shortens the start and **Countdown** trims the end.
+* For **KeyWave**, **GlideKeys**, **EchoEase** and **EchoValue**, first select up to 128 keys on Position, Rotation, Opacity or Scale. KeyWave moves the keys. GlideKeys replaces temporal easing with zero-speed handles. EchoEase copies temporal easing from the first selected key. EchoValue copies its value. Select the same transform property kind on every destination for either transfer. No system clipboard is involved.
+* Enable for that selection. Read the private change list and use **Inspect another frame** across the composition. Adjust any package controls or cancel. Apply stores the listed changes together. One Undo restores the previous tracks. Save and reopen with ordinary native layer and key data.
+
+The editor refuses tracks with expressions, roving keys or more than 4096 keys, plus muted selected keys and separate Position dimensions. It refuses moves across other keys or outside the visible span. Trims cannot extend source material. Minimum layer duration is one frame. The list displays frame numbers rounded from composition time. Layer and key edits preserve subframe offsets where native timing permits.
+
 ## Motion on selected layers
 
 For gravity and contacts, select up to 12 unparented 2D layers and open **Effect → Plugin Package…**. Choose Ricochet.craftplugin for bouncing discs or PlumbLine.craftplugin to anchor the first pivot and connect the others in selection order. Select at least two layers for PlumbLine. Review the layer list before enabling. Use **Inspect motion poses** to check individual samples. Apply writes native keys and Undo removes them together.
