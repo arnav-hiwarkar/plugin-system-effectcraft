@@ -351,6 +351,50 @@ fn reopen_reviewed_project(s: &mut Session) -> Session {
 }
 
 #[test]
+fn simulated_formation_is_private_until_baked_and_reopens_as_native_tracks() {
+    use craft_plugin_review::{
+        Settings,
+        recipe::{Formation, Recipe, Simulation},
+    };
+    use effectcraft_project::LayerSource;
+    let mut s = Session::default();
+    s.execute("comp.new", json!({"name":"Chain","width":128,"height":96,"frameRate":24,"duration":2})).unwrap();
+    s.execute("comp.renderer", json!({"renderer":"advanced3d"})).unwrap();
+    let anchor = s.execute("layer.newSolid", json!({"color":"#505050","width":128,"height":96})).unwrap()["layer"].as_u64().unwrap();
+    s.state.selected_layers = vec![LayerId(anchor)];
+    let layout = Formation { count: 4, ..Default::default() };
+    let mut recipe = Recipe::new("org.example.chain", [1, 0, 0], Settings::Formation(layout)).unwrap();
+    recipe.simulation = Some(Simulation { pin_first: true, tether: 0.65, ..Default::default() });
+    let bytes = recipe.pack().unwrap();
+    assert!(!s.plugin_review_import(&bytes).unwrap().enabled);
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let look = LayerLook::from_grant(&offer, &grant);
+    let before = s.project.clone();
+    let steps = s.history.undo.len();
+    let job = s.plugin_layer_job(&grant, &look, 128).unwrap();
+    job(Default::default()).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&s.project, &before));
+    s.plugin_layer_apply(grant, &look).unwrap();
+    assert_eq!(s.history.undo.len(), steps + 1);
+    let comp = s.active_comp().unwrap();
+    let tracks: Vec<_> = comp
+        .layers
+        .iter()
+        .filter(|layer| matches!(layer.source, LayerSource::Primitive { .. }))
+        .map(|layer| layer.props.prop("transform/position").unwrap().keys.len())
+        .collect();
+    assert_eq!(tracks.len(), 4);
+    assert_eq!(tracks.iter().filter(|&&count| count == 0).count(), 1, "only the pinned body is static");
+    assert!(tracks.iter().all(|&n| n <= Formation::SAMPLES as usize));
+    assert!(s.undo());
+    assert_eq!(*s.project, *before);
+    assert!(s.redo());
+    s.plugin_review_clear();
+    reopen_reviewed_project(&mut s);
+}
+
+#[test]
 fn reviewed_optics_preserves_pixels_across_preview_redo_and_reopen() {
     use craft_plugin_review::{
         Settings,
