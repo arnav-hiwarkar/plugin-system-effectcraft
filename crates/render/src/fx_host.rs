@@ -64,7 +64,15 @@ impl EffectHost for FxHost<'_, '_, '_> {
         self.r.footage.called_off()
     }
     fn effect_refused(&self, reason: &'static str) {
-        if !self.render_stopped() && self.r.effect_refusal.is_none_or(|report| report.set(reason).is_ok()) {
+        if self.render_stopped() {
+            return;
+        }
+        if let Some((uid, report)) = self.r.reviewed_effect
+            && self.layer.effects().and_then(|fx| fx.groups().nth(self.index)).is_some_and(|g| g.uid == uid)
+        {
+            let _ = report.set(reason);
+        }
+        if self.r.effect_refusal.is_none_or(|report| report.set(reason).is_ok()) {
             log::warn!("Layer {:?} could not render its effect: {reason}", self.layer.id);
         }
     }

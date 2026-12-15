@@ -272,3 +272,5 @@ After Enable, **On the preview** chooses what a drag on the private preview does
 - **Inspect another frame** renders any frame of the layer's visible span without moving the playhead. Release the slider, or step with the arrows, to render it. Formation and Motion poses and frame inspection are exclusive.
 
 A drag renders nothing until release. One private render runs at a time, and a result for older settings is discarded. A stale grant clears the preview, its handles and the original frame. Apply still adds one native edit and writes the full span.
+
+Whole-layer Motion uses unparented 2D layers. A 3D Position would require a camera projection to preserve the intended screen distance. Character and word offsets stay in text-local coordinates. An unrelated effect that refuses a composition render still logs its warning and invalidates that preview cache. Only a refusal from the proposed effect itself rejects the package preview.

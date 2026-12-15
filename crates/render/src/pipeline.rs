@@ -188,6 +188,7 @@ impl<'a> Renderer<'a> {
             opts,
             cache: None,
             effect_refusal: None,
+            reviewed_effect: None,
             reads: None,
             profile: None,
             accel: None,
@@ -964,7 +965,7 @@ impl<'a> Renderer<'a> {
             if spec.id == effectcraft_effects::optics::ID
                 && let Err(reason) = effectcraft_effects::optics::admit(&self.project.settings, adjustment, layer_size)
             {
-                host.effect_refused(reason);
+                FxHost { index: i, ..host }.effect_refused(reason);
                 continue;
             }
             let params = self.effect_params(ctx, layer, g);

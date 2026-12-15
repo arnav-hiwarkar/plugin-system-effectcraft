@@ -77,6 +77,7 @@ pub struct Renderer<'a> {
     pub opts: RenderOpts,
     /// Processed-layer cache shared across frames (see [`cache`]). `None` renders everything.
     pub cache: Option<&'a LayerCache>,
+    pub reviewed_effect: Option<(effectcraft_project::Uid, &'a std::sync::OnceLock<&'static str>)>,
     pub effect_refusal: Option<&'a std::sync::OnceLock<&'static str>>,
     /// Where the source files this render reads are noted (see [`reads`]): the frame's own,
     /// from the footage source and from the buffers the layer cache serves. `None` records

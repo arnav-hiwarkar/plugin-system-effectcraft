@@ -149,6 +149,9 @@ pub(super) fn refusal(layer: &Layer, motion: &Motion, units: MotionUnits) -> Opt
 /// only writes where nothing else animates them.
 fn layer_refusal(layer: &Layer) -> Option<String> {
     let name = &layer.name;
+    if layer.switches.three_d {
+        return Some(format!("{name} is a 3D layer. Whole-layer Motion needs 2D Position in composition pixels."));
+    }
     if layer.parent.is_some() {
         return Some(format!("{name} has a parent. Motion offsets are in composition pixels; unparent it first."));
     }

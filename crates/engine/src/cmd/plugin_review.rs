@@ -456,8 +456,9 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, pro
 
 /// The private edit a package frame makes before it renders.
 /// It gets the render's footage, which stops reading once the render is stopped, and that stop.
+type ProposedFrame = (Option<LightView>, Option<Uid>);
 type FrameEdit =
-    fn(&mut Project, &LayerTarget, Tick, Option<&dyn ExprHost>, &dyn FootageSource, &dyn Fn() -> bool) -> std::result::Result<Option<LightView>, String>;
+    fn(&mut Project, &LayerTarget, Tick, Option<&dyn ExprHost>, &dyn FootageSource, &dyn Fn() -> bool) -> std::result::Result<ProposedFrame, String>;
 
 /// What every reply says, so no frontend presents a review as an installation.
 const REVIEW_ONLY: &str = "Review only: the package is not installed or enabled, and nothing in it runs.";
@@ -760,15 +761,16 @@ impl Session {
                         }
                         None => None,
                     };
+                    let mut proposed = None;
                     if let Settings::Formation(layout) = &look.settings {
                         let poses = formation::Poses { field: program.field(), simulation: program.simulation(), pose: look.preview_pose, stopped };
                         formation::insert(project, target, layout, &poses, look.solids, camera.as_ref())?;
                     } else if let Settings::Motion(m) = &look.settings {
                         motion::insert(project, target, (m, units), program.field(), look.keys, look.preview_pose, stopped)?;
                     } else {
-                        add_effect(project, target, &look, &program)?;
+                        proposed = Some(add_effect(project, target, &look, &program)?);
                     }
-                    Ok(view::light(project, target, &look, time, expr))
+                    Ok((view::light(project, target, &look, time, expr), proposed))
                 },
             ),
         )
@@ -802,14 +804,7 @@ impl Session {
         edit: Option<E>,
     ) -> std::result::Result<impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> std::result::Result<LayerFrame, String> + Send + 'static + use<E>, String>
     where
-        E: FnOnce(
-                &mut Project,
-                &LayerTarget,
-                Tick,
-                Option<&dyn ExprHost>,
-                &dyn FootageSource,
-                &dyn Fn() -> bool,
-            ) -> std::result::Result<Option<LightView>, String>
+        E: FnOnce(&mut Project, &LayerTarget, Tick, Option<&dyn ExprHost>, &dyn FootageSource, &dyn Fn() -> bool) -> std::result::Result<ProposedFrame, String>
             + Send
             + 'static,
     {
@@ -842,13 +837,15 @@ impl Session {
             if stopped() {
                 return Err("Preview cancelled.".into());
             }
-            let (project, light) = match &edited {
+            let (project, (light, proposed)) = match &edited {
                 Some((project, light)) => (project, *light),
-                None => (&*target.project, None),
+                None => (&*target.project, (None, None)),
             };
             let lease = layers.lease(inputs, &cancel);
             let refusal = std::sync::OnceLock::new();
             let mut renderer = Renderer::new(project, &input, opts);
+            let proposed_refusal = std::sync::OnceLock::new();
+            renderer.reviewed_effect = proposed.map(|uid| (uid, &proposed_refusal));
             renderer.effect_refusal = Some(&refusal);
             renderer.expr = expr.as_deref();
             renderer.cache = lease.as_ref().and_then(preview::Lease::cache);
@@ -863,7 +860,7 @@ impl Session {
             if cancelled.is_cancelled() || cancel.load(std::sync::atomic::Ordering::Acquire) {
                 return Err("Preview cancelled.".into());
             }
-            if let Some(reason) = refused {
+            if let Some(reason) = proposed_refusal.get() {
                 return Err((*reason).into());
             }
             Ok(LayerFrame { image, comp: size, frame, light })
