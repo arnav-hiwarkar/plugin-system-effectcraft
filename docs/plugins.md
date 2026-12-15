@@ -69,6 +69,18 @@ or shape requires a fresh import. Formation does not change the renderer,
 camera, lights or source media. The Studio sample uses a faceted preview camera.
 Check the actual composition view before committing the layout.
 
+For motion, select an anchor at least two frames long. Open **Turntable**,
+**Cadence** or **Blossom** and review the animated layer permission. After
+enabling, use **Inspect motion poses** to move just the proposed solids
+over the current frame. Clear the checkbox to see the native composition
+at its playhead. Moving the playhead itself invalidates consent.
+
+Apply always writes the entire motion. The 33 samples span the first through
+last visible frame of the new layers. Position, orientation, base color and
+geometry dimensions get keys only where the property varies. Short spans
+can have subframe keys. The new solids share the anchor's in and out points.
+Their animation uses each new layer's local time. Undo removes the whole group.
+
 ### Drift particle light
 
 Select a visible layer at least two frames long. Choose **Effect → Plugin Package… → Use Bundled Drift** or open Fireflies.craftplugin. Review and enable for that layer. Change Seed for another distribution, then tune speed and drag. Simulation seconds maps the layer span onto up to eight seconds of motion. The private preview uses the selection and current time. Cancel discards it. Apply creates one editable Drift effect and Undo removes it.

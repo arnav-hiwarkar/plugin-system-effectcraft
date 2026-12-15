@@ -185,6 +185,9 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 ui.add_space(6.0);
                 if let Settings::Formation(layout) = offer.settings {
                     ui.label(format!("{} {:?} · {}", layout.count, layout.shape, tr("new 3D layers above the selection")));
+                    if offer.required.object_time {
+                        ui.label(tr("Each changing property gets 33 editable keys from the first frame to the last visible frame."));
+                    }
                 } else {
                     ui.label(egui::RichText::new(tr("Enable to preview this effect on the selected layer. Apply adds one editable effect.")).color(t.text_dim));
                 }
@@ -200,6 +203,22 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     app.auto.add("dialog.pluginPackage.preview", r.rect, "Preview");
                 }
                 ui.add_space(8.0);
+                if on.offer.required.object_time {
+                    let previous = on.look.preview_pose;
+                    let mut scrub = previous.is_some();
+                    if ui.checkbox(&mut scrub, tr("Inspect motion poses")).changed() {
+                        on.look.preview_pose = scrub.then_some(0);
+                    }
+                    if let Some(i) = &mut on.look.preview_pose {
+                        ui.add(egui::Slider::new(i, 0..=LayerLook::POSES - 1).text(tr("Pose")));
+                        ui.label(tr("Only the solids move in this preview. The playhead stays fixed. Apply writes the full motion."));
+                    }
+                    if on.look.preview_pose != previous {
+                        on.dirty = true;
+                        on.preview = None;
+                        ctx.request_repaint();
+                    }
+                }
                 if let Some(paint) = &mut on.paint {
                     on.dirty |= paint.show(ui, &mut on.look);
                 }

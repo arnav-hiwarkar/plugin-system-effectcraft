@@ -112,15 +112,18 @@ pub struct LayerLook {
     pub light: [f64; 2],
     pub hold: bool,
     pub custom: Vec<f32>,
+    /// Preview just the indicated pose over the current frame. Apply always writes the full motion.
+    pub preview_pose: Option<usize>,
     holdout: Option<Arc<str>>,
 }
 
 impl LayerLook {
+    pub const POSES: usize = craft_plugin_review::recipe::Formation::SAMPLES;
     const DEFAULT_LIGHT: [f64; 2] = [0.3, 0.3];
 
     /// The package's settings with Beacon's default position.
     pub fn new(settings: Settings) -> Self {
-        LayerLook { settings, light: Self::DEFAULT_LIGHT, hold: false, custom: Vec::new(), holdout: None }
+        LayerLook { settings, light: Self::DEFAULT_LIGHT, hold: false, custom: Vec::new(), preview_pose: None, holdout: None }
     }
 
     pub fn from_offer(offer: &Offer) -> Self {
@@ -162,6 +165,21 @@ fn reviewed_controls(reviewed: Settings, look: &LayerLook) -> std::result::Resul
         return Err("Review the new layer count and shape before placing solids.".into());
     }
     look.settings.validate()
+}
+
+fn write_track(prop: &mut effectcraft_project::Property, start: Tick, end: Tick, count: usize, sample: impl Fn(usize) -> Param) {
+    prop.value = sample(0);
+    if (1..count).all(|i| sample(i) == prop.value) {
+        return;
+    }
+    let span = i128::from(end.0) - i128::from(start.0);
+    prop.keys.reserve_exact(count);
+    for i in 0..count {
+        let time = Tick((i128::from(start.0) + span * i as i128 / (count - 1) as i128) as i64);
+        let mut key = Keyframe::new(time, sample(i));
+        key.spatial_auto = false;
+        set_key(&mut prop.keys, key);
+    }
 }
 
 fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, program: &BoundProgram) -> std::result::Result<Uid, String> {
@@ -222,19 +240,10 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, pro
             g.prop_mut(id).ok_or_else(|| format!("Beacon is missing control {id}."))?.value = value;
         }
     }
-    let time_at = |i: usize| Tick((i128::from(start.0) + (i128::from(end.0) - i128::from(start.0)) * i as i128 / 64) as i64);
     if let Some(curve) = &motion {
         let mut bake = |id: &str, sample: &dyn Fn(usize) -> Param| -> std::result::Result<(), String> {
             let prop = g.prop_mut(id).ok_or_else(|| format!("Missing animation control {id}."))?;
-            prop.value = sample(0);
-            if (1..curve.len()).all(|i| sample(i) == prop.value) {
-                return Ok(());
-            }
-            for i in 0..curve.len() {
-                let mut key = Keyframe::new(time_at(i), sample(i));
-                key.spatial_auto = false;
-                set_key(&mut prop.keys, key);
-            }
+            write_track(prop, start, end, curve.len(), sample);
             Ok(())
         };
         if let Settings::Drift(_) = look.settings {
@@ -315,7 +324,7 @@ impl Session {
     /// Offer only operations with an editable native result.
     pub fn plugin_layer_offer(&self) -> std::result::Result<Offer, String> {
         use effectcraft_project::{ColorEngine, ColorSpace, HdrMode};
-        let package = self.plugin_review.offer_for(Adapter::EffectLayerV1)?;
+        let package = self.plugin_review.offer_for(Adapter::EffectLayerV2)?;
         if matches!(package.settings, Settings::Formation(_))
             && self.active_comp().is_none_or(|comp| comp.renderer != effectcraft_project::Renderer::Advanced3D)
         {
@@ -330,7 +339,13 @@ impl Session {
         {
             return Err("Use an SDR composition in sRGB, Rec. 709 or unmanaged RGB for a grade package.".into());
         }
-        Ok(Offer { package, target: self.plugin_layer_target() })
+        let target = self.plugin_layer_target().and_then(|target| {
+            if package.required.object_time {
+                formation::last_frame(&target)?;
+            }
+            Ok(target)
+        });
+        Ok(Offer { package, target })
     }
 
     /// The one layer an effect grant would be for now: the single selected layer of the active
@@ -405,9 +420,12 @@ impl Session {
             }
             let mut project = (*target.project).clone();
             if let Settings::Formation(layout) = &look.settings {
-                formation::insert(&mut project, &target, layout, program.field())?;
+                formation::insert(&mut project, &target, layout, program.field(), look.preview_pose)?;
             } else {
                 add_effect(&mut project, &target, &look, &program)?;
+            }
+            if cancelled.is_cancelled() || cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err("Preview cancelled.".into());
             }
             let input = CancellableFootage { inner: footage.as_ref(), cancel };
             let mut renderer = Renderer::new(&project, &input, opts);
@@ -431,7 +449,7 @@ impl Session {
         if let Settings::Formation(layout) = &look.settings {
             return self
                 .edit("Apply Formation", None, |project, state| {
-                    let placement = formation::insert(project, &target, layout, program.field()).map_err(crate::EngineError::Other)?;
+                    let placement = formation::insert(project, &target, layout, program.field(), None).map_err(crate::EngineError::Other)?;
                     state.selected_layers = placement.layers;
                     state.selected_props.clear();
                     state.selected_keys.clear();
