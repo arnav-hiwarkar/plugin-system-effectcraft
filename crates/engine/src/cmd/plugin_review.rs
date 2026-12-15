@@ -307,11 +307,8 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, pro
     let (size, start, end) = {
         let comp = project.comp(target.comp).ok_or("The composition is gone.")?;
         let layer = comp.layer(target.layer).ok_or("The layer is gone.")?;
-        let last = layer.out_point - comp.frame_rate.frame_duration();
-        if motion.is_some() && last <= layer.in_point {
-            return Err("Choose a layer at least two frames long for animated light.".into());
-        }
-        (effectcraft_render::effect_bounds(project, comp, layer).0, layer.layer_time(layer.in_point), layer.layer_time(last))
+        let (first, last) = if motion.is_some() { FrameSpan::motion_bounds(target)? } else { (layer.in_point, layer.in_point) };
+        (effectcraft_render::effect_bounds(project, comp, layer).0, layer.layer_time(first), layer.layer_time(last))
     };
     let mut next = project.next_id;
     let layer = super::layer_mut(project, target.comp, target.layer).map_err(|e| e.to_string())?;
@@ -448,7 +445,7 @@ impl Session {
         }
         let target = self.plugin_layer_target().and_then(|target| {
             if package.required.object_time {
-                formation::last_frame(&target)?;
+                FrameSpan::motion_bounds(&target)?;
             }
             Ok(target)
         });
@@ -537,8 +534,8 @@ impl Session {
         let Some(bound) = target.camera else { return Ok(None) };
         look.camera.validate()?;
         let frames = if look.camera.follow && look.preview_pose.is_none() {
-            let last = formation::last_frame(target)?;
-            camera::follow(target, bound, last, self.expr.as_deref(), self.footage.as_ref())?
+            let bounds = FrameSpan::motion_bounds(target)?;
+            camera::follow(target, bound, bounds, self.expr.as_deref(), self.footage.as_ref())?
         } else {
             vec![bound]
         };

@@ -1,5 +1,5 @@
 use super::camera::{CameraTrack, inverse};
-use super::{LayerTarget, Param, Project, Tick, Uid, write_track};
+use super::{LayerTarget, Param, Project, Uid, write_track};
 use craft_plugin_review::recipe::{Field, Formation, Instance, Solid};
 use effectcraft_geom::{Mat4, Vec3};
 use effectcraft_project::{Layer, LayerId, LayerSource, PrimitiveKind, Renderer, build};
@@ -224,16 +224,6 @@ struct Pivot {
     turn: Option<Mat4>,
 }
 
-pub(super) fn last_frame(target: &LayerTarget) -> Result<Tick, String> {
-    let comp = target.project.comp(target.comp).ok_or("The composition is gone.")?;
-    let layer = comp.layer(target.layer).ok_or("The selected layer is gone.")?;
-    let step = comp.frame_rate.frame_duration().0;
-    if step <= 0 || i128::from(layer.out_point.0) - i128::from(layer.in_point.0) < 2 * i128::from(step) {
-        return Err("Select a layer at least two frames long for animated solids.".into());
-    }
-    Ok(Tick(layer.out_point.0 - step))
-}
-
 fn arr(v: Vec3) -> [f64; 3] {
     [v.x, v.y, v.z]
 }
@@ -392,7 +382,7 @@ pub(super) fn insert(
     if row_samples == 0 || (row_samples != 1 && row_samples != samples) || (camera_samples != 1 && camera_samples != samples) {
         return Err("The motion and camera samples do not line up.".into());
     }
-    let last = if samples > 1 { last_frame(target)? } else { anchor.in_point };
+    let (first, last) = if samples > 1 { super::FrameSpan::motion_bounds(target)? } else { (anchor.in_point, anchor.in_point) };
     let (poses, pivots) = place(&rows, count, samples, size, camera)?;
 
     let links = link_poses(&poses, count, samples, &solids, layout.count);
@@ -407,7 +397,7 @@ pub(super) fn insert(
         null.switches.three_d = true;
         null.in_point = anchor.in_point;
         null.out_point = anchor.out_point;
-        let start = null.layer_time(null.in_point);
+        let start = null.layer_time(first);
         let end = null.layer_time(last);
         property(&mut null, "transform/anchor")?.value = Param::Vec3([0.0; 3]);
         keys += write_track(property(&mut null, "transform/position")?, start, end, samples, |i| Param::Vec3(arr(pivots[i].origin)));
@@ -434,7 +424,7 @@ pub(super) fn insert(
         layer.in_point = anchor.in_point;
         layer.out_point = anchor.out_point;
         layer.parent = rig;
-        let start = layer.layer_time(layer.in_point);
+        let start = layer.layer_time(first);
         let end = layer.layer_time(last);
         let at = |i: usize| poses[i * count + index];
         let mut track = |path: &str, value: &dyn Fn(usize) -> Param| -> Result<(), String> {
@@ -498,7 +488,7 @@ pub(super) fn insert(
         layer.in_point = anchor.in_point;
         layer.out_point = anchor.out_point;
         layer.parent = rig;
-        let start = layer.layer_time(layer.in_point);
+        let start = layer.layer_time(first);
         let end = layer.layer_time(last);
         let at = |i: usize| links[i * link_count + index];
         let mut placed: Vec<(Vec3, Vec3)> = (0..samples).map(|i| local(i, &at(i).0)).collect();

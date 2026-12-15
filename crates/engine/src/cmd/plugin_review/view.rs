@@ -80,6 +80,16 @@ impl FrameSpan {
         Ok(Self { first, count, enabled_at })
     }
 
+    pub(super) fn motion_bounds(target: &LayerTarget) -> Result<(Tick, Tick), String> {
+        let span = Self::of(target)?;
+        if span.count < 2 {
+            return Err("Choose a layer containing at least two composition frames for motion.".into());
+        }
+        let rate = target.project.comp(target.comp).ok_or("The composition is gone.")?.frame_rate;
+        let last = span.first.checked_add(i64::from(span.count - 1)).ok_or("Frame range overflow.")?;
+        Ok((rate.tick_of(span.first), rate.tick_of(last)))
+    }
+
     /// The composition time a dialog renders for `look`: the granted frame, or one inspected frame.
     pub(super) fn time(target: &LayerTarget, look: &LayerLook) -> Result<Tick, String> {
         let Some(i) = look.preview_frame else { return Ok(target.time) };

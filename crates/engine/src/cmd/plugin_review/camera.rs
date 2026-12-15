@@ -136,12 +136,10 @@ pub(super) fn offer(project: &Project, comp_id: ItemId, time: Tick) -> Result<Ca
 pub(super) fn follow(
     target: &LayerTarget,
     bound: CameraSample,
-    last: Tick,
+    (first, last): (Tick, Tick),
     expr: Option<&dyn ExprHost>,
     footage: &dyn FootageSource,
 ) -> Result<Vec<CameraSample>, String> {
-    let comp = target.project.comp(target.comp).ok_or("The composition is gone.")?;
-    let first = comp.layer(target.layer).ok_or("The selected layer is gone.")?.in_point;
     let span = i128::from(last.0) - i128::from(first.0);
     let n = Formation::SAMPLES;
     let mut frames = Vec::with_capacity(n);
