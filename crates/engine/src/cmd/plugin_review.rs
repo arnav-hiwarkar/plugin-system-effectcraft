@@ -166,10 +166,21 @@ fn reviewed_controls(reviewed: Settings, look: &LayerLook) -> std::result::Resul
 
 fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, program: &BoundProgram) -> std::result::Result<Uid, String> {
     let field = program.field();
+    let mut lights = None;
     let (effect, motion) = match look.settings {
         Settings::Grade { .. } => ("ec.color.lumetri", None),
         Settings::Drift(p) => (effectcraft_effects::drift::ID, Some(p.motion(field)?)),
-        Settings::Beacon { .. } => (effectcraft_effects::beacon::ID, field.map(effectcraft_effects::beacon::motion).transpose()?),
+        Settings::Beacon { color, radius, streak, ring, .. } => {
+            let style = effectcraft_effects::beacon::LightStyle { color, radius, streak, ring };
+            let path = if let Some(field) = field {
+                let track = style.track(field)?;
+                lights = track.styles;
+                Some(track.path)
+            } else {
+                None
+            };
+            (effectcraft_effects::beacon::ID, path)
+        }
         _ => return Err("Choose a layer effect package.".into()),
     };
     let spec = effectcraft_effects::find(effect).ok_or("The requested effect is missing from this build.")?;
@@ -212,30 +223,37 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, pro
         }
     }
     let time_at = |i: usize| Tick((i128::from(start.0) + (i128::from(end.0) - i128::from(start.0)) * i as i128 / 64) as i64);
-    if let (Settings::Drift(_), Some(curve)) = (look.settings, &motion) {
-        for (channel, id) in ["age", "size", "intensity"].into_iter().enumerate() {
-            let prop = g.prop_mut(id).ok_or("Missing Drift animation control.")?;
-            prop.value = Param::Scalar(f64::from(curve[0][channel]));
-            if curve.iter().all(|p| p[channel] == curve[0][channel]) {
-                continue;
+    if let Some(curve) = &motion {
+        let mut bake = |id: &str, sample: &dyn Fn(usize) -> Param| -> std::result::Result<(), String> {
+            let prop = g.prop_mut(id).ok_or_else(|| format!("Missing animation control {id}."))?;
+            prop.value = sample(0);
+            if (1..curve.len()).all(|i| sample(i) == prop.value) {
+                return Ok(());
             }
-            for (i, sample) in curve.iter().enumerate() {
-                let mut key = Keyframe::new(time_at(i), Param::Scalar(f64::from(sample[channel])));
+            for i in 0..curve.len() {
+                let mut key = Keyframe::new(time_at(i), sample(i));
                 key.spatial_auto = false;
                 set_key(&mut prop.keys, key);
             }
-        }
-    } else if let Some(samples) = &motion {
-        let Settings::Beacon { intensity, .. } = look.settings else { return Err("Choose a Beacon package.".into()) };
-        for (i, &[x, y, gain]) in samples.iter().enumerate() {
-            let time = time_at(i);
-            let point = [x, y].map(f64::from);
-            let position = std::array::from_fn(|c| (point[c] + look.light[c] - LayerLook::DEFAULT_LIGHT[c]).clamp(0.0, 1.0) * size[c]);
-            for (id, value) in [("lightPosition", Param::Vec2(position)), ("intensity", Param::Scalar(f64::from(intensity * gain)))] {
-                let prop = g.prop_mut(id).ok_or("Missing Beacon animation control.")?;
-                let mut key = Keyframe::new(time, value);
-                key.spatial_auto = false;
-                set_key(&mut prop.keys, key);
+            Ok(())
+        };
+        if let Settings::Drift(_) = look.settings {
+            for (channel, id) in ["age", "size", "intensity"].into_iter().enumerate() {
+                bake(id, &|i| Param::Scalar(f64::from(curve[i][channel])))?;
+            }
+        } else if let Settings::Beacon { intensity, .. } = look.settings {
+            bake("lightPosition", &|i| {
+                Param::Vec2(std::array::from_fn(|c| (f64::from(curve[i][c]) + look.light[c] - LayerLook::DEFAULT_LIGHT[c]).clamp(0.0, 1.0) * size[c]))
+            })?;
+            bake("intensity", &|i| Param::Scalar(f64::from(intensity * curve[i][2])))?;
+            if let Some(styles) = &lights {
+                bake("tint", &|i| {
+                    let [r, g, b] = styles[i].color.map(f64::from);
+                    Param::Color([r, g, b, 1.0])
+                })?;
+                bake("size", &|i| Param::Scalar(f64::from(styles[i].radius)))?;
+                bake("streak", &|i| Param::Scalar(f64::from(styles[i].streak) * 100.0))?;
+                bake("ring", &|i| Param::Scalar(f64::from(styles[i].ring) * 100.0))?;
             }
         }
     }
@@ -299,7 +317,17 @@ impl Session {
         use effectcraft_project::{ColorEngine, ColorSpace, HdrMode};
         let package = self.plugin_review.offer_one_of(
             &[Reference::Beacon, Reference::Grade, Reference::Formation, Reference::Drift],
-            Capabilities { field_v1: true, field_v2: true, field_v3: true, sliders: true, colors: true, lut: true, mask_paint: true, ..Default::default() },
+            Capabilities {
+                field_v1: true,
+                field_v2: true,
+                field_v3: true,
+                outputs: true,
+                sliders: true,
+                colors: true,
+                lut: true,
+                mask_paint: true,
+                ..Default::default()
+            },
         )?;
         if matches!(package.settings, Settings::Formation(_))
             && self.active_comp().is_none_or(|comp| comp.renderer != effectcraft_project::Renderer::Advanced3D)
@@ -477,6 +505,8 @@ fn offer(s: &mut Session, _: &Value) -> Result<Value> {
     let offer = s.plugin_layer_offer().map_err(|e| bad("plugin.review.offer", e))?;
     Ok(json!({
         "status": offer.status,
+        "operation": offer.settings.operation().name(),
+        "field": offer.field_summary(),
         "permission": offer.permission,
         "enabled": false,
         "note": "Only the user can enable a package, for one layer, in Effect > Plugin Package...",
@@ -518,7 +548,7 @@ pub fn specs() -> Vec<CommandSpec> {
         crate::query!(
             "plugin.review.offer",
             "Plugin Package Offer",
-            "{} → {status, permission, enabled: false, note}: what enabling the reviewed operation would grant; only the user enables it",
+            "{} → {status, operation, field, permission, enabled: false, note}: what enabling the reviewed operation would grant; only the user enables it",
             offer
         ),
         cmd!(

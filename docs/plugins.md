@@ -80,3 +80,11 @@ The three field outputs control simulation time, size and brightness over the la
 Import Shade.craftplugin in **Effect → Plugin Package…**. Choose a layer at least two frames long and enable for that layer. Select Feather or Hard edge. Draw on the black layer grid and release to refresh the private composition preview. A white mark blocks the light in that location. The pad shows the entire effect area before layer placement. It is separate from the composition view. Holdouts follow the effect area and stay fixed as the light moves. They do not change which highlight is selected.
 
 Undo stroke restores up to 16 previous gestures. Clear holdout discards all strokes. Cancel discards the draft. Apply bakes the mask and motion into one native Beacon. Adjust **Holdout Strength** after adoption. Repainting requires another review. A project stores only the fixed coverage plane, up to 256 samples on the long side, and native controls. A pack requiring pen pressure is refused at review. Use a separate pressure-independent pack for interchange with PhotoCraft.
+
+## Separate path and appearance controls
+
+Open **Spindle.craftplugin** in an Advanced 3D composition. Review the 21 cubes, then enable for the selected layer. Coil angle and radius control the path. Color rhythm and minimum size vary each solid’s appearance. The tint multiplies the two native ramp colors. Apply creates editable solids with independent position, rotation, size and color. Undo removes the group.
+
+Open **Solstice.craftplugin** on an opaque layer at least two frames long. Set the current time before review. Set arc height, speed and the two light colors. The 65 samples control light position, intensity, tint, size, streak and ring. Apply writes varying channels as native keys and keeps constant controls as single values. Undo removes the effect. Both packages use one ordinary review and one native edit.
+
+The review-only `plugin.review.offer` reply includes the operation name and a readable field summary, or null for a package without a program.

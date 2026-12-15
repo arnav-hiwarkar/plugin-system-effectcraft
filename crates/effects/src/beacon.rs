@@ -23,8 +23,8 @@
 //! working space only the window the light can reach is decoded, and only pixels it changed are
 //! re-encoded.
 
-pub use craft_plugin_lab::beacon::motion;
 use craft_plugin_lab::beacon::{Flare, Holdout, Refusal};
+pub use craft_plugin_lab::beacon::{LightStyle, motion};
 use effectcraft_color::ColorSpace;
 use effectcraft_keyframe::Value;
 use effectcraft_project::ParamUi;
