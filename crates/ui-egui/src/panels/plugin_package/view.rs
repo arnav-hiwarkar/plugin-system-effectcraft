@@ -92,7 +92,7 @@ impl Stage {
     pub fn keep_original(&mut self, key: Option<u32>, texture: TextureHandle) {
         self.originals.retain(|(kept, _)| *kept != key);
         if self.originals.len() >= Self::ORIGINALS {
-            self.originals.remove(0);
+            drop(self.originals.remove(0));
         }
         self.originals.push((key, texture));
     }
