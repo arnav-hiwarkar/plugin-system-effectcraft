@@ -9,8 +9,10 @@
 //!    (project state, composition, selection). A Formation can also be placed in front of the
 //!    active camera: that choice comes before Enable and binds the camera and its frame too.
 //! 4. **Preview**: native controls start from the package's settings; the frame is rendered from a
-//!    private copy of the project. An edit, undo, redo, selection change or re-import makes the
-//!    grant stale: Apply is then refused and the dialog says why.
+//!    private copy of the project. One render runs at a time: a change of controls or frame
+//!    stops the render it makes obsolete, its result is never shown, and only the newest controls
+//!    render next. An edit, undo, redo, selection change or re-import makes the grant stale:
+//!    Apply is then refused and the dialog says why.
 //! 5. **Apply** adds a native effect in one undo step (saved with the project like any
 //!    effect) and spends the grant. **Cancel** drops the grant and leaves the project as it was.
 //!
@@ -33,6 +35,8 @@ use effectcraft_engine::commands::plugin_review::{
 };
 use effectcraft_engine::project::LayerId;
 use egui::{Color32, vec2};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::i18n::tr;
 use crate::theme::Tokens;
@@ -79,11 +83,49 @@ pub(crate) struct Enabled {
 }
 
 /// The one private render in flight: the package frame, or the original frame for Compare.
+/// Dropping it stops the render.
 struct Job {
     task: PreviewTask<LayerFrame>,
+    /// Raised when the render is no longer wanted; it then stops at its next stage and its
+    /// result is dropped.
+    stop: Arc<AtomicBool>,
     /// The [`LayerLook::preview_frame`] it renders.
     key: Option<u32>,
     original: bool,
+}
+
+impl Job {
+    fn start(
+        work: impl FnOnce(Arc<AtomicBool>) -> Result<LayerFrame, String> + Send + 'static,
+        wake: impl FnOnce() + Send + 'static,
+        key: Option<u32>,
+        original: bool,
+    ) -> Result<Self, String> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = stop.clone();
+        let task = PreviewTask::start(move || work(worker), wake)?;
+        Ok(Job { task, stop, key, original })
+    }
+
+    /// Whether the dialog no longer wants this frame: the controls changed after a package
+    /// frame started, or another frame is inspected.
+    fn obsolete(&self, dirty: bool, look: &LayerLook) -> bool {
+        self.key != look.preview_frame || (dirty && !self.original)
+    }
+
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 /// Open the dialog: on the package already under review, or on Choose.
@@ -116,7 +158,7 @@ fn imported(app: &mut EffectcraftApp, result: Result<Status, String>) {
 
 /// Show the native chooser for a `.craftplugin` file.
 fn choose(app: &mut EffectcraftApp) {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
     static PICK: AtomicU64 = AtomicU64::new(1);
     let serial = PICK.fetch_add(1, Ordering::Relaxed);
     app.plugin_package = Some(Flow::Picking(serial));
@@ -470,8 +512,11 @@ fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
         return;
     }
     if let Some(job) = &on.pending {
+        if job.obsolete(on.dirty, &on.look) {
+            job.stop();
+        }
         let Some(result) = job.task.poll() else { return };
-        let (key, original) = (job.key, job.original);
+        let (key, original, stopped) = (job.key, job.original, job.stopped());
         on.pending = None;
         let background = app.session.active_comp().map_or([0.0; 3], |c| c.background);
         let texture = |name: &str, frame: &LayerFrame| {
@@ -480,7 +525,8 @@ fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
             ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
         };
         match result {
-            Ok(frame) if original => on.stage.original = Some((key, texture("plugin-package-original", &frame))),
+            _ if stopped => {}
+            Ok(frame) if original => on.stage.keep_original(key, texture("plugin-package-original", &frame)),
             Err(e) if original => on.stage.note = Some(format!("{} {e}", tr("The original frame could not be rendered."))),
             _ if on.dirty => {}
             Ok(frame) => {
@@ -496,14 +542,14 @@ fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
         on.dirty = false;
         on.error = None;
         let key = on.look.preview_frame;
-        match app.session.plugin_layer_job(&on.grant, &on.look, PREVIEW_SIDE).and_then(|work| PreviewTask::start_interruptible(work, wake)) {
-            Ok(task) => on.pending = Some(Job { task, key, original: false }),
+        match app.session.plugin_layer_job(&on.grant, &on.look, PREVIEW_SIDE).and_then(|work| Job::start(work, wake, key, false)) {
+            Ok(job) => on.pending = Some(job),
             Err(e) => on.error = Some(e),
         }
     } else if on.error.is_none() && on.stage.note.is_none() && on.stage.wants_original(&on.look) {
         let key = on.look.preview_frame;
-        match app.session.plugin_layer_original_job(&on.grant, &on.look, PREVIEW_SIDE).and_then(|work| PreviewTask::start_interruptible(work, wake)) {
-            Ok(task) => on.pending = Some(Job { task, key, original: true }),
+        match app.session.plugin_layer_original_job(&on.grant, &on.look, PREVIEW_SIDE).and_then(|work| Job::start(work, wake, key, true)) {
+            Ok(job) => on.pending = Some(job),
             Err(e) => on.stage.note = Some(e),
         }
     }

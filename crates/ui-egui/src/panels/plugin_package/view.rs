@@ -44,7 +44,10 @@ pub(super) struct Stage {
     points: Vec<ControlPoint>,
     /// The package moves the light over time.
     animated: bool,
-    pub original: Option<(Option<u32>, TextureHandle)>,
+    /// Original frames rendered for this grant, by [`LayerLook::preview_frame`], oldest first
+    /// and at most [`Stage::ORIGINALS`]: they depend only on the granted project and frame, so
+    /// returning to a frame in Compare shows it again without a render.
+    originals: Vec<(Option<u32>, TextureHandle)>,
     pub note: Option<String>,
 }
 
@@ -52,20 +55,45 @@ impl Stage {
     pub fn new(settings: Settings, controls: &[Control], animated: bool, span: Option<FrameSpan>) -> Self {
         let beacon = matches!(settings, Settings::Beacon { .. });
         let points = if beacon { Control::points(controls) } else { Vec::new() };
-        Stage { tool: if beacon { Tool::Light } else { Tool::View }, split: 0.5, drag: None, scrub: None, span, points, animated, original: None, note: None }
+        Stage {
+            tool: if beacon { Tool::Light } else { Tool::View },
+            split: 0.5,
+            drag: None,
+            scrub: None,
+            span,
+            points,
+            animated,
+            originals: Vec::new(),
+            note: None,
+        }
     }
 
     /// Forget everything tied to the granted frame.
     pub fn stale(&mut self) {
         self.drag = None;
         self.scrub = None;
-        self.original = None;
+        self.originals.clear();
         self.note = None;
     }
 
+    const ORIGINALS: usize = 8;
+
     /// The original frame the comparison needs and does not have.
     pub fn wants_original(&self, look: &LayerLook) -> bool {
-        self.tool == Tool::Compare && self.original.as_ref().is_none_or(|(key, _)| *key != look.preview_frame)
+        self.tool == Tool::Compare && self.original(look.preview_frame).is_none()
+    }
+
+    fn original(&self, key: Option<u32>) -> Option<&TextureHandle> {
+        self.originals.iter().find(|(kept, _)| *kept == key).map(|(_, texture)| texture)
+    }
+
+    /// Keep the original frame rendered for `key`, letting go of the oldest beyond the limit.
+    pub fn keep_original(&mut self, key: Option<u32>, texture: TextureHandle) {
+        self.originals.retain(|(kept, _)| *kept != key);
+        if self.originals.len() >= Self::ORIGINALS {
+            self.originals.remove(0);
+        }
+        self.originals.push((key, texture));
     }
 
     /// Choose what a drag does. Returns nothing: the choice alone renders nothing new.
@@ -259,7 +287,7 @@ impl Stage {
     }
 
     fn compare(&mut self, ui: &mut Ui, rect: Rect, response: &egui::Response, interactive: bool, look: &LayerLook, t: &Tokens) {
-        let Some((_, original)) = self.original.as_ref().filter(|(key, _)| *key == look.preview_frame) else {
+        let Some(original) = self.original(look.preview_frame).map(TextureHandle::id) else {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(egui::RichText::new(tr("Rendering the original frame…")).color(t.text_dim));
@@ -282,12 +310,7 @@ impl Stage {
         let x = rect.left() + rect.width() * self.split;
         let painter = ui.painter_at(rect);
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        painter.with_clip_rect(Rect::from_min_max(rect.min, pos2(x, rect.bottom())).intersect(painter.clip_rect())).image(
-            original.id(),
-            rect,
-            uv,
-            Color32::WHITE,
-        );
+        painter.with_clip_rect(Rect::from_min_max(rect.min, pos2(x, rect.bottom())).intersect(painter.clip_rect())).image(original, rect, uv, Color32::WHITE);
         painter.vline(x, rect.y_range(), Stroke::new(1.5, Color32::WHITE));
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(tr("Left: original. Right: with the package.")).color(t.text_dim));
