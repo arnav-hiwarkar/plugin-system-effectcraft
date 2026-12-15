@@ -464,7 +464,10 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
         });
         // What the effect can't render as asked (an OCIO config it can't read, transforms it
         // passes through), under its name.
-        if let Some(w) = effectcraft_engine::effects::warning(g, &mut |pr| ectx.value(&layer, pr)) {
+        let optical_warning = (g.match_id == effectcraft_engine::effects::optics::ID)
+            .then(|| effectcraft_engine::effects::optics::admit(&ectx.project.settings, layer.switches.adjustment, ectx.effect_bounds(&layer).0).err())
+            .flatten();
+        if let Some(w) = optical_warning.map(str::to_owned).or_else(|| effectcraft_engine::effects::warning(g, &mut |pr| ectx.value(&layer, pr))) {
             let galley = bp.layout(format!("⚠ {w}"), Tokens::ui(11.0), t.warning, (body.width() - 20.0).max(60.0));
             let wr = Rect::from_min_size(pos2(body.min.x + 10.0, y + 3.0), galley.size());
             bp.galley(wr.min, galley, t.warning);

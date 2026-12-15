@@ -10,9 +10,9 @@ use super::fx_host::{FxHost, essential_overrides};
 use super::opts::{Collapse3d, LayerTiming, MAX_THROUGH, RenderOpts, Through};
 use super::reads::{ReadFiles, ReadLog};
 use super::{
-    Arc, AutoKey, AutoPick, AutoTicket, BlendMode, Buf, Comp, EffectCtx, EffectEnv, EvalCtx, Footage, FootageKind, FrameBlend, FrameRate, GroupKind, Image,
-    ItemId, ItemKind, Layer, LayerCache, LayerSource, Params, Project, Quality, Region, Renderer, Tick, cache, color, masks, shapes, styles, text, three_d,
-    vec2,
+    Arc, AutoKey, AutoPick, AutoTicket, BlendMode, Buf, Comp, EffectCtx, EffectEnv, EffectHost, EvalCtx, Footage, FootageKind, FrameBlend, FrameRate,
+    GroupKind, Image, ItemId, ItemKind, Layer, LayerCache, LayerSource, Params, Project, Quality, Region, Renderer, Tick, cache, color, masks, shapes, styles,
+    text, three_d, vec2,
 };
 use effectcraft_keyframe::{Keyframe, Value};
 use effectcraft_project::LayerId;
@@ -696,6 +696,11 @@ impl<'a> Renderer<'a> {
 
     /// [`Self::comp_frame`] on the CPU compositor only.
     pub fn comp_frame_cpu(&self, comp_id: ItemId, t: Tick) -> Image {
+        if self.effect_refusal.is_none() {
+            let refusal = std::sync::OnceLock::new();
+            let guarded = Renderer { effect_refusal: Some(&refusal), ..*self };
+            return guarded.comp_frame_cpu(comp_id, t);
+        }
         let Some(comp) = self.project.comp(comp_id) else { return Image::new(1, 1) };
         let s = self.opts.scale;
         let (w, h) = frame_size(comp.width, comp.height, s);
@@ -956,6 +961,12 @@ impl<'a> Renderer<'a> {
                 }
             }
             k += 1;
+            if spec.id == effectcraft_effects::optics::ID
+                && let Err(reason) = effectcraft_effects::optics::admit(&self.project.settings, adjustment, layer_size)
+            {
+                host.effect_refused(reason);
+                continue;
+            }
             let params = self.effect_params(ctx, layer, g);
             let host = FxHost { index: i, ..host };
             let env = EffectEnv { host: Some(&host), effect_index: i, ..env };

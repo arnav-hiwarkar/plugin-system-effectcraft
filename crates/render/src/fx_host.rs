@@ -64,8 +64,8 @@ impl EffectHost for FxHost<'_, '_, '_> {
         self.r.footage.called_off()
     }
     fn effect_refused(&self, reason: &'static str) {
-        if let Some(report) = self.r.effect_refusal {
-            let _ = report.set(reason);
+        if !self.render_stopped() && self.r.effect_refusal.is_none_or(|report| report.set(reason).is_ok()) {
+            log::warn!("Layer {:?} could not render its effect: {reason}", self.layer.id);
         }
     }
     fn original(&self) -> Option<&Buf> {

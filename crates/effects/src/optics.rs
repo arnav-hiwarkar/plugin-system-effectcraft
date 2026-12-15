@@ -7,6 +7,16 @@ use effectcraft_project::ParamUi;
 
 pub const ID: &str = "ec.color.optics";
 
+pub fn admit(settings: &effectcraft_project::ProjectSettings, adjustment: bool, size: [f64; 2]) -> Result<(), &'static str> {
+    if adjustment {
+        return Err("Optics needs one source layer. Adjustment layers would read the composite underneath.");
+    }
+    if settings.color_engine == effectcraft_project::ColorEngine::Ocio || settings.working_space == Some(ColorSpace::Aces2065) {
+        return Err("Optics requires built-in working primaries other than ACES2065-1.");
+    }
+    Stack::admit(size[0].ceil() as usize, size[1].ceil() as usize)
+}
+
 pub(crate) fn spec() -> EffectSpec {
     EffectSpec {
         id: ID,
@@ -35,6 +45,9 @@ pub(crate) fn warning(params: &Params) -> Option<String> {
 fn render(ctx: &EffectCtx, mut b: Buf) -> Buf {
     let host = ctx.env.host;
     let draw = || -> Result<Option<Vec<[f32; 4]>>, &'static str> {
+        if ctx.adjustment {
+            return Err("Optics cannot sample an adjustment layer.");
+        }
         let stack = parse(ctx.params)?;
         if stack.strength() == 0.0 || b.img.data.is_empty() {
             return Ok(None);

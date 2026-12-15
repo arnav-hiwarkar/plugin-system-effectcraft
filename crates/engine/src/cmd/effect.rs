@@ -88,7 +88,11 @@ fn warning(s: &mut Session, p: &Value) -> Result<Value> {
         media_overrides: &[],
         reads: None,
     };
-    Ok(json!({"effect": uid, "warning": effectcraft_effects::warning(g, &mut |pr| ctx.value(layer, pr))}))
+    let reason = (g.match_id == effectcraft_effects::optics::ID)
+        .then(|| effectcraft_effects::optics::admit(&s.project.settings, layer.switches.adjustment, ctx.effect_bounds(layer).0).err())
+        .flatten();
+    let warning = reason.map(str::to_owned).or_else(|| effectcraft_effects::warning(g, &mut |pr| ctx.value(layer, pr)));
+    Ok(json!({"effect":uid,"warning":warning}))
 }
 
 /// A colour parameter's eyedropper on a keyer (Effect Controls): the colour of the effect's input

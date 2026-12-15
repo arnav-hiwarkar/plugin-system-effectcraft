@@ -361,7 +361,8 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, pro
         (effectcraft_render::effect_bounds(project, comp, layer).0, layer.layer_time(first), layer.layer_time(last))
     };
     if program.optics().is_some() {
-        craft_plugin_review::recipe::optics::Stack::admit(size[0].ceil() as usize, size[1].ceil() as usize)?;
+        let layer = project.comp(target.comp).and_then(|c| c.layer(target.layer)).ok_or("The selected layer is gone.")?;
+        effectcraft_effects::optics::admit(&project.settings, layer.switches.adjustment, size)?;
     }
     let mut next = project.next_id;
     let layer = super::layer_mut(project, target.comp, target.layer).map_err(|e| e.to_string())?;
@@ -514,6 +515,12 @@ impl Session {
             _ => None,
         };
         let target = self.layer_target(motion.as_ref()).and_then(|target| {
+            if package.required.optics {
+                let comp = self.project.comp(target.comp).ok_or("Open a composition first.")?;
+                let layer = comp.layer(target.layer).ok_or("Select a layer first.")?;
+                let size = effectcraft_render::effect_bounds(&self.project, comp, layer).0;
+                effectcraft_effects::optics::admit(space, layer.switches.adjustment, size)?;
+            }
             if package.required.object_time || motion.is_some() {
                 FrameSpan::motion_bounds(&target)?;
             }
