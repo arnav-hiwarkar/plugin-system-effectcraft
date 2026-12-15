@@ -31,7 +31,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use craft_plugin_review::glow::MAX_PACKAGE_BYTES;
-use craft_plugin_review::{BoundProgram, Capabilities, reference::Reference};
+use craft_plugin_review::{Adapter, BoundProgram, reference::Reference};
 pub use craft_plugin_review::{Grant, PreviewTask, Settings, Status};
 use effectcraft_keyframe::{Keyframe, Value as Param, set_key};
 use effectcraft_project::build::Ids;
@@ -315,21 +315,7 @@ impl Session {
     /// Offer only operations with an editable native result.
     pub fn plugin_layer_offer(&self) -> std::result::Result<Offer, String> {
         use effectcraft_project::{ColorEngine, ColorSpace, HdrMode};
-        let package = self.plugin_review.offer_one_of(
-            &[Reference::Beacon, Reference::Grade, Reference::Formation, Reference::Drift],
-            Capabilities {
-                field_v1: true,
-                field_v2: true,
-                field_v3: true,
-                variations: true,
-                outputs: true,
-                sliders: true,
-                colors: true,
-                lut: true,
-                mask_paint: true,
-                ..Default::default()
-            },
-        )?;
+        let package = self.plugin_review.offer_for(Adapter::EffectLayerV1)?;
         if matches!(package.settings, Settings::Formation(_))
             && self.active_comp().is_none_or(|comp| comp.renderer != effectcraft_project::Renderer::Advanced3D)
         {
