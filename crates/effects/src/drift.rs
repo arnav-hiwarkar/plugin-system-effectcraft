@@ -15,7 +15,7 @@ pub(crate) fn specs() -> Vec<EffectSpec> {
         category: "Generate",
         params: vec![
             p("seed", "Seed", num(41.0), slider(0.0, 65535.0, 0.0, 1024.0, 0)),
-            p("count", "Particles", num(320.0), slider(1.0, 2048.0, 1.0, 1024.0, 0)),
+            p("count", "Particles", num(320.0), slider(1.0, Drift::LIMIT as f64, 1.0, 1024.0, 0)),
             p("speed", "Speed", num(0.14), slider(0.0, 1.0, 0.0, 1.0, 3)),
             p("drag", "Drag", num(5.0), slider(0.0, 20.0, 0.0, 20.0, 2)),
             p("age", "Simulation Time (s)", num(0.0), slider(0.0, 8.0, 0.0, 8.0, 3)),
@@ -42,7 +42,7 @@ fn draw(ctx: &EffectCtx, mut b: Buf) -> Buf {
     let [r, g, blue, _] = ctx.params.color("tint");
     let p = Drift {
         seed: seed.round().clamp(0.0, 65535.0) as u32,
-        count: count.round().clamp(1.0, 2048.0) as usize,
+        count: count.round().clamp(1.0, Drift::LIMIT as f64) as usize,
         speed: ctx.params.f("speed") as f32,
         drag: ctx.params.f("drag") as f32,
         seconds: ctx.params.f("age") as f32,
@@ -50,6 +50,7 @@ fn draw(ctx: &EffectCtx, mut b: Buf) -> Buf {
         intensity: ctx.params.f("intensity") as f32,
         color: [r, g, blue],
     };
+    let p = budgeted(p);
     let region =
         Region { width: b.img.width as usize, origin: b.offset.map(|v| v as f32), extent: ctx.layer_size.map(|v| (v * b.scale) as f32), scale: b.scale as f32 };
     let _ = PLAYER.try_with(|slot| {
@@ -62,4 +63,40 @@ fn draw(ctx: &EffectCtx, mut b: Buf) -> Buf {
         }
     });
     b
+}
+
+/// The most particles Drift can simulate for `seconds` and draw at `size` within the kit's
+/// particle-seconds and radius budgets ([`Drift::seconds_limit`], [`Drift::radius_limit`]).
+pub fn fit(seconds: f32, size: f32) -> usize {
+    let fits = |count: usize| seconds <= Drift::seconds_limit(count) && size <= Drift::radius_limit(count);
+    let (mut low, mut high) = (1, Drift::LIMIT);
+    while low < high {
+        let mid = (low + high).div_ceil(2);
+        if fits(mid) { low = mid } else { high = mid - 1 }
+    }
+    low
+}
+
+/// `p` with at most as many particles as its current time and size allow, so keyed or
+/// expression-driven controls thin the swarm instead of blanking it. Every other control is left
+/// as it is.
+pub fn budgeted(mut p: Drift) -> Drift {
+    p.count = p.count.min(fit(p.seconds, p.size));
+    p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn over_budget_controls_thin_the_swarm_instead_of_blanking_it() {
+        let wide = Drift { count: Drift::LIMIT, seconds: 8.0, size: 24.0, ..Drift::default() };
+        assert!(wide.validate().is_err(), "the full count at the longest time and largest size is over budget");
+        let fitted = budgeted(wide);
+        assert!(fitted.count > 1 && fitted.count < wide.count, "{}", fitted.count);
+        assert!(fitted.validate().is_ok(), "the thinned swarm is inside both budgets");
+        let calm = Drift::default();
+        assert_eq!(budgeted(calm), calm, "within budget nothing changes");
+    }
 }
