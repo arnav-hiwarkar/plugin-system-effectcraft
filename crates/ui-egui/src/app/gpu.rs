@@ -154,6 +154,11 @@ impl EffectcraftApp {
                 panels::scriptui_view::answer_file_dialog(self, &answer.params, paths);
                 continue;
             }
+            // The plugin package dialog's chooser: the dialog imports the file itself.
+            if answer.command == panels::plugin_package::CHOOSE {
+                panels::plugin_package::answered(self, answer.paths);
+                continue;
+            }
             menus::dialog_answered(self, answer);
         }
     }

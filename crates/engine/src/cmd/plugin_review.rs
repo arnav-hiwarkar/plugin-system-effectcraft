@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use craft_plugin_review::glow::MAX_PACKAGE_BYTES;
 use craft_plugin_review::reference::Reference;
-use craft_plugin_review::{Grant, Offer, Settings, Status};
+pub use craft_plugin_review::{Grant, Offer, Settings, Status};
 use effectcraft_keyframe::Value as Param;
 use effectcraft_project::build::Ids;
 use effectcraft_project::{ItemId, LayerId, Project, Uid};

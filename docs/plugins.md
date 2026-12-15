@@ -5,11 +5,29 @@ fallback: the WebAssembly effect loader (`effect.plugins.*`), the Plug-in Librar
 external effect helpers (`effect.helpers.*`), the ScriptUI Panels folder and the Startup and
 Shutdown script folders.
 
-Plugins come from the shared Craft plugin kit. Today EffectCraft wires only its package review
-(`craft-plugin-review`): `plugin.review.import {path}`, `plugin.review.compare {line}`,
-`plugin.review.status` and `plugin.review.clear`. A review is display data only: nothing is
-installed, enabled or run, no permission is granted, and the status always reports
-`enabled: false`.
+Plugins come from the shared Craft plugin kit's package review (`craft-plugin-review`):
+`plugin.review.import {path}`, `plugin.review.compare {line}`, `plugin.review.status`,
+`plugin.review.offer` and `plugin.review.clear`. These commands only review: nothing is
+installed, enabled or run, no permission is granted, and every reply reports `enabled: false`.
+
+Beacon, a lens light, is the one package that can be enabled, and only by the user:
+
+1. Effect ▸ Plugin Package… (`plugin.package.open`) opens the dialog. Choose Package… picks a
+   `.craftplugin` file in the system's file chooser; Use Bundled Beacon imports the package that
+   ships with EffectCraft. Either is an explicit import and replaces the previous review.
+2. The dialog shows the package's id, version, digest and the permission it asks for, switched
+   off.
+3. Enable for Selected Layer grants the package to the one selected layer of the active
+   composition, as it is at that moment. No command, script or agent can enable a package.
+4. While enabled, Beacon's controls start from the package's settings and the preview renders
+   from a private copy of the project: nothing is recorded or saved. Any edit, undo, redo,
+   selection change or re-import makes the grant stale; Apply is then refused and the dialog
+   says why. Cancel drops the grant and leaves the project as it was.
+5. Apply adds a Beacon effect to that layer as one undo step. From then on it is an ordinary
+   effect: it keyframes, saves with the project and renders without the package.
+
+Beacon is not offered in the Effect menu, Effects & Presets, search, animation presets or
+`effect.apply`; a project that already has a Beacon renders it as before.
 
 Projects keep effects that a retired system added. They stay in the project unchanged, render as
 if switched off, show "Effect not installed" in Effect Controls, and are listed by

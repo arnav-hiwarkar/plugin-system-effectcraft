@@ -120,6 +120,10 @@ pub fn frontend(app: &mut EffectcraftApp, ctx: &egui::Context, id: &str, p: Valu
             app.dialog = Some(crate::Dialog::About);
             Value::Null
         }
+        "plugin.package.open" => {
+            crate::panels::plugin_package::open(app);
+            Value::Null
+        }
         // Window ▸ <ScriptUI panel>: dock (or bring forward) the panel the script built.
         // Audio scrubbing: one frame of audio at `time` (default the current time).
         "playback.scrubAudio" => {

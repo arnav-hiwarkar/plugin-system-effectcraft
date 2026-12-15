@@ -1,0 +1,350 @@
+//! Effect ▸ Plugin Package… (`plugin.package.open`): the only way to add a new Beacon.
+//!
+//! 1. **Choose**: pick a `.craftplugin` file in the native chooser, or import the Beacon package
+//!    bundled with this build. Both are explicit imports through the shared plugin kit; each one
+//!    replaces the previous review and makes any earlier grant stale.
+//! 2. **Review**: the package's id, version, digest and the permission it asks for, switched off.
+//!    Nothing runs yet.
+//! 3. **Enable**: only this click asks the kit for a grant, for the one selected layer as it is now
+//!    (project state, composition, selection).
+//! 4. **Preview**: native controls start from the package's settings; the frame is rendered from a
+//!    private copy of the project. An edit, undo, redo, selection change or re-import makes the
+//!    grant stale: Apply is then refused and the dialog says why.
+//! 5. **Apply** adds a native Beacon effect in one undo step (saved with the project like any
+//!    effect) and spends the grant. **Cancel** drops the grant and leaves the project as it was.
+//!
+//! Automation ids: `dialog.pluginPackage.choose`, `dialog.pluginPackage.bundled`,
+//! `dialog.pluginPackage.enable`, `dialog.pluginPackage.reset`, `dialog.pluginPackage.apply`,
+//! `dialog.pluginPackage.cancel`.
+
+use effectcraft_engine::commands::plugin_review::{BeaconLook, BeaconTarget, Grant, Offer, Settings, Status};
+use effectcraft_engine::project::LayerId;
+use egui::{Color32, vec2};
+
+use crate::i18n::tr;
+use crate::theme::Tokens;
+use crate::{Dialog, DialogAnswer, EffectcraftApp, FileDialog};
+
+/// The command id a native chooser's answer comes back under.
+pub(crate) const CHOOSE: &str = "plugin.package.choose";
+
+/// The long side of the preview, in pixels.
+const PREVIEW_SIDE: u32 = 360;
+
+/// Where the dialog is.
+pub(crate) enum Flow {
+    /// Nothing reviewed, or the last import failed (`error`).
+    Choose { error: Option<String> },
+    /// A package reviewed and offered as Beacon, switched off.
+    Offered { offer: Offer, error: Option<String> },
+    /// Enabled for one layer.
+    Enabled(Box<Enabled>),
+}
+
+/// A held grant with its controls and preview.
+pub(crate) struct Enabled {
+    offer: Offer,
+    grant: Grant<BeaconTarget>,
+    /// The layer the grant is for.
+    layer: LayerId,
+    /// The package's settings, for Reset.
+    package: Settings,
+    look: BeaconLook,
+    preview: Option<egui::TextureHandle>,
+    /// The controls changed since the last preview.
+    dirty: bool,
+    error: Option<String>,
+}
+
+/// Open the dialog: on the package already under review, or on Choose.
+pub(crate) fn open(app: &mut EffectcraftApp) {
+    let flow = match app.session.plugin_review_status() {
+        Some(_) => offered(app),
+        None => Flow::Choose { error: None },
+    };
+    app.plugin_package = Some(flow);
+    app.dialog = Some(Dialog::PluginPackage);
+}
+
+/// The offer for the package under review, or why it can't be enabled as Beacon.
+fn offered(app: &EffectcraftApp) -> Flow {
+    match app.session.plugin_beacon_offer() {
+        Ok(offer) => Flow::Offered { offer, error: None },
+        Err(e) => Flow::Choose { error: Some(e) },
+    }
+}
+
+/// After an import (picked or bundled): show its offer, or the failure. Any grant held before is
+/// dropped with the old flow.
+fn imported(app: &mut EffectcraftApp, result: Result<Status, String>) {
+    let flow = match result {
+        Ok(_) => offered(app),
+        Err(e) => Flow::Choose { error: Some(format!("{}: {e}", tr("The package was not imported"))) },
+    };
+    app.plugin_package = Some(flow);
+}
+
+/// Show the native chooser for a `.craftplugin` file.
+fn choose(app: &mut EffectcraftApp) {
+    if let Some(spawn) = app.hooks.file_dialog_async.as_ref() {
+        let tx = app.dialog_answers.0.clone();
+        app.file_dialogs.opened();
+        spawn(
+            FileDialog::Open { exts: vec!["craftplugin".into()], many: false },
+            Box::new(move |paths| {
+                let _ = tx.send(DialogAnswer { command: CHOOSE.into(), key: "path", params: serde_json::Value::Null, paths });
+            }),
+        );
+        return;
+    }
+    let Some(pick) = app.hooks.pick_files.as_ref() else {
+        app.plugin_package = Some(Flow::Choose { error: Some(tr("No file chooser is available here.").to_string()) });
+        return;
+    };
+    let paths = pick(&["craftplugin"]);
+    answered(app, Ok(paths));
+}
+
+/// The native chooser answered: import the picked file (nothing when cancelled).
+pub(crate) fn answered(app: &mut EffectcraftApp, paths: Result<Vec<String>, String>) {
+    if app.plugin_package.is_none() {
+        return;
+    }
+    match paths {
+        Err(e) => app.plugin_package = Some(Flow::Choose { error: Some(e) }),
+        Ok(paths) => {
+            let Some(path) = paths.into_iter().next() else { return };
+            let result = app.session.plugin_review_import_file(std::path::Path::new(&path));
+            imported(app, result);
+        }
+    }
+}
+
+/// What the user asked for this frame.
+enum Act {
+    Choose,
+    Bundled,
+    Enable,
+    Reset,
+    Apply,
+    Cancel,
+}
+
+pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
+    let Some(mut flow) = app.plugin_package.take() else {
+        app.dialog = None;
+        return;
+    };
+    if let Flow::Enabled(on) = &mut flow {
+        refresh(app, ctx, on);
+    }
+    let mut act: Option<Act> = None;
+    super::dialogs::modal_vertical(ctx, "Plugin Package", vec2(560.0, 640.0), t, |ui| {
+        let error = match &mut flow {
+            Flow::Choose { error } => {
+                ui.label(
+                    egui::RichText::new(tr("Choose a plugin package to review. Nothing in it runs until you enable it for one layer."))
+                        .color(t.tab_text_active),
+                );
+                error.clone()
+            }
+            Flow::Offered { offer, error } => {
+                package_rows(ui, t, offer, None);
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(tr("Enable lets this package add Beacon to the selected layer only. You can preview it before anything changes."))
+                        .color(t.text_dim),
+                );
+                error.clone()
+            }
+            Flow::Enabled(on) => {
+                let layer = app.session.active_comp().and_then(|c| c.layer(on.layer)).map(|l| l.name.clone()).unwrap_or_default();
+                package_rows(ui, t, &on.offer, Some(&layer));
+                ui.add_space(8.0);
+                if let Some(tex) = &on.preview {
+                    let size = tex.size_vec2();
+                    let r = ui.add(egui::Image::new((tex.id(), size)).max_size(vec2(ui.available_width(), PREVIEW_SIDE as f32)));
+                    app.auto.add("dialog.pluginPackage.preview", r.rect, "Preview");
+                }
+                ui.add_space(8.0);
+                if controls(app, ui, &mut on.look) {
+                    on.dirty = true;
+                }
+                on.error.clone()
+            }
+        };
+        if let Some(e) = error {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(format!("⚠ {e}")).color(t.danger));
+        }
+        ui.add_space(14.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mut button = |ui: &mut egui::Ui, id: &str, label: &str, primary: bool, enabled: bool, then: Act| {
+                let text = egui::RichText::new(tr(label));
+                let b = if primary { egui::Button::new(text.color(Color32::WHITE)).fill(t.accent) } else { egui::Button::new(text) };
+                let r = ui.add_enabled(enabled, b);
+                app.auto.add(id, r.rect, label);
+                if r.clicked() {
+                    act = Some(then);
+                }
+            };
+            match &flow {
+                Flow::Choose { .. } => {}
+                Flow::Offered { .. } => button(ui, "dialog.pluginPackage.enable", "Enable for Selected Layer", true, true, Act::Enable),
+                Flow::Enabled(on) => {
+                    button(ui, "dialog.pluginPackage.apply", "Apply", true, on.error.is_none(), Act::Apply);
+                    button(ui, "dialog.pluginPackage.reset", "Reset Controls", false, true, Act::Reset);
+                    if on.error.is_some() {
+                        button(ui, "dialog.pluginPackage.enable", "Enable Again", false, true, Act::Enable);
+                    }
+                }
+            }
+            button(ui, "dialog.pluginPackage.cancel", "Cancel", false, true, Act::Cancel);
+            button(ui, "dialog.pluginPackage.bundled", "Use Bundled Beacon", false, true, Act::Bundled);
+            button(ui, "dialog.pluginPackage.choose", "Choose Package...", false, true, Act::Choose);
+        });
+    });
+    if act.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        act = Some(Act::Cancel);
+    }
+    app.plugin_package = Some(flow);
+    match act {
+        None => {}
+        Some(Act::Cancel) => {
+            app.plugin_package = None;
+            app.dialog = None;
+        }
+        Some(Act::Choose) => choose(app),
+        Some(Act::Bundled) => {
+            let result = app.session.plugin_review_import_bundled_beacon();
+            imported(app, result);
+        }
+        Some(Act::Enable) => enable(app),
+        Some(Act::Reset) => {
+            if let Some(Flow::Enabled(on)) = &mut app.plugin_package {
+                on.look = BeaconLook::new(on.package);
+                on.dirty = true;
+            }
+        }
+        Some(Act::Apply) => apply(app),
+    }
+}
+
+/// The Enable click: the only place that asks the kit for a grant.
+fn enable(app: &mut EffectcraftApp) {
+    let offer = match app.plugin_package.take() {
+        Some(Flow::Offered { offer, .. }) => offer,
+        Some(Flow::Enabled(on)) => on.offer,
+        other => {
+            app.plugin_package = other;
+            return;
+        }
+    };
+    let layer = app.session.plugin_beacon_target().map(|target| target.layer()).unwrap_or_default();
+    let granted = app.session.plugin_beacon_enable(&offer).and_then(|grant| app.session.plugin_beacon_check(&grant).map(|package| (grant, package)));
+    app.plugin_package = Some(match granted {
+        Ok((grant, package)) => {
+            Flow::Enabled(Box::new(Enabled { offer, grant, layer, package, look: BeaconLook::new(package), preview: None, dirty: true, error: None }))
+        }
+        Err(e) => Flow::Offered { offer, error: Some(e) },
+    });
+}
+
+/// Apply: one undo step, the grant spent. A refusal keeps the dialog open with the reason.
+fn apply(app: &mut EffectcraftApp) {
+    let Some(Flow::Enabled(on)) = app.plugin_package.take() else { return };
+    let Enabled { offer, grant, layer, package, look, preview, .. } = *on;
+    if let Err(e) = app.session.plugin_beacon_check(&grant) {
+        app.plugin_package = Some(Flow::Enabled(Box::new(Enabled { offer, grant, layer, package, look, preview, dirty: false, error: Some(e) })));
+        return;
+    }
+    match app.session.plugin_beacon_apply(grant, &look) {
+        Ok(_) => {
+            app.ui.status = tr("Beacon added. Undo removes it.").to_string();
+            app.dialog = None;
+        }
+        Err(e) => {
+            app.ui.status = e.clone();
+            app.plugin_package = Some(Flow::Offered { offer, error: Some(format!("{e} {}", tr("Enable again to retry."))) });
+        }
+    }
+}
+
+/// Check the grant every frame (a stale one disables Apply) and re-render the preview when the
+/// controls changed.
+fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
+    if let Err(e) = app.session.plugin_beacon_check(&on.grant) {
+        on.error = Some(format!("{e} {}", tr("Nothing was changed. Enable again for the current selection.")));
+        return;
+    }
+    on.error = None;
+    if !on.dirty {
+        return;
+    }
+    on.dirty = false;
+    let background = app.session.active_comp().map_or([0.0; 3], |c| c.background);
+    match app.session.plugin_beacon_preview(&on.grant, &on.look, PREVIEW_SIDE) {
+        Ok(img) => {
+            let rgba = img.to_rgba8_over(background);
+            let image = egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &rgba);
+            match &mut on.preview {
+                Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
+                None => on.preview = Some(ctx.load_texture("plugin-package-preview", image, egui::TextureOptions::LINEAR)),
+            }
+        }
+        Err(e) => on.error = Some(e),
+    }
+}
+
+/// The package's identity and permission, and whether it is on (`layer`: on for that layer).
+fn package_rows(ui: &mut egui::Ui, t: &Tokens, offer: &Offer, layer: Option<&str>) {
+    let status = &offer.status;
+    let [major, minor, patch] = status.version;
+    let state = match layer {
+        Some(name) => format!("{} {name}", tr("On for")),
+        None => tr("Off").to_string(),
+    };
+    egui::Grid::new("plugin-package-rows").num_columns(2).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
+        for (label, value) in [
+            ("Package", status.id.clone()),
+            ("Version", format!("{major}.{minor}.{patch}")),
+            ("Digest", status.digest.clone()),
+            ("Permission", offer.permission.to_string()),
+            ("State", state),
+        ] {
+            ui.label(egui::RichText::new(tr(label)).color(t.text_dim));
+            let text = egui::RichText::new(value).color(t.tab_text_active);
+            ui.add(egui::Label::new(if label == "Digest" { text.font(Tokens::mono(11.0)) } else { text }).wrap());
+            ui.end_row();
+        }
+    });
+}
+
+/// Beacon's native controls over `look`, in the kit's ranges. Returns whether one changed.
+fn controls(app: &mut EffectcraftApp, ui: &mut egui::Ui, look: &mut BeaconLook) -> bool {
+    let Settings::Beacon { search, threshold, radius, intensity, color, streak, angle_degrees, ring } = &mut look.settings;
+    let mut changed = false;
+    let mut row = |ui: &mut egui::Ui, id: &str, label: &str, slider: egui::Slider| {
+        let r = ui.add(slider.text(tr(label)));
+        app.auto.add(&format!("dialog.pluginPackage.{id}"), r.rect, label);
+        changed |= r.changed();
+    };
+    row(ui, "lightX", "Light Position X", egui::Slider::new(&mut look.light[0], 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+    row(ui, "lightY", "Light Position Y", egui::Slider::new(&mut look.light[1], 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+    row(ui, "searchRadius", "Search Radius", egui::Slider::new(search, 0..=512));
+    row(ui, "highlightThreshold", "Highlight Threshold", egui::Slider::new(threshold, 0.0..=16.0).logarithmic(true));
+    row(ui, "intensity", "Intensity", egui::Slider::new(intensity, 0.0..=16.0).logarithmic(true));
+    row(ui, "size", "Size", egui::Slider::new(radius, 0.5..=512.0).logarithmic(true));
+    row(ui, "streak", "Streak", egui::Slider::new(streak, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+    row(ui, "streakAngle", "Streak Angle", egui::Slider::new(angle_degrees, -360.0..=360.0).suffix("°"));
+    row(ui, "ring", "Ring", egui::Slider::new(ring, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
+    ui.horizontal(|ui| {
+        let r = crate::color_picker::srgb_color_button(ui, color);
+        app.auto.add("dialog.pluginPackage.tint", r.rect, "Tint");
+        changed |= r.changed();
+        ui.label(tr("Tint"));
+    });
+    let r = ui.checkbox(&mut look.hold, tr("Hold at Light Position When Highlight Is Lost"));
+    app.auto.add("dialog.pluginPackage.hold", r.rect, "Hold at Light Position When Highlight Is Lost");
+    changed | r.changed()
+}
