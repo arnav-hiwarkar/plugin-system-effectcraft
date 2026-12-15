@@ -5,6 +5,8 @@ use craft_plugin_lab::optics::{Primaries, Stack};
 use effectcraft_color::ColorSpace;
 use effectcraft_keyframe::Value;
 use effectcraft_project::ParamUi;
+use effectcraft_raster::Px;
+use rayon::prelude::*;
 
 pub const ID: &str = "ec.color.optics";
 
@@ -63,27 +65,33 @@ fn render(ctx: &EffectCtx, mut b: Buf) -> Buf {
         };
         let stopped = || host.is_some_and(|h| h.render_stopped());
         let w = b.img.width as usize;
-        let mut result = stack.render_checked(
-            [w, b.img.height as usize],
-            b.scale as f32,
-            primaries,
-            |i| {
-                let p = b.img.data[i];
-                if ctx.env.working_linear { p } else { crate::beacon::decode(space, p) }
-            },
-            stopped,
-            host.and_then(|h| h.optical_comparison()),
-        )?;
-        if !ctx.env.working_linear {
-            for row in result.chunks_exact_mut(w) {
-                if stopped() {
-                    return Err("Optical render cancelled.");
-                }
-                for p in row {
-                    *p = crate::beacon::encode(space, *p);
-                }
-            }
+        let size = [w, b.img.height as usize];
+        let scale = b.scale as f32;
+        let comparison = host.and_then(|h| h.optical_comparison());
+        let input = &b.img.data;
+        Stack::admit(w, size[1])?;
+        if input.len() != w * size[1] {
+            return Err("Optical layer dimensions changed.");
         }
+        if stopped() {
+            return Err("Optical render cancelled.");
+        }
+        if ctx.env.working_linear {
+            return stack.render_checked(size, scale, primaries, |i| input[i], stopped, comparison).map(Some);
+        }
+        let decode = |i: usize| crate::beacon::decode(space, input[i]);
+        let mut result = if input.len() >= PARALLEL_PIXELS {
+            // The kit consumes this same private allocation. Leave the source untouched
+            // for partial Strength and in case the render is interrupted or refused.
+            let mut plane = Vec::new();
+            plane.try_reserve_exact(input.len()).map_err(|_| "Insufficient optical frame memory.")?;
+            plane.extend_from_slice(input);
+            convert(&mut plane, w, stopped, |p| crate::beacon::decode(space, p))?;
+            stack.render_decoded_checked(size, scale, primaries, plane, decode, stopped, comparison)?
+        } else {
+            stack.render_checked(size, scale, primaries, decode, stopped, comparison)?
+        };
+        convert(&mut result, w, stopped, |p| crate::beacon::encode(space, p))?;
         Ok(Some(result))
     };
     match draw() {
@@ -96,4 +104,57 @@ fn render(ctx: &EffectCtx, mut b: Buf) -> Buf {
         }
     }
     b
+}
+
+// Keep small preview tiles on the calling thread. The editor's existing pool
+// bounds parallel work even when several layers are rendering concurrently.
+const PARALLEL_PIXELS: usize = 256 * 256;
+
+fn convert(pixels: &mut [Px], width: usize, stopped: impl Fn() -> bool + Sync, transfer: impl Fn(Px) -> Px + Sync) -> Result<(), &'static str> {
+    let row = |values: &mut [Px]| {
+        if stopped() {
+            return Err("Optical render cancelled.");
+        }
+        for p in values {
+            *p = transfer(*p);
+        }
+        Ok(())
+    };
+    if pixels.len() >= PARALLEL_PIXELS {
+        pixels.par_chunks_mut(width).try_for_each(row)?;
+    } else {
+        pixels.chunks_mut(width).try_for_each(row)?;
+    }
+    if stopped() {
+        return Err("Optical render cancelled.");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn row_conversion_matches_serial_transfer_and_honors_interruptions() {
+        let w = 271;
+        let source: Vec<Px> = (0..w * 253)
+            .map(|i| {
+                let a = [0.0, 0.125, 0.5, 1.0][i % 4];
+                [i as f32 * 0.00003 * a, 0.08 * a, -0.03 * a, a]
+            })
+            .collect();
+        for space in [ColorSpace::Srgb, ColorSpace::DisplayP3, ColorSpace::Rec2020, ColorSpace::Rec2100Pq] {
+            let mut plane = source.clone();
+            convert(&mut plane, w, || false, |p| crate::beacon::decode(space, p)).unwrap();
+            convert(&mut plane, w, || false, |p| crate::beacon::encode(space, p)).unwrap();
+            assert!(
+                plane
+                    .iter()
+                    .zip(&source)
+                    .all(|(actual, p)| actual.map(f32::to_bits) == crate::beacon::encode(space, crate::beacon::decode(space, *p)).map(f32::to_bits))
+            );
+            assert!(convert(&mut plane, w, || true, |_| unreachable!()).is_err());
+        }
+    }
 }
