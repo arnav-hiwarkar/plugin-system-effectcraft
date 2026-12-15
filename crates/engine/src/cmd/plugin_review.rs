@@ -31,11 +31,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use craft_plugin_review::glow::MAX_PACKAGE_BYTES;
-use craft_plugin_review::{
-    Capabilities,
-    recipe::{Field, Grade},
-    reference::Reference,
-};
+use craft_plugin_review::{BoundProgram, Capabilities, reference::Reference};
 pub use craft_plugin_review::{Grant, PreviewTask, Settings, Status};
 use effectcraft_keyframe::{Keyframe, Value as Param, set_key};
 use effectcraft_project::build::Ids;
@@ -168,7 +164,8 @@ fn reviewed_controls(reviewed: Settings, look: &LayerLook) -> std::result::Resul
     look.settings.validate()
 }
 
-fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, field: Option<&Field>) -> std::result::Result<Uid, String> {
+fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, program: &BoundProgram) -> std::result::Result<Uid, String> {
+    let field = program.field();
     let (effect, motion) = match look.settings {
         Settings::Grade { .. } => ("ec.color.lumetri", None),
         Settings::Drift(p) => (effectcraft_effects::drift::ID, Some(p.motion(field)?)),
@@ -202,8 +199,8 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, fie
         ] {
             g.prop_mut(id).ok_or_else(|| format!("Drift is missing control {id}."))?.value = value;
         }
-    } else if let Settings::Grade { contrast, saturation, strength } = look.settings {
-        let text = Grade::bake(field, contrast, saturation, strength)?.cube();
+    } else if let Settings::Grade { .. } = look.settings {
+        let text = program.grade()?.cube();
         g.prop_mut("basicCorrection/inputLut").ok_or("Missing Input LUT.")?.value = Param::Enum(1);
         g.prop_mut("basicCorrection/inputLutFile").ok_or("Missing embedded LUT control.")?.value = Param::Str(text);
     } else {
@@ -302,7 +299,7 @@ impl Session {
         use effectcraft_project::{ColorEngine, ColorSpace, HdrMode};
         let package = self.plugin_review.offer_one_of(
             &[Reference::Beacon, Reference::Grade, Reference::Formation, Reference::Drift],
-            Capabilities { field_v1: true, field_v2: true, sliders: true, colors: true, mask_paint: true, ..Default::default() },
+            Capabilities { field_v1: true, field_v2: true, sliders: true, colors: true, lut: true, mask_paint: true, ..Default::default() },
         )?;
         if matches!(package.settings, Settings::Formation(_))
             && self.active_comp().is_none_or(|comp| comp.renderer != effectcraft_project::Renderer::Advanced3D)
@@ -379,7 +376,7 @@ impl Session {
     ) -> std::result::Result<impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> std::result::Result<Image, String> + Send + 'static + use<>, String> {
         let target = self.plugin_layer_target().inspect_err(|_| grant.cancel())?;
         self.validate_layer_look(grant, &target, look)?;
-        let field = grant.field_with(&self.plugin_review, &target, &look.custom)?;
+        let program = grant.program(&self.plugin_review, &target, &look.custom, look.settings)?;
         let look = look.clone();
         let cancelled = grant.cancellation();
         let footage = self.footage.clone();
@@ -393,9 +390,9 @@ impl Session {
             }
             let mut project = (*target.project).clone();
             if let Settings::Formation(layout) = &look.settings {
-                formation::insert(&mut project, &target, layout, field.as_ref())?;
+                formation::insert(&mut project, &target, layout, program.field())?;
             } else {
-                add_effect(&mut project, &target, &look, field.as_ref())?;
+                add_effect(&mut project, &target, &look, &program)?;
             }
             let input = CancellableFootage { inner: footage.as_ref(), cancel };
             let mut renderer = Renderer::new(&project, &input, opts);
@@ -414,12 +411,12 @@ impl Session {
     pub fn plugin_layer_apply(&mut self, grant: Grant<LayerTarget>, look: &LayerLook) -> std::result::Result<Uid, String> {
         let target = self.plugin_layer_target()?;
         self.validate_layer_look(&grant, &target, look)?;
-        let field = grant.field_with(&self.plugin_review, &target, &look.custom)?;
+        let program = grant.program(&self.plugin_review, &target, &look.custom, look.settings)?;
         grant.finish(&self.plugin_review, &target)?;
         if let Settings::Formation(layout) = &look.settings {
             return self
                 .edit("Apply Formation", None, |project, state| {
-                    let placement = formation::insert(project, &target, layout, field.as_ref()).map_err(crate::EngineError::Other)?;
+                    let placement = formation::insert(project, &target, layout, program.field()).map_err(crate::EngineError::Other)?;
                     state.selected_layers = placement.layers;
                     state.selected_props.clear();
                     state.selected_keys.clear();
@@ -434,7 +431,7 @@ impl Session {
             _ => return Err("Choose a layer effect package.".into()),
         };
         self.edit(label, None, |project, state| {
-            let uid = add_effect(project, &target, look, field.as_ref()).map_err(crate::EngineError::Other)?;
+            let uid = add_effect(project, &target, look, &program).map_err(crate::EngineError::Other)?;
             state.selected_props = vec![(target.layer, uid)];
             Ok(uid)
         })
