@@ -398,7 +398,13 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                         on.dirty = true;
                         ctx.request_repaint();
                     }
-                    for (control, value) in on.offer.controls.iter().zip(&mut on.look.custom) {
+                    for (index, control) in on.offer.controls.iter().enumerate() {
+                        if !on.offer.control_visible(index, &on.look.custom) {
+                            continue;
+                        }
+                        let Some(value) = on.look.custom.get_mut(index) else {
+                            continue;
+                        };
                         if effectcraft_engine::commands::plugin_review::control_widget!(ui, control, value) {
                             on.dirty = true;
                             ctx.request_repaint();

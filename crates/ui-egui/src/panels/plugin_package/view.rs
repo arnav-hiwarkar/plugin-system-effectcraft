@@ -99,6 +99,14 @@ impl Stage {
     /// Choose what a drag does. Returns nothing: the choice alone renders nothing new.
     pub fn tools(&mut self, ui: &mut Ui, app: &mut EffectcraftApp, look: &LayerLook, controls: &[Control], t: &Tokens) {
         let beacon = matches!(look.settings, Settings::Beacon { .. });
+        let visible = |p: &ControlPoint| [p.x, p.y].into_iter().all(|axis| Control::visible(controls, axis, &look.custom));
+        if let Tool::Point(i) = self.tool
+            && !self.points.get(i).is_some_and(visible)
+        {
+            self.tool = Tool::View;
+            self.drag = None;
+            self.note = None;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new(tr("On the preview")).color(t.text_dim));
             let mut tool = |ui: &mut Ui, app: &mut EffectcraftApp, id: &str, value: Tool, label: &str| {
@@ -117,6 +125,9 @@ impl Stage {
             }
             let points = self.points.clone();
             for (i, point) in points.iter().enumerate() {
+                if !visible(point) {
+                    continue;
+                }
                 tool(ui, app, &format!("point{i}"), Tool::Point(i), point.label.as_str());
             }
         });
