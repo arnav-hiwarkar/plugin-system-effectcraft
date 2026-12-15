@@ -128,7 +128,7 @@ impl LayerLook {
     }
 
     pub fn from_offer(offer: &Offer) -> Self {
-        Self { custom: offer.controls.iter().map(|control| control.default).collect(), ..Self::new(offer.settings) }
+        Self { custom: offer.defaults(), ..Self::new(offer.settings) }
     }
 }
 
@@ -302,7 +302,7 @@ impl Session {
         use effectcraft_project::{ColorEngine, ColorSpace, HdrMode};
         let package = self.plugin_review.offer_one_of(
             &[Reference::Beacon, Reference::Grade, Reference::Formation, Reference::Drift],
-            Capabilities { field_v1: true, field_v2: true, sliders: true, mask_paint: true, ..Default::default() },
+            Capabilities { field_v1: true, field_v2: true, sliders: true, colors: true, mask_paint: true, ..Default::default() },
         )?;
         if matches!(package.settings, Settings::Formation(_))
             && self.active_comp().is_none_or(|comp| comp.renderer != effectcraft_project::Renderer::Advanced3D)

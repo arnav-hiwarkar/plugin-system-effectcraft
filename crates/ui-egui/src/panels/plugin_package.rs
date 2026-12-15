@@ -207,8 +207,19 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     ui.spinner();
                     ui.label(tr("Rendering private preview…"));
                 }
-                if !on.offer.controls.is_empty() {
+                if !on.look.custom.is_empty() {
                     ui.label(tr("Package controls"));
+                    if on.offer.edit_colors(&mut on.look.custom, |name, rgb| {
+                        ui.horizontal(|ui| {
+                            let changed = crate::color_picker::srgb_color_button(ui, rgb).changed();
+                            ui.label(name);
+                            changed
+                        })
+                        .inner
+                    }) {
+                        on.dirty = true;
+                        ctx.request_repaint();
+                    }
                     for (control, value) in on.offer.controls.iter().zip(&mut on.look.custom) {
                         if ui.add(egui::Slider::new(value, control.min..=control.max).text(control.label.as_str())).changed() {
                             on.dirty = true;
