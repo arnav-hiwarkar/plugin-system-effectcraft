@@ -812,20 +812,17 @@ impl Session {
             renderer.cache = lease.as_ref().and_then(preview::Lease::cache);
             let image = renderer.comp_frame(target.comp, time);
             drop(renderer);
-            if let Some(reason) = refusal.get() {
-                if let Some(lease) = lease {
-                    lease.forget();
-                }
+            let refused = refusal.get();
+            if (refused.is_some() || cancelled.is_cancelled())
+                && let Some(lease) = lease
+            {
+                lease.forget();
+            }
+            if cancelled.is_cancelled() || cancel.load(std::sync::atomic::Ordering::Acquire) {
+                return Err("Preview cancelled.".into());
+            }
+            if let Some(reason) = refused {
                 return Err((*reason).into());
-            }
-            if cancelled.is_cancelled() {
-                if let Some(lease) = lease {
-                    lease.forget();
-                }
-                return Err("Preview cancelled.".into());
-            }
-            if cancel.load(std::sync::atomic::Ordering::Acquire) {
-                return Err("Preview cancelled.".into());
             }
             Ok(LayerFrame { image, comp: size, frame, light })
         })

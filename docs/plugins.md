@@ -211,7 +211,7 @@ Open **Spindle.craftplugin** in an Advanced 3D composition. Review the 21 cubes,
 
 Open **Solstice.craftplugin** on an opaque layer at least two frames long. Set the current time before review. Set arc height, speed and the two light colors. The 65 samples control light position, intensity, tint, size, streak and ring. Apply writes varying channels as native keys and keeps constant controls as single values. Undo removes the effect. Both packages use one ordinary review and one native edit.
 
-The review-only `plugin.review.offer` reply includes the operation name and a readable field summary, or null for a package without a program.
+The review-only `plugin.review.offer` reply includes the operation name, a readable field summary (or null for a package without a program) and the names of the layers it would be granted for, in selection order, or why there are none.
 
 ### Named plugin variations
 
