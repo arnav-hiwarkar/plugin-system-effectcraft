@@ -88,3 +88,7 @@ Open **Spindle.craftplugin** in an Advanced 3D composition. Review the 21 cubes,
 Open **Solstice.craftplugin** on an opaque layer at least two frames long. Set the current time before review. Set arc height, speed and the two light colors. The 65 samples control light position, intensity, tint, size, streak and ring. Apply writes varying channels as native keys and keeps constant controls as single values. Undo removes the effect. Both packages use one ordinary review and one native edit.
 
 The review-only `plugin.review.offer` reply includes the operation name and a readable field summary, or null for a package without a program.
+
+### Named plugin variations
+
+After Enable, open **Variations** under **Package controls**. Try Glide, Switchback and Horizon in Transit to change the light path and its colors together. Duet changes a portable Grade. Choosing a variation refreshes the private preview and leaves native settings and the granted layer unchanged.

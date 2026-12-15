@@ -321,6 +321,7 @@ impl Session {
                 field_v1: true,
                 field_v2: true,
                 field_v3: true,
+                variations: true,
                 outputs: true,
                 sliders: true,
                 colors: true,

@@ -209,6 +209,18 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 }
                 if !on.look.custom.is_empty() {
                     ui.label(tr("Package controls"));
+                    if !on.offer.variations.is_empty() {
+                        ui.menu_button(tr("Variations"), |ui| {
+                            for choice in &on.offer.variations {
+                                if ui.add_enabled(choice.values() != on.look.custom.as_slice(), egui::Button::new(choice.name.as_str())).clicked() {
+                                    on.dirty |= choice.select(&mut on.look.custom);
+                                    on.preview = None;
+                                    ctx.request_repaint();
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
                     if on.offer.edit_colors(&mut on.look.custom, |name, rgb| {
                         ui.horizontal(|ui| {
                             let changed = crate::color_picker::srgb_color_button(ui, rgb).changed();
