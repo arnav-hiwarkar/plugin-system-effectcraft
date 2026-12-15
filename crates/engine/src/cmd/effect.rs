@@ -10,7 +10,10 @@ use crate::{EngineError, Result, Session, cmd};
 
 fn apply(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_p(p, "effect").ok_or_else(|| bad("effect.apply", "missing `effect` (id or name)"))?;
-    let spec = effectcraft_effects::lookup(name).ok_or_else(|| bad("effect.apply", format!("unknown effect `{name}`")))?;
+    let spec = effectcraft_effects::lookup(name).ok_or_else(|| match effectcraft_effects::consent_only(name) {
+        Some(spec) => bad("effect.apply", format!("{} comes from a plugin package: add it with Effect > Plugin Package... for one selected layer", spec.name)),
+        None => bad("effect.apply", format!("unknown effect `{name}`")),
+    })?;
     let (cid, ids) = layers_p(s, p)?;
     if ids.is_empty() {
         return Err(bad("effect.apply", "no layer"));

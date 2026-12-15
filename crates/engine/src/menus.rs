@@ -1034,6 +1034,7 @@ Effect
   Remove All | effect.removeAll
   ---
   Manage Effects... | effect.manage
+  Plugin Package... | plugin.package.open
   ---
   @effects
 Animation

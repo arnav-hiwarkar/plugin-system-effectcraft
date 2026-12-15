@@ -6,6 +6,7 @@ use craft_plugin_review::glow::{Package, SCHEMA_ID};
 use effectcraft_project::{GroupKind, LayerId};
 use serde_json::json;
 
+use crate::commands::plugin_review::BeaconLook;
 use crate::{EngineError, Session};
 
 #[test]
@@ -58,9 +59,9 @@ fn retired_plugin_commands_have_no_fallback() {
     ] {
         assert!(matches!(s.execute(id, json!({})), Err(EngineError::UnknownCommand(_))), "{id} still runs");
     }
-    // No plugin command grants, enables or runs anything.
+    // No plugin command grants, enables or runs anything: besides review, only the dialog opens.
     let plugin: Vec<&str> = crate::commands::command_specs().iter().map(|c| c.id).filter(|id| id.starts_with("plugin.")).collect();
-    assert!(plugin.iter().all(|id| id.starts_with("plugin.review.")), "{plugin:?}");
+    assert!(plugin.iter().all(|id| id.starts_with("plugin.review.") || *id == "plugin.package.open"), "{plugin:?}");
 }
 
 /// An effect a retired plug-in system added stays in the project as it was: inert, listed as
@@ -81,4 +82,52 @@ fn a_saved_retired_plugin_effect_stays_inert_and_is_reported() {
     assert!(s.execute("effect.apply", json!({"layers": [lid], "effect": retired})).is_err());
     let kept = s.active_comp().unwrap().layer(LayerId(lid)).unwrap().effects().unwrap().groups().count();
     assert_eq!(kept, 1, "the saved occurrence stays");
+}
+
+fn beacons(s: &Session, lid: u64) -> usize {
+    let layer = s.active_comp().unwrap().layer(LayerId(lid)).unwrap();
+    layer.effects().unwrap().groups().filter(|g| g.match_id == crate::effects::beacon::ID).count()
+}
+
+/// Beacon is added only through a fresh grant for one layer: never by `effect.apply`, never with
+/// a grant made before the selection or the reviewed package changed. The preview leaves the
+/// project as it was, and Apply is one undo step.
+#[test]
+fn beacon_needs_a_fresh_grant_for_one_layer() {
+    let mut s = Session::default();
+    s.execute("comp.new", json!({"name": "Main", "width": 64, "height": 64, "frameRate": 30, "duration": 1})).unwrap();
+    let lid = s.execute("layer.newSolid", json!({"color": "#808080", "width": 64, "height": 64})).unwrap()["layer"].as_u64().unwrap();
+    let other = s.execute("layer.newSolid", json!({"color": "#404040", "width": 64, "height": 64})).unwrap()["layer"].as_u64().unwrap();
+    for name in ["Beacon", crate::effects::beacon::ID] {
+        assert!(s.execute("effect.apply", json!({"layers": [lid], "effect": name})).is_err(), "{name} applied without consent");
+    }
+    assert!(crate::effects::all().iter().all(|e| e.id != crate::effects::beacon::ID), "menus offer Beacon");
+    assert!(s.plugin_beacon_offer().is_err(), "nothing reviewed yet");
+    s.state.selected_layers = vec![LayerId(lid)];
+    s.plugin_review_import_bundled_beacon().unwrap();
+    let offer = s.plugin_beacon_offer().unwrap();
+    assert!(!offer.status.enabled, "offered switched off");
+
+    let grant = s.plugin_beacon_enable(&offer).unwrap();
+    let look = BeaconLook::new(s.plugin_beacon_check(&grant).unwrap());
+    let before = s.project.clone();
+    s.state.selected_layers = vec![LayerId(lid), LayerId(other)];
+    assert!(s.plugin_beacon_enable(&s.plugin_beacon_offer().unwrap()).is_err(), "two layers are not one target");
+    assert!(s.plugin_beacon_apply(grant, &look).is_err(), "selection changed");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.project), "a stale grant changes nothing");
+
+    s.state.selected_layers = vec![LayerId(lid)];
+    let grant = s.plugin_beacon_enable(&s.plugin_beacon_offer().unwrap()).unwrap();
+    s.plugin_review_import_bundled_beacon().unwrap();
+    assert!(s.plugin_beacon_apply(grant, &look).is_err(), "a re-import invalidates the grant");
+
+    let grant = s.plugin_beacon_enable(&s.plugin_beacon_offer().unwrap()).unwrap();
+    let frame = s.plugin_beacon_preview(&grant, &look, 32).unwrap();
+    assert!(frame.width > 0 && frame.width <= 32, "a small private preview");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.project), "the preview leaves the project as it was");
+    let steps = s.history.undo.len();
+    s.plugin_beacon_apply(grant, &look).unwrap();
+    assert_eq!((s.history.undo.len(), beacons(&s, lid)), (steps + 1, 1), "one Beacon in one undo step");
+    assert!(s.undo());
+    assert_eq!(beacons(&s, lid), 0);
 }

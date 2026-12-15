@@ -919,6 +919,12 @@ pub fn lookup(name_or_id: &str) -> Option<&'static EffectSpec> {
     lookup_any(name_or_id).filter(|s| !needs_consent(s.id))
 }
 
+/// The effect `name_or_id` names when only a plugin package can add it ([`needs_consent`]), so
+/// callers can say where to add it instead of calling it unknown.
+pub fn consent_only(name_or_id: &str) -> Option<&'static EffectSpec> {
+    lookup_any(name_or_id).filter(|s| needs_consent(s.id))
+}
+
 fn lookup_any(name_or_id: &str) -> Option<&'static EffectSpec> {
     find(name_or_id)
         .or_else(|| all().into_iter().find(|s| s.name.eq_ignore_ascii_case(name_or_id)))
