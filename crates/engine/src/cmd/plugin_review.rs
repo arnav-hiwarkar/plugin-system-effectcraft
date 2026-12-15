@@ -297,6 +297,7 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, pro
     let field = program.field();
     let mut lights = None;
     let (effect, motion) = match look.settings {
+        Settings::Grade { .. } if program.optics().is_some() => (effectcraft_effects::optics::ID, None),
         Settings::Grade { .. } => ("ec.color.lumetri", None),
         Settings::Drift(p) => (effectcraft_effects::drift::ID, Some(p.motion(field)?)),
         Settings::Beacon { color, radius, streak, ring, .. } => {
@@ -319,6 +320,9 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, pro
         let (first, last) = if motion.is_some() { FrameSpan::motion_bounds(target)? } else { (layer.in_point, layer.in_point) };
         (effectcraft_render::effect_bounds(project, comp, layer).0, layer.layer_time(first), layer.layer_time(last))
     };
+    if program.optics().is_some() {
+        craft_plugin_review::recipe::optics::Stack::admit(size[0].ceil() as usize, size[1].ceil() as usize)?;
+    }
     let mut next = project.next_id;
     let layer = super::layer_mut(project, target.comp, target.layer).map_err(|e| e.to_string())?;
     let fx = layer.props.sub_mut("effects").ok_or("This layer cannot hold effects.")?;
@@ -336,6 +340,10 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, pro
         ] {
             g.prop_mut(id).ok_or_else(|| format!("Drift is missing control {id}."))?.value = value;
         }
+    } else if let Some(stack) = program.optics() {
+        let json = serde_json::to_string(stack).map_err(|e| e.to_string())?;
+        g.prop_mut("stack").ok_or("Missing optical passes.")?.value = Param::Str(json);
+        g.prop_mut("mix").ok_or("Missing optical strength.")?.value = Param::Scalar(f64::from(stack.strength()) * 100.0);
     } else if let Settings::Grade { .. } = look.settings {
         let text = program.grade()?.cube();
         g.prop_mut("basicCorrection/inputLut").ok_or("Missing Input LUT.")?.value = Param::Enum(1);
@@ -437,14 +445,18 @@ impl Session {
     /// Offer only operations with an editable native result.
     pub fn plugin_layer_offer(&self) -> std::result::Result<Offer, String> {
         use effectcraft_project::{ColorEngine, ColorSpace, HdrMode};
-        let package = self.plugin_review.offer_for(Adapter::EffectLayerV6)?;
+        let package = self.plugin_review.offer_for(Adapter::EffectLayerV7)?;
         if matches!(package.settings, Settings::Formation(_))
             && self.active_comp().is_none_or(|comp| comp.renderer != effectcraft_project::Renderer::Advanced3D)
         {
             return Err("Choose Advanced 3D in Composition Settings before reviewing Formation.".into());
         }
         let space = &self.project.settings;
-        if matches!(package.settings, Settings::Grade { .. })
+        if package.required.optics && (space.color_engine == ColorEngine::Ocio || space.working_space == Some(ColorSpace::Aces2065)) {
+            return Err("Optical stacks require a built-in working space other than ACES2065-1.".into());
+        }
+        if !package.required.optics
+            && matches!(package.settings, Settings::Grade { .. })
             && (space.color_engine == ColorEngine::Ocio
                 || space.hdr != HdrMode::Clip
                 || !matches!(space.working_space, None | Some(ColorSpace::Srgb | ColorSpace::Rec709))
@@ -715,11 +727,19 @@ impl Session {
                 None => (&*target.project, None),
             };
             let lease = layers.lease(inputs, &cancel);
+            let refusal = std::sync::OnceLock::new();
             let mut renderer = Renderer::new(project, &input, opts);
+            renderer.effect_refusal = Some(&refusal);
             renderer.expr = expr.as_deref();
             renderer.cache = lease.as_ref().and_then(preview::Lease::cache);
             let image = renderer.comp_frame(target.comp, time);
             drop(renderer);
+            if let Some(reason) = refusal.get() {
+                if let Some(lease) = lease {
+                    lease.forget();
+                }
+                return Err((*reason).into());
+            }
             if cancelled.is_cancelled() {
                 if let Some(lease) = lease {
                     lease.forget();

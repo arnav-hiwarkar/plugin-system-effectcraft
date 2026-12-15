@@ -60,6 +60,14 @@ pub(crate) fn comp_scene(ctx: &EvalCtx, layer: &Layer) -> Option<effectcraft_eff
 pub(crate) const MAX_FX_DEPTH: usize = 8;
 
 impl EffectHost for FxHost<'_, '_, '_> {
+    fn render_stopped(&self) -> bool {
+        self.r.footage.called_off()
+    }
+    fn effect_refused(&self, reason: &'static str) {
+        if let Some(report) = self.r.effect_refusal {
+            let _ = report.set(reason);
+        }
+    }
     fn original(&self) -> Option<&Buf> {
         self.original
     }

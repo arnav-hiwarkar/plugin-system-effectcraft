@@ -269,7 +269,9 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             }
             Flow::Offered { offer, error, camera } => {
                 package_rows(ui, t, offer, None);
-                if matches!(offer.settings, Settings::Grade { .. }) {
+                if offer.required.optics {
+                    ui.label(tr("Applies the passes in linear light. The saved effect has editable Strength. Up to 9,437,184 pixels per buffer."));
+                } else if matches!(offer.settings, Settings::Grade { .. }) {
                     ui.label(tr("Embeds a 3D table in Color Grading. The table clips RGB outside the SDR range."));
                 }
                 match offer.layer_name() {

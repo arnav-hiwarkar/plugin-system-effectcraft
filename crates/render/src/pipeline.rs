@@ -187,6 +187,7 @@ impl<'a> Renderer<'a> {
             expr: None,
             opts,
             cache: None,
+            effect_refusal: None,
             reads: None,
             profile: None,
             accel: None,
@@ -208,7 +209,7 @@ impl<'a> Renderer<'a> {
     /// The layer cache to keep this render's buffers in: none once its footage reads were
     /// called off, as they may have come back empty ([`FootageSource::called_off`], #329).
     pub(crate) fn cache_to_keep(&self) -> Option<&'a LayerCache> {
-        self.cache.filter(|_| !self.footage.called_off())
+        self.cache.filter(|_| !self.footage.called_off() && self.effect_refusal.is_none_or(|e| e.get().is_none()))
     }
 
     /// `read`, a read of this render's footage source, with the files it uses noted in

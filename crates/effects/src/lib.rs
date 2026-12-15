@@ -42,6 +42,7 @@ mod keying;
 mod keying2;
 pub mod keylight;
 mod matte;
+pub mod optics;
 #[cfg(test)]
 mod tests_4368;
 
@@ -273,6 +274,9 @@ pub fn flatten_params(g: &PropGroup, eval: &mut dyn FnMut(&Property) -> Value) -
 /// can't read, transforms it passes through or a Drift swarm thinned to its particle budget. `None` when it renders as asked.
 pub fn warning(g: &PropGroup, eval: &mut dyn FnMut(&Property) -> Value) -> Option<String> {
     let GroupKind::Effect { effect } = &g.kind else { return None };
+    if effect == optics::ID {
+        return optics::warning(&flatten_params(g, eval));
+    }
     if effect == drift::ID {
         return drift::warning(&flatten_params(g, eval));
     }
@@ -536,6 +540,10 @@ pub struct LayerPixels {
 
 /// Services the renderer offers effects that look beyond their own pixels.
 pub trait EffectHost: Sync {
+    fn render_stopped(&self) -> bool {
+        false
+    }
+    fn effect_refused(&self, _reason: &'static str) {}
     /// Pixels entering the effect stack, in effect space, before any effects. For an
     /// adjustment layer this is the composition below it, in the effect working space.
     fn original(&self) -> Option<&Buf> {
@@ -760,6 +768,7 @@ pub fn registry() -> &'static [EffectSpec] {
         v.extend(noise::specs());
         v.extend(generate2::specs());
         v.extend(beacon::specs());
+        v.push(optics::spec());
         v.extend(drift::specs());
         v.extend(distort2::specs());
         v.extend(perspective::specs());
@@ -817,7 +826,7 @@ pub fn find(id: &str) -> Option<&'static EffectSpec> {
 /// Effects that come from a plugin package: a new one is added only after the user enables the
 /// package for one layer, never from menus, search, presets or `effect.apply`.
 pub fn needs_consent(id: &str) -> bool {
-    id == beacon::ID || id == drift::ID
+    id == beacon::ID || id == drift::ID || id == optics::ID
 }
 
 /// Every effect menus, search and `effect.apply` offer: the built-ins ([`registry`]) without
