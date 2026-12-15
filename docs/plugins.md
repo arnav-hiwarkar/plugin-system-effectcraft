@@ -89,7 +89,10 @@ The shared kit runs the simulation over the same 33 samples a package's poses us
 again from the first sample for every preview, so a pose shows exactly the row Apply writes.
 **Inspect motion poses** shows one simulated row. A stopped or cancelled preview stops the
 simulation too. Apply writes the simulated rows as ordinary keys under the same layer and key
-limits as any moving Formation; no physics state is saved and the package is not needed later.
+limits as any moving Formation; no physics state is saved and the package is not needed later. The
+simulation's authored length is spread over the anchor's visible span: the 33 rows are always
+evenly spaced from its first to its last visible frame, so a longer layer plays the same physics
+more slowly rather than running longer.
 
 ### Formation in front of the camera
 
@@ -204,6 +207,44 @@ stays a single value. Keys use each layer's own layer time and stay editable. Mo
 replaces work: it refuses layers with Position or Opacity keys or expressions, parented layers,
 separate Position dimensions, cameras and lights. A text-only Motion accepts text layers only
 and names the layer to deselect.
+
+### Keys and interpolation
+
+After Enable, **Keys** chooses how many of the 33 samples become keys: every sample (33), every
+second (17), fourth (9) or eighth (5), or just the first and last (2). Every choice keeps both
+ends. **Interpolation** chooses Linear (the default), Smooth (Easy Ease on the first and last
+key and automatic Bezier between them) or Hold. The spatial path between Position keys stays
+straight. Both choices refresh the private preview, which shows the keyed result at the granted
+frame; inspected poses show the raw samples. They change only how the same tracks are keyed on the
+same granted properties, so they need no new Enable, and **Reset Controls** restores 33 linear
+keys. Fewer keys follow the package's samples less closely between keys.
+
+### Characters and words
+
+A text-only Motion can animate the characters or the words of one text layer instead of whole
+layers. Before Enable, choose **Animate: Each character** or **Each word** in the dialog; the
+offer is reviewed again for that choice and Enable grants exactly it. Changing the choice later
+needs a new Enable.
+
+Select exactly one unlocked, visible text layer at least two frames long whose Source Text has
+no keys or expression and which has no text animators yet. Characters skip spaces and words
+are split at whitespace, as the text layout counts them; the text must have 1 to 12 of the
+chosen units. Anything else is refused with the reason, and nothing is written.
+
+The shared kit samples one track per unit, staggered in reading order (the field input's index
+is the unit's place in the text). Apply adds, in one undo step, one native text animator per unit
+named **Motion Character N** or **Motion Word N**. Its Range Selector uses Index units and
+Based On Characters Excluding Spaces or Words to select exactly that unit; its Position carries
+the unit's offset and its Opacity the unit's multiplier of 100 %. Keys follow the **Keys** and
+**Interpolation** choices, use the layer's own time and stay editable; at most 792 keys are
+written. The animators save, render and export like any other and need no package later.
+
+Limitations: offsets are fractions of the composition size applied in the text layer's own
+pixels, so a scaled or rotated layer scales or turns the travel. Per-character 3D layers get a
+3D Position with zero depth. Editing the text after Apply keeps the animators on the same
+indices, so added units stay still and removed ones leave unused animators. Longer texts need
+whole-layer Motion or the native text animators directly; the 12-unit limit is the kit's track
+limit.
 
 ## Separate path and appearance controls
 
