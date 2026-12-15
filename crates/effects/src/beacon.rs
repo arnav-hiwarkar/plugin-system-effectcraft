@@ -97,36 +97,13 @@ fn beacon(ctx: &EffectCtx, mut b: Buf) -> Buf {
         let _ = light(&mut flare, w, &mut b.img.data, anchor, hold);
         return b;
     }
-    // Non-linear working space: hand the kit linear light for the window the light can reach,
-    // then write back only what it changed.
     let space = ctx.env.working_space.unwrap_or(ColorSpace::Srgb);
-    let (left, top, ww, wh) = reach_window(&flare, w, h, anchor);
-    let mut linear: Vec<Px> = Vec::with_capacity(ww * wh);
-    for row in top..top + wh {
-        linear.extend(b.img.data[row * w + left..row * w + left + ww].iter().map(|&px| decode(space, px)));
-    }
-    if light(&mut flare, ww, &mut linear, (anchor.0 - left, anchor.1 - top), hold).is_ok() {
-        for (i, lit) in linear.iter().enumerate() {
-            let px = &mut b.img.data[(top + i / ww) * w + left + i % ww];
-            if decode(space, *px) != *lit {
-                *px = encode(space, *lit);
-            }
-        }
+    let draw = |flare: &Flare, data: &mut [Px]| flare.apply_encoded(w, data, None, anchor, |px| decode(space, px), |px| encode(space, px));
+    if matches!(draw(&flare, &mut b.img.data), Err(Refusal::Lost)) && hold {
+        flare.search = 0;
+        let _ = draw(&flare, &mut b.img.data);
     }
     b
-}
-
-/// The part of a `w`×`h` frame the kit can read or change for a light at `anchor`: the search
-/// square around the anchor, grown by the light's widest reach (a streak reaches three radii).
-/// Distances in the kit are relative to the anchor and scans are row-major, so lighting this
-/// window gives the same pixels as lighting the whole frame. Returns (left, top, width, height).
-fn reach_window(flare: &Flare, w: usize, h: usize, anchor: (usize, usize)) -> (usize, usize, usize, usize) {
-    let reach = flare.search.saturating_add((flare.radius.max(0.0) * 3.0).ceil() as usize).saturating_add(1);
-    let left = anchor.0.saturating_sub(reach);
-    let top = anchor.1.saturating_sub(reach);
-    let right = anchor.0.saturating_add(reach).min(w - 1);
-    let bottom = anchor.1.saturating_add(reach).min(h - 1);
-    (left, top, right - left + 1, bottom - top + 1)
 }
 
 /// Apply the kit's light at `anchor`. A lost highlight draws nothing, or with `hold` places the
@@ -226,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn non_linear_window_matches_the_whole_frame() {
+    fn non_linear_in_place_matches_the_whole_frame() {
         let mut src = grey(160, 120);
         src.data[50 * 160 + 90] = [0.9, 0.9, 0.9, 1.0];
         let p = params(&[("lightPosition", Value::Vec2([80.0, 60.0])), ("searchRadius", num(20.0)), ("highlightThreshold", num(0.5)), ("size", num(12.0))]);
@@ -238,7 +215,7 @@ mod tests {
         light(&mut flare, 160, &mut whole, (80, 60), false).unwrap();
         let expected: Vec<Px> = src.data.iter().zip(&whole).map(|(px, lit)| if decode(space, *px) != *lit { encode(space, *lit) } else { *px }).collect();
         assert_ne!(windowed.data, src.data, "the light drew");
-        assert_eq!(windowed.data, expected, "windowed copy equals the whole-frame copy");
+        assert_eq!(windowed.data, expected, "in-place conversion equals the whole-frame copy");
     }
 
     #[test]
