@@ -145,3 +145,7 @@ The review-only `plugin.review.offer` reply includes the operation name and a re
 ### Named plugin variations
 
 After Enable, open **Variations** under **Package controls**. Try Glide, Switchback and Horizon in Transit to change the light path and its colors together. Duet changes a portable Grade. Choosing a variation refreshes the private preview and leaves native settings and the granted layer unchanged.
+
+### Authored rig defaults
+
+Carousel is an API 1.23 package with a grouped set of round solids. The optional Rig declaration initializes grouping and segment count. Distance, turn and follow take effect only if you choose the active camera before enabling. The camera remains a native target. Reset Controls restores the package values.
