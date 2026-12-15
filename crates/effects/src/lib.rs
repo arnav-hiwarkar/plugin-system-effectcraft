@@ -9,8 +9,8 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod analysis_cache;
-mod beacon;
 pub mod audio_fx;
+pub mod beacon;
 mod blur2;
 mod blur3;
 pub mod camera_tracker;
@@ -802,15 +802,23 @@ pub fn registry() -> &'static [EffectSpec] {
     })
 }
 
-/// A built-in effect by id. Ids from retired plug-in systems find nothing: their saved
+/// A built-in effect by id, including those [`needs_consent`] keeps out of menus, so a project
+/// that already holds one renders it. Ids from retired plug-in systems find nothing: their saved
 /// occurrences stay in the project, inert, and `file.findMissing` lists them.
 pub fn find(id: &str) -> Option<&'static EffectSpec> {
     registry().iter().find(|s| s.id == id)
 }
 
-/// Every effect: the built-ins ([`registry`]).
+/// Effects that come from a plugin package: a new one is added only after the user enables the
+/// package for one layer, never from menus, search, presets or `effect.apply`.
+pub fn needs_consent(id: &str) -> bool {
+    id == beacon::ID
+}
+
+/// Every effect menus, search and `effect.apply` offer: the built-ins ([`registry`]) without
+/// those that [`needs_consent`].
 pub fn all() -> Vec<&'static EffectSpec> {
-    registry().iter().collect()
+    registry().iter().filter(|s| !needs_consent(s.id)).collect()
 }
 
 /// Effects & Presets categories: [`CATEGORIES`].
@@ -906,8 +914,12 @@ pub fn name_matches(spec: &EffectSpec, query: &str) -> bool {
     std::iter::once(spec.name).chain(aliases(spec.id).iter().copied()).any(|n| n.to_lowercase().contains(query))
 }
 
-/// Find by id or (case-insensitive) display name.
+/// Find by id or (case-insensitive) display name, among the effects [`all`] offers.
 pub fn lookup(name_or_id: &str) -> Option<&'static EffectSpec> {
+    lookup_any(name_or_id).filter(|s| !needs_consent(s.id))
+}
+
+fn lookup_any(name_or_id: &str) -> Option<&'static EffectSpec> {
     find(name_or_id)
         .or_else(|| all().into_iter().find(|s| s.name.eq_ignore_ascii_case(name_or_id)))
         .or_else(|| ALIASES.iter().find(|(_, names)| names.iter().any(|a| a.eq_ignore_ascii_case(name_or_id))).and_then(|(id, _)| find(id)))
