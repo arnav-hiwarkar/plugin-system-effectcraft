@@ -184,3 +184,34 @@ fn camera_formation_lands_in_front_of_the_bound_camera() {
     assert!(s.undo());
     assert!(s.active_comp().unwrap().layers.iter().all(|l| !matches!(l.source, LayerSource::Primitive { .. } | LayerSource::Null)));
 }
+
+/// Inspecting another frame and rendering the original for comparison stay private and inside
+/// the layer's span, and Beacon's light lands where the preview maps it.
+#[test]
+fn beacon_previews_other_frames_and_the_original_privately() {
+    let mut s = Session::default();
+    s.execute("comp.new", json!({"name": "Main", "width": 64, "height": 64, "frameRate": 30, "duration": 1})).unwrap();
+    let lid = s.execute("layer.newSolid", json!({"color": "#808080", "width": 32, "height": 32})).unwrap()["layer"].as_u64().unwrap();
+    s.state.selected_layers = vec![LayerId(lid)];
+    s.plugin_review_import_bundled_beacon().unwrap();
+    let grant = s.plugin_layer_enable(&s.plugin_layer_offer().unwrap(), false).unwrap();
+    let span = s.plugin_layer_frames(&grant).unwrap();
+    assert!(span.count > 1, "a one-second layer has several frames");
+    let before = s.project.clone();
+    let mut look = LayerLook::new(s.plugin_layer_check(&grant).unwrap());
+    look.preview_frame = Some(span.count - 1);
+    let frame = s.plugin_layer_job(&grant, &look, 32).unwrap()(Default::default()).unwrap();
+    assert_eq!(frame.frame, look.preview_frame, "the image says which frame it shows");
+    let light = frame.light.expect("Beacon maps its light onto the frame");
+    let at = light.to_comp(look.light).unwrap();
+    let back = light.to_fraction(at).unwrap();
+    assert!((back[0] - look.light[0]).abs() < 1e-6 && (back[1] - look.light[1]).abs() < 1e-6, "{back:?}");
+    let original = s.plugin_layer_original_job(&grant, &look, 32).unwrap()(Default::default()).unwrap();
+    assert!(original.light.is_none() && original.image.width == frame.image.width);
+    look.preview_frame = Some(span.count);
+    assert!(s.plugin_layer_job(&grant, &look, 32).is_err(), "outside the visible span");
+    look.preview_frame = Some(0);
+    look.preview_pose = Some(0);
+    assert!(s.plugin_layer_job(&grant, &look, 32).is_err(), "a pose and a frame at once");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.project), "previews leave the project as it was");
+}

@@ -25,18 +25,20 @@
 mod camera;
 mod formation;
 mod holdout;
+mod view;
 pub use camera::{CameraLook, CameraOffer};
 pub use craft_plugin_review::recipe::Solid;
 pub use craft_plugin_review::recipe::{MAX_POINTS, StrokePoint};
 pub use formation::SolidLook;
 pub use holdout::BrushBoard;
+pub use view::{FrameSpan, LayerFrame, LightView};
 
 use std::path::Path;
 use std::sync::Arc;
 
 use craft_plugin_review::glow::MAX_PACKAGE_BYTES;
 use craft_plugin_review::{Adapter, BoundProgram, reference::Reference};
-pub use craft_plugin_review::{Grant, PreviewTask, Settings, Status, control_widget};
+pub use craft_plugin_review::{Control, ControlPoint, Grant, PreviewTask, Settings, Status, control_widget};
 use effectcraft_keyframe::{Keyframe, Value as Param, set_key};
 use effectcraft_project::build::Ids;
 use effectcraft_project::{ItemId, LayerId, Project, Uid};
@@ -149,6 +151,9 @@ pub struct LayerLook {
     pub custom: Vec<f32>,
     /// Preview just the indicated pose over the current frame. Apply always writes the full motion.
     pub preview_pose: Option<usize>,
+    /// Preview another frame of the layer's visible span ([`FrameSpan`] index) instead of the
+    /// frame the grant was made at. The playhead stays; Apply ignores it.
+    pub preview_frame: Option<u32>,
     /// Formation placement against the active camera, used only by a camera grant.
     pub camera: CameraLook,
     pub solids: SolidLook,
@@ -167,6 +172,7 @@ impl LayerLook {
             hold: false,
             custom: Vec::new(),
             preview_pose: None,
+            preview_frame: None,
             camera: CameraLook::new(effectcraft_geom::default_camera_zoom(1920.0)),
             solids: SolidLook::DEFAULT,
             holdout: None,
@@ -496,7 +502,14 @@ impl Session {
     /// side, rendered from a private copy of the project: no undo step, no shared cache, nothing
     /// saved.
     pub fn plugin_layer_preview(&self, grant: &LayerGrant, look: &LayerLook, max_side: u32) -> std::result::Result<Image, String> {
-        self.plugin_layer_job(grant, look, max_side)?(Arc::default())
+        self.plugin_layer_job(grant, look, max_side)?(Arc::default()).map(|frame| frame.image)
+    }
+
+    /// The frames of the granted layer a preview can inspect ([`LayerLook::preview_frame`]).
+    pub fn plugin_layer_frames(&self, grant: &LayerGrant) -> std::result::Result<FrameSpan, String> {
+        let target = self.plugin_grant_target(grant)?;
+        grant.inner.check(&self.plugin_review, &target)?;
+        FrameSpan::of(&target).map(|(span, ..)| span)
     }
 
     /// Freeze one private CPU render. Neither the session nor its undo history crosses to the worker.
@@ -505,39 +518,75 @@ impl Session {
         grant: &LayerGrant,
         look: &LayerLook,
         max_side: u32,
-    ) -> std::result::Result<impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> std::result::Result<Image, String> + Send + 'static + use<>, String> {
+    ) -> std::result::Result<impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> std::result::Result<LayerFrame, String> + Send + 'static + use<>, String> {
         let target = self.plugin_grant_target(grant)?;
         self.validate_layer_look(grant, &target, look)?;
         let program = grant.inner.program(&self.plugin_review, &target, &look.custom, look.settings)?;
         let camera = self.plugin_camera_track(&target, look)?;
-        let look = look.clone();
+        let owned = look.clone();
+        self.plugin_frame_job(grant, target, look, max_side, move |project, target, time, expr| {
+            let look = owned;
+            if let Settings::Formation(layout) = &look.settings {
+                formation::insert(project, target, layout, program.field(), look.preview_pose, look.solids, camera.as_ref())?;
+            } else {
+                add_effect(project, target, &look, &program)?;
+            }
+            Ok(view::light(project, target, &look, time, expr))
+        })
+    }
+
+    /// The same frame as [`Session::plugin_layer_job`] without the package: the comparison side
+    /// of the preview, rendered from the same private copy and refused once the grant is stale.
+    pub fn plugin_layer_original_job(
+        &self,
+        grant: &LayerGrant,
+        look: &LayerLook,
+        max_side: u32,
+    ) -> std::result::Result<impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> std::result::Result<LayerFrame, String> + Send + 'static + use<>, String> {
+        let target = self.plugin_grant_target(grant)?;
+        grant.inner.check(&self.plugin_review, &target)?;
+        self.plugin_frame_job(grant, target, look, max_side, |_, _, _, _| Ok(None))
+    }
+
+    fn plugin_frame_job<E>(
+        &self,
+        grant: &LayerGrant,
+        target: LayerTarget,
+        look: &LayerLook,
+        max_side: u32,
+        edit: E,
+    ) -> std::result::Result<impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> std::result::Result<LayerFrame, String> + Send + 'static + use<E>, String>
+    where
+        E: FnOnce(&mut Project, &LayerTarget, Tick, Option<&dyn effectcraft_render::ExprHost>) -> std::result::Result<Option<LightView>, String>
+            + Send
+            + 'static,
+    {
+        let time = FrameSpan::time(&target, look)?;
+        let frame = look.preview_frame.or_else(|| FrameSpan::of(&target).ok().and_then(|(span, ..)| span.enabled_at));
         let cancelled = grant.inner.cancellation();
         let footage = self.footage.clone();
         let expr = self.expr.clone();
         let comp = target.project.comp(target.comp).ok_or("The composition is gone.")?;
+        let size = [f64::from(comp.width), f64::from(comp.height)];
         let scale = (f64::from(max_side.clamp(1, 512)) / f64::from(comp.width.max(comp.height).max(1))).min(1.0);
         let opts = self.render_opts(RenderOpts { scale, backend: Backend::Cpu, ..Default::default() });
-        Ok(move |cancel| {
+        Ok(move |cancel: Arc<std::sync::atomic::AtomicBool>| {
             if cancelled.is_cancelled() {
                 return Err("Preview cancelled.".into());
             }
             let mut project = (*target.project).clone();
-            if let Settings::Formation(layout) = &look.settings {
-                formation::insert(&mut project, &target, layout, program.field(), look.preview_pose, look.solids, camera.as_ref())?;
-            } else {
-                add_effect(&mut project, &target, &look, &program)?;
-            }
+            let light = edit(&mut project, &target, time, expr.as_deref())?;
             if cancelled.is_cancelled() || cancel.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err("Preview cancelled.".into());
             }
             let input = CancellableFootage { inner: footage.as_ref(), cancel };
             let mut renderer = Renderer::new(&project, &input, opts);
             renderer.expr = expr.as_deref();
-            let image = renderer.comp_frame(target.comp, target.time);
+            let image = renderer.comp_frame(target.comp, time);
             if cancelled.is_cancelled() {
                 return Err("Preview cancelled.".into());
             }
-            Ok(image)
+            Ok(LayerFrame { image, comp: size, frame, light })
         })
     }
 
@@ -548,7 +597,7 @@ impl Session {
         let target = self.plugin_layer_target_as(grant.camera)?;
         self.validate_layer_look(&grant, &target, look)?;
         let program = grant.inner.program(&self.plugin_review, &target, &look.custom, look.settings)?;
-        let look = LayerLook { preview_pose: None, ..look.clone() };
+        let look = LayerLook { preview_pose: None, preview_frame: None, ..look.clone() };
         let camera = self.plugin_camera_track(&target, &look)?;
         grant.inner.finish(&self.plugin_review, &target)?;
         if let Settings::Formation(layout) = &look.settings {
