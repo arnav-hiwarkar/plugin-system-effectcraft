@@ -108,6 +108,8 @@ impl LayerTarget {
 pub struct LayerGrant {
     inner: Grant<LayerTarget>,
     camera: Option<camera::CameraSample>,
+    /// A camera sample taken since Enable found the bound frame.
+    camera_matched: std::sync::atomic::AtomicBool,
     layers: Arc<preview::PreviewLayers>,
 }
 
@@ -497,15 +499,27 @@ impl Session {
     }
 
     fn plugin_grant_target(&self, grant: &LayerGrant) -> std::result::Result<LayerTarget, String> {
+        self.plugin_grant_target_at(grant, false)
+    }
+
+    /// The current target while `grant` holds. A camera grant samples the active camera again
+    /// and must find the bound frame. With `settled` that sample is skipped once one taken since
+    /// Enable matched: the grant only holds for the very target it was made at (the same project
+    /// state, frame, expressions and footage), so the sample's inputs have not changed. Renders,
+    /// brushes and Apply always sample.
+    fn plugin_grant_target_at(&self, grant: &LayerGrant, settled: bool) -> std::result::Result<LayerTarget, String> {
         let mut target = self.plugin_layer_target().inspect_err(|_| grant.cancel())?;
         target.camera = grant.camera;
         grant.inner.check(&self.plugin_review, &target).inspect_err(|_| grant.layers.forget())?;
-        if let Some(bound) = grant.camera {
+        if let Some(bound) = grant.camera
+            && !(settled && grant.camera_matched.load(std::sync::atomic::Ordering::Acquire))
+        {
             let frame = camera::sample(&self.project, target.comp, target.time, self.expr.as_deref(), self.footage.as_ref()).inspect_err(|_| grant.cancel())?;
             if frame != bound {
                 grant.cancel();
                 return Err("The active camera changed. Review the current camera again.".into());
             }
+            grant.camera_matched.store(true, std::sync::atomic::Ordering::Release);
         }
         Ok(target)
     }
@@ -533,12 +547,13 @@ impl Session {
             }
             Ok(target)
         })?;
-        Ok(LayerGrant { inner, camera: bound, layers: Arc::default() })
+        Ok(LayerGrant { inner, camera: bound, camera_matched: Default::default(), layers: Arc::default() })
     }
 
-    /// The package's settings while `grant` still holds for the current target.
+    /// The package's settings while `grant` still holds for the current target. The dialog
+    /// asks every frame, so a camera grant's matched camera is not evaluated again here.
     pub fn plugin_layer_check(&self, grant: &LayerGrant) -> std::result::Result<Settings, String> {
-        let target = self.plugin_grant_target(grant)?;
+        let target = self.plugin_grant_target_at(grant, true)?;
         grant.inner.check(&self.plugin_review, &target)
     }
 
