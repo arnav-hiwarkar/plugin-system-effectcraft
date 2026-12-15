@@ -396,7 +396,7 @@ fn simulated_formation_is_private_until_baked_and_reopens_as_native_tracks() {
 
 #[test]
 fn reviewed_optics_preserves_pixels_across_preview_redo_and_reopen() {
-    for version in [1, 4] {
+    for version in [1, 4, 5] {
         review_optics(version);
     }
 }
@@ -418,7 +418,9 @@ fn review_optics(version: u8) {
     let mut recipe = Recipe::new("org.example.optics", [1, 0, 0], Settings::Grade { contrast: 1.0, saturation: 1.0, strength: 0.75 }).unwrap();
     recipe.optics = Some(Optics {
         version,
-        passes: if version == 4 {
+        passes: if version == 5 {
+            vec![Pass::Lens { bend: 0.16, fringe: 0.31, shade: 0.4 }, Pass::Grain { amount: 0.02, chroma: 0.3, cell: 3, seed: 132 }]
+        } else if version == 4 {
             vec![Pass::Diffusion { radius: 8, threshold: 0.2, knee: 0.01, gain: 1.2, tint: [1.0, 0.75, 0.3], perceptual: true }]
         } else {
             vec![
@@ -669,4 +671,85 @@ fn timing_checks_key_order_refuses_collisions_and_transfers_only_one_attribute()
     let before = s.project.clone();
     assert!(s.plugin_layer_apply(grant, &look).unwrap_err().contains("merge or cross"));
     assert_eq!(*s.project, *before);
+}
+
+// Only the kit's pinned, compiled-in template list participates. These tests
+// never enumerate local packages or grant access to an editor session.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn plugin_review_covers_every_effectcraft_template() {
+    use craft_plugin_review::{Settings, Template, recipe::TimingMode};
+    let mut count = 0;
+    for entry in Template::search("", Some("EffectCraft")) {
+        let name = entry.template.name;
+        let recipe = entry.template.create("org.example.fixture").unwrap().recipe().unwrap();
+        eprintln!("EffectCraft fixture {name}");
+        let mut s = match &recipe.settings {
+            Settings::Timing(t) if t.mode.keys() => {
+                let (mut s, keys) = timing_fixture();
+                if t.mode == TimingMode::CopyEase {
+                    s.state.selected_keys = vec![keys[0]];
+                    s.execute_checked("keys.easyEase", json!({})).unwrap();
+                    s.state.selected_keys = keys;
+                }
+                s
+            }
+            settings => {
+                let mut s = Session::default();
+                s.execute("comp.new", json!({"width":320,"height":180,"frameRate":24,"duration":6})).unwrap();
+                if matches!(settings, Settings::Formation(_)) {
+                    s.execute("comp.renderer", json!({"renderer":"advanced3d"})).unwrap();
+                }
+                let ids = if matches!(settings,Settings::Motion(m) if m.text_only) {
+                    let text = s.execute("layer.newText", json!({"text":"Hi Sun","size":36})).unwrap();
+                    vec![LayerId(text["layer"].as_u64().unwrap())]
+                } else {
+                    let mut ids = Vec::new();
+                    let multiple = matches!(settings, Settings::Motion(_) | Settings::Timing(_));
+                    for x in if multiple { vec![90, 140, 190] } else { vec![160] } {
+                        let id = LayerId(s.execute("layer.newSolid", json!({"color":"#7999cc","width":64,"height":48})).unwrap()["layer"].as_u64().unwrap());
+                        s.execute("prop.set", json!({"layer":id.0,"path":"transform/position","value":[x,64,0]})).unwrap();
+                        if matches!(settings, Settings::Timing(_)) {
+                            let cid = s.active_comp_id().unwrap();
+                            let comp = std::sync::Arc::make_mut(&mut s.project).comp_mut(cid).unwrap();
+                            comp.layer_mut(id).unwrap().out_point = comp.frame_rate.tick_of(32);
+                        }
+                        ids.push(id);
+                    }
+                    ids
+                };
+                s.state.selected_layers = ids;
+                s
+            }
+        };
+        let before = s.project.clone();
+        let steps = s.history.undo.len();
+        let bytes = recipe.pack().unwrap();
+        assert!(!s.plugin_review_import(&bytes).unwrap().enabled);
+        let offer = s.plugin_layer_offer().unwrap();
+        let grant = s.plugin_layer_enable(&offer, false).unwrap();
+        let look = LayerLook::from_grant(&offer, &grant);
+        let job = s.plugin_layer_job(&grant, &look, 96).unwrap();
+        grant.cancel();
+        assert!(job(Default::default()).is_err(), "{name}");
+        assert!(s.plugin_layer_apply(grant, &look).is_err(), "{name}");
+        assert_eq!(steps, s.history.undo.len());
+        assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+        let offer = s.plugin_layer_offer().unwrap();
+        let grant = s.plugin_layer_enable(&offer, false).unwrap();
+        let look = LayerLook::from_grant(&offer, &grant);
+        s.plugin_layer_preview(&grant, &look, 96).unwrap_or_else(|e| panic!("{name} preview: {e}"));
+        assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+        s.plugin_layer_apply(grant, &look).unwrap_or_else(|e| panic!("{name} apply: {e}"));
+        assert_eq!(s.history.undo.len(), steps + 1, "{name}");
+        let after = s.project.clone();
+        assert!(*before != *after, "{name}");
+        assert!(s.undo() && *s.project == *before, "{name}");
+        assert!(s.redo() && *s.project == *after, "{name}");
+        s.plugin_review_clear();
+        reopen_reviewed_project(&mut s);
+        count += 1;
+    }
+    eprintln!("EffectCraft completed {count} author fixtures");
+    assert!(count >= 81);
 }
