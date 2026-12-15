@@ -26,13 +26,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use craft_plugin_review::glow::MAX_PACKAGE_BYTES;
-use craft_plugin_review::reference::Reference;
+use craft_plugin_review::{Capabilities, reference::Reference};
 pub use craft_plugin_review::{Grant, PreviewTask, Settings, Status};
-use effectcraft_keyframe::Value as Param;
+use effectcraft_keyframe::{Keyframe, Value as Param, set_key};
 use effectcraft_project::build::Ids;
 use effectcraft_project::{ItemId, LayerId, Project, Uid};
 use effectcraft_raster::Image;
 use effectcraft_render::{Backend, RenderOpts, Renderer};
+use effectcraft_time::Tick;
 use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, has_layers, str_p};
@@ -90,9 +91,10 @@ impl std::ops::Deref for Offer {
 }
 
 impl Offer {
-    pub fn layer_name(&self) -> Option<&str> {
-        let target = self.target.as_ref().ok()?;
-        Some(&target.project.comp(target.comp)?.layer(target.layer)?.name)
+    pub fn layer_name(&self) -> std::result::Result<&str, &str> {
+        let target = self.target.as_ref().map_err(String::as_str)?;
+        let layer = target.project.comp(target.comp).and_then(|c| c.layer(target.layer)).ok_or("The layer is gone.")?;
+        Ok(&layer.name)
     }
 }
 
@@ -107,9 +109,11 @@ pub struct BeaconLook {
 }
 
 impl BeaconLook {
+    const DEFAULT_LIGHT: [f64; 2] = [0.3, 0.3];
+
     /// The package's settings with Beacon's default position.
     pub fn new(settings: Settings) -> Self {
-        BeaconLook { settings, light: [0.3, 0.3], hold: false }
+        BeaconLook { settings, light: Self::DEFAULT_LIGHT, hold: false }
     }
 }
 
@@ -139,12 +143,16 @@ fn beacon_params(look: &BeaconLook, size: [f64; 2]) -> std::result::Result<[(&'s
 
 /// Add a Beacon with `look` to `target`'s layer in `project`, after the effects it already has.
 /// Returns the new effect's uid.
-fn add_beacon(project: &mut Project, target: &BeaconTarget, look: &BeaconLook) -> std::result::Result<Uid, String> {
+fn add_beacon(project: &mut Project, target: &BeaconTarget, look: &BeaconLook, motion: Option<&[[f32; 3]; 65]>) -> std::result::Result<Uid, String> {
     let spec = effectcraft_effects::find(effectcraft_effects::beacon::ID).ok_or("Beacon is missing from this build.")?;
-    let size = {
+    let (size, start, end) = {
         let comp = project.comp(target.comp).ok_or("The composition is gone.")?;
         let layer = comp.layer(target.layer).ok_or("The layer is gone.")?;
-        effectcraft_render::effect_bounds(project, comp, layer).0
+        let last = layer.out_point - comp.frame_rate.frame_duration();
+        if motion.is_some() && last <= layer.in_point {
+            return Err("Choose a layer at least two frames long for animated light.".into());
+        }
+        (effectcraft_render::effect_bounds(project, comp, layer).0, layer.layer_time(layer.in_point), layer.layer_time(last))
     };
     let mut next = project.next_id;
     let layer = super::layer_mut(project, target.comp, target.layer).map_err(|e| e.to_string())?;
@@ -154,6 +162,20 @@ fn add_beacon(project: &mut Project, target: &BeaconTarget, look: &BeaconLook) -
     let mut g = effectcraft_effects::instantiate(spec, &mut Ids(&mut next), &name, size);
     for (id, value) in beacon_params(look, size)? {
         g.prop_mut(id).ok_or_else(|| format!("Beacon is missing control {id}."))?.value = value;
+    }
+    if let Some(samples) = motion {
+        let Settings::Beacon { intensity, .. } = look.settings else { return Err("Choose a Beacon package.".into()) };
+        for (i, &[x, y, gain]) in samples.iter().enumerate() {
+            let time = Tick((i128::from(start.0) + (i128::from(end.0) - i128::from(start.0)) * i as i128 / 64) as i64);
+            let point = [x, y].map(f64::from);
+            let position = std::array::from_fn(|c| (point[c] + look.light[c] - BeaconLook::DEFAULT_LIGHT[c]).clamp(0.0, 1.0) * size[c]);
+            for (id, value) in [("lightPosition", Param::Vec2(position)), ("intensity", Param::Scalar(f64::from(intensity * gain)))] {
+                let prop = g.prop_mut(id).ok_or("Missing Beacon animation control.")?;
+                let mut key = Keyframe::new(time, value);
+                key.spatial_auto = false;
+                set_key(&mut prop.keys, key);
+            }
+        }
     }
     let uid = g.uid;
     fx.children.push(g.into());
@@ -201,7 +223,10 @@ impl Session {
     /// What enabling the reviewed package as Beacon would grant (switched off until the user
     /// enables it).
     pub fn plugin_beacon_offer(&self) -> std::result::Result<Offer, String> {
-        Ok(Offer { package: self.plugin_review.offer(Reference::Beacon)?, target: self.plugin_beacon_target() })
+        Ok(Offer {
+            package: self.plugin_review.offer_with(Reference::Beacon, Capabilities { field_v1: true, ..Default::default() })?,
+            target: self.plugin_beacon_target(),
+        })
     }
 
     /// The one layer a Beacon grant would be for now: the single selected layer of the active
@@ -216,6 +241,9 @@ impl Session {
             );
         };
         let l = comp.layer(layer).ok_or("The selected layer is gone.")?;
+        if l.switches.locked || !l.switches.video || !l.is_active_at(self.time()) {
+            return Err("Choose an unlocked, visible layer at the current frame.".into());
+        }
         if l.effects().is_none() {
             return Err(format!("{} cannot hold effects.", l.name));
         }
@@ -260,7 +288,7 @@ impl Session {
         max_side: u32,
     ) -> std::result::Result<impl FnOnce() -> std::result::Result<Image, String> + Send + 'static + use<>, String> {
         let target = self.plugin_beacon_target().inspect_err(|_| grant.cancel())?;
-        grant.check(&self.plugin_review, &target)?;
+        let motion = grant.field(&self.plugin_review, &target)?.map(effectcraft_effects::beacon::motion).transpose()?;
         let look = *look;
         let cancelled = grant.cancellation();
         let footage = self.footage.clone();
@@ -273,7 +301,7 @@ impl Session {
                 return Err("Preview cancelled.".into());
             }
             let mut project = (*target.project).clone();
-            add_beacon(&mut project, &target, &look)?;
+            add_beacon(&mut project, &target, &look, motion.as_ref())?;
             let mut renderer = Renderer::new(&project, footage.as_ref(), opts);
             renderer.expr = expr.as_deref();
             let image = renderer.comp_frame(target.comp, target.time);
@@ -289,9 +317,10 @@ impl Session {
     /// reviewed package changed since the user enabled it.
     pub fn plugin_beacon_apply(&mut self, grant: Grant<BeaconTarget>, look: &BeaconLook) -> std::result::Result<Uid, String> {
         let target = self.plugin_beacon_target()?;
+        let motion = grant.field(&self.plugin_review, &target)?.map(effectcraft_effects::beacon::motion).transpose()?;
         grant.finish(&self.plugin_review, &target)?;
         self.edit("Apply Beacon", None, |project, state| {
-            let uid = add_beacon(project, &target, look).map_err(crate::EngineError::Other)?;
+            let uid = add_beacon(project, &target, look, motion.as_ref()).map_err(crate::EngineError::Other)?;
             state.selected_props = vec![(target.layer, uid)];
             Ok(uid)
         })

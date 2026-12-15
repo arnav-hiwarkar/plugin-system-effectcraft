@@ -26,6 +26,11 @@ Beacon, a lens light, is the one package that can be enabled, and only by the us
 5. Apply adds a Beacon effect to that layer as one undo step. From then on it is an ordinary
    effect: it keyframes, saves with the project and renders without the package.
 
+For an animated recipe such as Orbit, choose a layer at least two frames long. The kit
+samples 65 positions and brightness multipliers. The dialog offsets the path with Light
+Position. Apply writes regular layer-time keys, which remain editable on reopen. Static
+recipes keep the light controls unkeyed. No package needs to be present to play either.
+
 Beacon is not offered in the Effect menu, Effects & Presets, search, animation presets or
 `effect.apply`; a project that already has a Beacon renders it as before.
 

@@ -168,11 +168,10 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             }
             Flow::Offered { offer, error } => {
                 package_rows(ui, t, offer, None);
-                if let Some(name) = offer.layer_name() {
-                    ui.label(format!("{} {name}", tr("Selected layer")));
-                } else {
-                    ui.label(tr("Select one layer that can hold effects and review again."));
-                }
+                match offer.layer_name() {
+                    Ok(name) => ui.label(format!("{} {name}", tr("Selected layer"))),
+                    Err(reason) => ui.label(tr(reason)),
+                };
                 ui.add_space(6.0);
                 ui.label(
                     egui::RichText::new(tr("Enable lets this package add Beacon to the selected layer only. You can preview it before anything changes."))
@@ -219,7 +218,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             match &flow {
                 Flow::Choose { .. } | Flow::Picking(_) => {}
                 Flow::Offered { offer, error } => {
-                    if error.is_some() || offer.layer_name().is_none() {
+                    if error.is_some() || offer.layer_name().is_err() {
                         button(ui, "dialog.pluginPackage.review", "Review Again", false, true, Act::ReviewAgain);
                     } else {
                         button(ui, "dialog.pluginPackage.enable", "Enable for Selected Layer", true, true, Act::Enable);
