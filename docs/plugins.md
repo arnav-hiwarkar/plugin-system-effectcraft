@@ -274,3 +274,9 @@ After Enable, **On the preview** chooses what a drag on the private preview does
 A drag renders nothing until release. One private render runs at a time, and a result for older settings is discarded. A stale grant clears the preview, its handles and the original frame. Apply still adds one native edit and writes the full span.
 
 Whole-layer Motion uses unparented 2D layers. A 3D Position would require a camera projection to preserve the intended screen distance. Character and word offsets stay in text-local coordinates. An unrelated effect that refuses a composition render still logs its warning and invalidates that preview cache. Only a refusal from the proposed effect itself rejects the package preview.
+
+## Optical stacks
+
+Open **Effect → Plugin Package…** on one visible unlocked layer. Choose a spatial Grade such as Afterlight or Chisel. Review the neighboring-pixel read before enabling. An adjustment layer would read other layers, so choose an ordinary layer. The built-in pipeline accepts supported working primaries up to 9,437,184 pixels per input. OCIO and ACES2065-1 require another working space.
+
+The v9 panel supports named slider values, nudges and inline choices. A pass can apply a custom 3 × 3 matrix, threshold bloom, outline or CRT pattern. Dragging the comparison divider shows how the proposal differs from the original. Check fine details again at native resolution. Apply writes one Optical Stack with editable Strength. A saved project retains the bound settings. A later change to dimensions or working space can make a stack unavailable. Check Effect Controls for the reason.

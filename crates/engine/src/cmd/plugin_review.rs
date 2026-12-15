@@ -518,7 +518,7 @@ impl Session {
     /// ignore `units`.
     pub fn plugin_motion_offer(&self, units: MotionUnits) -> std::result::Result<Offer, String> {
         use effectcraft_project::{ColorEngine, ColorSpace, HdrMode};
-        let package = self.plugin_review.offer_for(Adapter::EffectLayerV8)?;
+        let package = self.plugin_review.offer_for(Adapter::EffectLayerV9)?;
         if matches!(package.settings, Settings::Formation(_))
             && self.active_comp().is_none_or(|comp| comp.renderer != effectcraft_project::Renderer::Advanced3D)
         {
