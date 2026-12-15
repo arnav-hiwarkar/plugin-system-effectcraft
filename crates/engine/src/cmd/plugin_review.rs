@@ -26,6 +26,7 @@ mod camera;
 mod formation;
 mod holdout;
 pub use camera::{CameraLook, CameraOffer};
+pub use craft_plugin_review::recipe::Solid;
 pub use craft_plugin_review::recipe::{MAX_POINTS, StrokePoint};
 pub use formation::SolidLook;
 pub use holdout::BrushBoard;

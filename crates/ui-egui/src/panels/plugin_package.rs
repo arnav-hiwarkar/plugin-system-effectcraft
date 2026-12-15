@@ -6,7 +6,8 @@
 //! 2. **Review**: the package's id, version, digest and the permission it asks for, switched off.
 //!    Nothing runs yet.
 //! 3. **Enable**: only this click asks the kit for a grant, for the one selected layer as it is now
-//!    (project state, composition, selection).
+//!    (project state, composition, selection). A Formation can also be placed in front of the
+//!    active camera: that choice comes before Enable and binds the camera and its frame too.
 //! 4. **Preview**: native controls start from the package's settings; the frame is rendered from a
 //!    private copy of the project. An edit, undo, redo, selection change or re-import makes the
 //!    grant stale: Apply is then refused and the dialog says why.
@@ -15,10 +16,12 @@
 //!
 //! Automation ids: `dialog.pluginPackage.choose`, `dialog.pluginPackage.bundled`,
 //! `dialog.pluginPackage.enable`, `dialog.pluginPackage.reset`, `dialog.pluginPackage.apply`,
-//! `dialog.pluginPackage.cancel`.
+//! `dialog.pluginPackage.cancel`, `dialog.pluginPackage.placeCamera`,
+//! `dialog.pluginPackage.cameraDistance`, `dialog.pluginPackage.cameraFollow`,
+//! `dialog.pluginPackage.group`.
 
 mod paint;
-use effectcraft_engine::commands::plugin_review::{Grant, LayerLook, LayerTarget, Offer, PreviewTask, Settings, Status};
+use effectcraft_engine::commands::plugin_review::{CameraLook, LayerGrant, LayerLook, Offer, PreviewTask, Settings, Solid, SolidLook, Status};
 use effectcraft_engine::project::LayerId;
 use egui::{Color32, vec2};
 
@@ -39,10 +42,12 @@ pub(crate) enum Flow {
         error: Option<String>,
     },
     Picking(u64),
-    /// A package reviewed and offered as a layer effect, switched off.
+    /// A package reviewed and offered as a layer effect, switched off. `camera`: the user
+    /// chose to let a Formation read the active camera when they enable it.
     Offered {
         offer: Offer,
         error: Option<String>,
+        camera: bool,
     },
     /// Enabled for one layer.
     Enabled(Box<Enabled>),
@@ -51,7 +56,7 @@ pub(crate) enum Flow {
 /// A held grant with its controls and preview.
 pub(crate) struct Enabled {
     offer: Offer,
-    grant: Grant<LayerTarget>,
+    grant: LayerGrant,
     /// The layer the grant is for.
     layer: LayerId,
     look: LayerLook,
@@ -76,7 +81,7 @@ pub(crate) fn open(app: &mut EffectcraftApp) {
 /// The offer for the package under review, or why it can't be enabled for the layer.
 fn offered(app: &EffectcraftApp) -> Flow {
     match app.session.plugin_layer_offer() {
-        Ok(offer) => Flow::Offered { offer, error: None },
+        Ok(offer) => Flow::Offered { offer, error: None, camera: false },
         Err(e) => Flow::Choose { error: Some(e) },
     }
 }
@@ -173,7 +178,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 );
                 error.clone()
             }
-            Flow::Offered { offer, error } => {
+            Flow::Offered { offer, error, camera } => {
                 package_rows(ui, t, offer, None);
                 if matches!(offer.settings, Settings::Grade { .. }) {
                     ui.label(tr("Embeds a 3D table in Color Grading. The table clips RGB outside the SDR range."));
@@ -188,6 +193,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     if offer.required.object_time {
                         ui.label(tr("Each changing property gets 33 editable keys from the first frame to the last visible frame."));
                     }
+                    camera_choice(app, ui, t, offer, camera);
                 } else {
                     ui.label(egui::RichText::new(tr("Enable to preview this effect on the selected layer. Apply adds one editable effect.")).color(t.text_dim));
                 }
@@ -259,7 +265,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     }
                     ui.separator();
                 }
-                if controls(app, ui, &mut on.look) {
+                if controls(app, ui, &mut on.look) | placement(app, ui, t, on) {
                     on.dirty = true;
                     ctx.request_repaint();
                 }
@@ -283,9 +289,11 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             };
             match &flow {
                 Flow::Choose { .. } | Flow::Picking(_) => {}
-                Flow::Offered { offer, error } => {
+                Flow::Offered { offer, error, camera } => {
                     if error.is_some() || offer.layer_name().is_err() {
                         button(ui, "dialog.pluginPackage.review", "Review Again", false, true, Act::ReviewAgain);
+                    } else if *camera {
+                        button(ui, "dialog.pluginPackage.enable", "Enable for Selected Layer and Camera", true, true, Act::Enable);
                     } else {
                         button(ui, "dialog.pluginPackage.enable", "Enable for Selected Layer", true, true, Act::Enable);
                     }
@@ -360,15 +368,15 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
 
 /// The Enable click: the only place that asks the kit for a grant.
 fn enable(app: &mut EffectcraftApp) {
-    let offer = match app.plugin_package.take() {
-        Some(Flow::Offered { offer, .. }) => offer,
+    let (offer, camera) = match app.plugin_package.take() {
+        Some(Flow::Offered { offer, camera, .. }) => (offer, camera),
         other => {
             app.plugin_package = other;
             return;
         }
     };
     let layer = app.session.plugin_layer_target().map(|target| target.layer()).unwrap_or_default();
-    let granted = app.session.plugin_layer_enable(&offer).and_then(|grant| {
+    let granted = app.session.plugin_layer_enable(&offer, camera).and_then(|grant| {
         let paint = app.session.plugin_layer_brushes(&grant)?.map(paint::Paint::new);
         Ok((grant, paint))
     });
@@ -384,7 +392,7 @@ fn enable(app: &mut EffectcraftApp) {
             dirty: true,
             error: None,
         })),
-        Err(e) => Flow::Offered { offer, error: Some(e) },
+        Err(e) => Flow::Offered { offer, error: Some(e), camera },
     });
 }
 
@@ -392,10 +400,15 @@ fn enable(app: &mut EffectcraftApp) {
 fn apply(app: &mut EffectcraftApp) {
     let Some(Flow::Enabled(on)) = app.plugin_package.take() else { return };
     let Enabled { offer, grant, look, .. } = *on;
+    let camera = grant.uses_camera();
     match app.session.plugin_layer_apply(grant, &look) {
         Ok(_) => {
             app.ui.status = if matches!(look.settings, Settings::Formation(_)) {
-                tr("3D layers added. Undo removes this formation.").to_string()
+                if camera {
+                    tr("3D layers added in front of the camera. Undo removes this formation.").to_string()
+                } else {
+                    tr("3D layers added. Undo removes this formation.").to_string()
+                }
             } else {
                 tr("Effect added. Undo removes it.").to_string()
             };
@@ -403,7 +416,7 @@ fn apply(app: &mut EffectcraftApp) {
         }
         Err(e) => {
             app.ui.status = e.clone();
-            app.plugin_package = Some(Flow::Offered { offer, error: Some(format!("{e} {}", tr("Enable again to retry."))) });
+            app.plugin_package = Some(Flow::Offered { offer, error: Some(format!("{e} {}", tr("Enable again to retry."))), camera });
         }
     }
 }
@@ -478,6 +491,87 @@ fn package_rows(ui: &mut egui::Ui, t: &Tokens, offer: &Offer, layer: Option<&str
     if let Some(summary) = offer.field_summary() {
         ui.label(summary);
     }
+}
+
+/// Before Enable, a Formation can stay in composition space or be placed against the active
+/// camera. Choosing the camera is part of the consent; nothing reads it until Enable.
+fn camera_choice(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, offer: &Offer, camera: &mut bool) {
+    let Some(state) = offer.camera() else { return };
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(tr("Placement")).color(t.text_dim));
+    let r = ui.radio_value(camera, false, tr("Composition space, around the composition center as authored"));
+    app.auto.add("dialog.pluginPackage.placeComposition", r.rect, "Composition space");
+    match state {
+        Ok(found) => {
+            let r = ui.radio_value(camera, true, format!("{} {} · {:.0} px", tr("In front of the active camera:"), found.name, found.focal));
+            app.auto.add("dialog.pluginPackage.placeCamera", r.rect, "In front of the active camera");
+            if *camera {
+                ui.label(
+                    egui::RichText::new(tr("Enable also lets EffectCraft read this camera's position, orientation and zoom at this frame, and across the layer's span if you choose Follow. Camera data stays in EffectCraft. The package program never receives it. Moving or switching the camera needs a new review."))
+                        .color(t.text_dim),
+                );
+            }
+        }
+        Err(reason) => {
+            *camera = false;
+            ui.label(egui::RichText::new(format!("{} {}", tr("Camera placement is unavailable."), tr(reason))).color(t.text_dim));
+        }
+    }
+}
+
+/// Formation placement after Enable: camera distance, turning and following for a camera
+/// grant, then the group null and round-solid detail for every Formation.
+fn placement(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut Enabled) -> bool {
+    let Settings::Formation(layout) = on.look.settings else { return false };
+    let look = &mut on.look;
+    let mut changed = false;
+    let flag = |app: &mut EffectcraftApp, ui: &mut egui::Ui, id: &str, label: &str, value: &mut bool| {
+        let r = ui.checkbox(value, tr(label));
+        app.auto.add(&format!("dialog.pluginPackage.{id}"), r.rect, label);
+        r.changed()
+    };
+    if on.grant.uses_camera() {
+        let Some(Ok(camera)) = on.offer.camera() else { return false };
+        ui.separator();
+        ui.label(format!("{} {} · {:.0} px", tr("Camera"), camera.name, camera.focal));
+        let range = CameraLook::range(camera.focal);
+        ui.horizontal(|ui| {
+            let slider = egui::Slider::new(&mut look.camera.distance, range.clone()).logarithmic(true).suffix(" px").text(tr("Distance from camera"));
+            let r = ui.add(slider);
+            app.auto.add("dialog.pluginPackage.cameraDistance", r.rect, "Distance from camera");
+            changed |= r.changed();
+            let r = ui.button(tr("Focal Plane"));
+            app.auto.add("dialog.pluginPackage.cameraFocalPlane", r.rect, "Focal Plane");
+            if r.clicked() {
+                look.camera.distance = camera.focal.clamp(*range.start(), *range.end());
+                changed = true;
+            }
+        });
+        ui.label(
+            egui::RichText::new(tr("Solids keep their framing at any distance. Distance changes their depth, parallax, lighting and size in the world."))
+                .color(t.text_dim),
+        );
+        changed |= flag(app, ui, "cameraFace", "Turn solids with the camera", &mut look.camera.face);
+        changed |= flag(app, ui, "cameraFollow", "Follow the camera across the layer's span", &mut look.camera.follow);
+        if look.camera.follow {
+            ui.label(tr("Samples the camera at 33 times from the first to the last visible frame. A moving camera's path becomes keys, so fast moves between samples can drift slightly."));
+        }
+    }
+    ui.separator();
+    changed |= flag(app, ui, "group", "Group under a 3D null", &mut look.solids.group);
+    if look.solids.group {
+        ui.label(tr(if on.grant.uses_camera() {
+            "The null sits at the aim point and turns with the camera. Move, rotate or scale it to adjust the whole formation."
+        } else {
+            "The null sits at the composition center. Move, rotate or scale it to adjust the whole formation."
+        }));
+    }
+    if layout.shape != Solid::Cube {
+        let r = ui.add(egui::Slider::new(&mut look.solids.smoothness, SolidLook::SMOOTHNESS).text(tr("Round segments")));
+        app.auto.add("dialog.pluginPackage.smoothness", r.rect, "Round segments");
+        changed |= r.changed();
+    }
+    changed
 }
 
 /// Native controls over `look`, in the kit's ranges. Returns whether one changed.
