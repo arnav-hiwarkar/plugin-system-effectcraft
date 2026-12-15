@@ -187,6 +187,11 @@ Undo stroke restores up to 16 previous gestures. Clear holdout discards all stro
 
 ## Motion on selected layers
 
+For gravity and contacts, select up to 12 unparented 2D layers and open **Effect → Plugin Package…**. Choose Ricochet.craftplugin for bouncing discs or PlumbLine.craftplugin to anchor the first pivot and connect the others in selection order. Select at least two layers for PlumbLine. Review the layer list before enabling. Use **Inspect motion poses** to check individual samples. Apply writes native keys and Undo removes them together.
+
+Each layer acts like a circular disc centered on Position. These examples use a radius of 4.5% of the shorter side of the composition and a floor 47% of that side below the center. Move a low pivot up before enabling. Physics ignores the layer outline, alpha and scale. Fast objects can pass through each other. Keep all 33 linear keys for the closest replay of the sampled motion. Sparse or eased keys change the path between poses. The kit's layer adapter v11 adds this option to Motion. No simulation engine or plugin file is needed to reopen the saved keys.
+
+
 A Motion package animates layers you already have. Select 1 to 12 layers in the order they
 should start: the selection order is the stagger order, and the first layer must be unlocked,
 visible at the playhead and at least two frames long. Its visible span is the span of the

@@ -1,5 +1,5 @@
 use super::{FrameSpan, LayerTarget, Param, Project, Uid, settled};
-use craft_plugin_review::recipe::{Field, Motion};
+use craft_plugin_review::recipe::{Field, LayerPlane, Motion, Simulation};
 use effectcraft_keyframe::{Keyframe, set_key};
 use effectcraft_project::build::{self, Ids};
 use effectcraft_project::{Comp, Layer, LayerId, LayerSource, Property};
@@ -235,8 +235,17 @@ pub(super) fn track_count(comp: &Comp, selection: &[LayerId], motion: &Motion, u
 }
 
 /// The kit's samples for `count` layers or units, checked before any of them touches a layer.
-fn tracks(motion: &Motion, field: Option<&Field>, count: usize) -> Result<Vec<Vec<[f32; 3]>>, String> {
-    let tracks = motion.tracks(field, count)?;
+fn tracks(
+    motion: &Motion,
+    field: Option<&Field>,
+    count: usize,
+    contacts: Option<(Simulation, LayerPlane<'_>)>,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<Vec<[f32; 3]>>, String> {
+    let tracks = match contacts {
+        Some((simulation, plane)) => motion.simulated_tracks(&simulation, plane, field, stopped)?,
+        None => motion.tracks(field, count)?,
+    };
     let whole = tracks.len() == count && tracks.iter().all(|t| t.len() == Motion::SAMPLES);
     let sane = tracks.iter().flatten().all(|[x, y, o]| x.is_finite() && y.is_finite() && (0.0..=1.0).contains(o));
     if !whole || !sane {
@@ -281,7 +290,7 @@ pub(super) fn insert(
     project: &mut Project,
     target: &LayerTarget,
     (motion, units): (&Motion, MotionUnits),
-    field: Option<&Field>,
+    (field, simulation): (Option<&Field>, Option<Simulation>),
     keys: MotionKeys,
     pose: Option<usize>,
     stopped: &dyn Fn() -> bool,
@@ -296,7 +305,24 @@ pub(super) fn insert(
         return Err("The composition has no dimensions.".into());
     }
     let bounds = FrameSpan::motion_bounds(target)?;
-    let tracks = tracks(motion, field, count)?;
+    // Pivot values are read only in the granted job or the matching transaction.
+    // No project handles, pixels or identifiers go to the package expression.
+    let mut positions = Vec::new();
+    let contacts = if let Some(sim) = simulation {
+        if units != MotionUnits::Layers {
+            return Err("Disc contacts require whole layers.".into());
+        }
+        positions.reserve_exact(count);
+        for &id in target.layers.iter() {
+            let position = comp.layer(id).and_then(|l| l.transform()).and_then(|t| t.get("position")).ok_or("Missing Position.")?;
+            let Param::Vec3(p) = position.value else { return Err("Expected a 2D layer pivot.".into()) };
+            positions.push([p[0] as f32, p[1] as f32]);
+        }
+        Some((sim, LayerPlane { size: size.map(|v| v as f32), positions: &positions }))
+    } else {
+        None
+    };
+    let tracks = tracks(motion, field, count, contacts, stopped)?;
     let track = Track { size, bounds, keys, pose, stopped };
     match units {
         MotionUnits::Layers => track.layers(project, target, &tracks),

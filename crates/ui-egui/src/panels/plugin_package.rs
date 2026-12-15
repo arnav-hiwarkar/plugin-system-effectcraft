@@ -280,6 +280,9 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     ui.label(tr("Embeds a 3D table in Color Grading. The table clips RGB outside the SDR range."));
                 }
                 if let Settings::Motion(motion) = offer.settings {
+                    if offer.required.layer_contacts {
+                        ui.label(tr("After Enable, simulate circular contacts at selected layer pivots. Selection order connects the springs. Apply bakes 33 poses before your key spacing choice. Layer outlines and pixels are ignored."));
+                    }
                     if motion.text_only {
                         let mut units = offer.motion_units();
                         ui.horizontal(|ui| {
@@ -309,7 +312,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                         if motion.text_only {
                             ui.label(tr("Text layers only."));
                         }
-                        ui.label(tr("Adds 33 editable Position and Opacity keys to each layer, spanning the first layer's visible frames. Offsets are in composition pixels; selection order sets each layer's start."));
+                        ui.label(tr("Adds up to 33 editable keys per changing Position or Opacity track over the first layer’s visible frames. Offsets are in composition pixels."));
                         ui.label(
                             egui::RichText::new(tr(
                                 "Refuses parented layers, separate Position dimensions and any Position or Opacity keys or expressions. Existing keys are never replaced.",

@@ -522,7 +522,7 @@ impl Session {
     /// ignore `units`.
     pub fn plugin_motion_offer(&self, units: MotionUnits) -> std::result::Result<Offer, String> {
         use effectcraft_project::{ColorEngine, ColorSpace, HdrMode};
-        let package = self.plugin_review.offer_for(Adapter::EffectLayerV10)?;
+        let package = self.plugin_review.offer_for(Adapter::EffectLayerV11)?;
         if matches!(package.settings, Settings::Formation(_))
             && self.active_comp().is_none_or(|comp| comp.renderer != effectcraft_project::Renderer::Advanced3D)
         {
@@ -770,7 +770,7 @@ impl Session {
                         let poses = formation::Poses { field: program.field(), simulation: program.simulation(), pose: look.preview_pose, stopped };
                         formation::insert(project, target, layout, &poses, look.solids, camera.as_ref())?;
                     } else if let Settings::Motion(m) = &look.settings {
-                        motion::insert(project, target, (m, units), program.field(), look.keys, look.preview_pose, stopped)?;
+                        motion::insert(project, target, (m, units), (program.field(), program.simulation()), look.keys, look.preview_pose, stopped)?;
                     } else {
                         proposed = Some(add_effect(project, target, &look, &program)?);
                     }
@@ -910,7 +910,8 @@ impl Session {
             let label = if units == MotionUnits::Layers { "Apply Motion" } else { "Apply Text Motion" };
             return self
                 .edit(label, None, |project, state| {
-                    let keyed = motion::insert(project, &target, (m, units), program.field(), look.keys, None, &|| false).map_err(crate::EngineError::Other)?;
+                    let keyed = motion::insert(project, &target, (m, units), (program.field(), program.simulation()), look.keys, None, &|| false)
+                        .map_err(crate::EngineError::Other)?;
                     let first = keyed.props.first().map(|&(_, uid)| uid).ok_or_else(|| crate::EngineError::Other("Nothing was keyed.".into()))?;
                     state.selected_props = keyed.props;
                     state.selected_keys.clear();

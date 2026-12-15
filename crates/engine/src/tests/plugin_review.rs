@@ -481,3 +481,48 @@ fn motion_animators_survive_without_the_reviewed_package() {
         assert_eq!(animators(&reopen_reviewed_project(&mut s)), count);
     }
 }
+
+#[test]
+fn simulated_pivots_are_granted_in_order_and_reopen_as_native_keys() {
+    use craft_plugin_review::{
+        Settings,
+        recipe::{Motion, Recipe, Simulation},
+    };
+    let mut recipe =
+        Recipe::new("org.example.chain", [1, 0, 0], Settings::Motion(Motion { text_only: false, travel: [0., 0.], fade: false, stagger: 0. })).unwrap();
+    recipe.simulation = Some(Simulation { version: 2, layer_radius: Some(0.055), pin_first: true, tether: 0.8, ..Default::default() });
+    let mut s = Session::default();
+    s.execute("comp.new", json!({"name":"Pivots","width":320,"height":180,"frameRate":24,"duration":2})).unwrap();
+    let mut ids = Vec::new();
+    for x in [90, 140, 190] {
+        let id = s.execute("layer.newSolid", json!({"color":"#42aaff","width":20,"height":20})).unwrap()["layer"].as_u64().unwrap();
+        s.execute("prop.set", json!({"layer":id,"path":"transform/position","value":[x,64,0]})).unwrap();
+        ids.push(LayerId(id));
+    }
+    let counts = |s: &Session| {
+        ids.iter().map(|&id| s.active_comp().unwrap().layer(id).unwrap().props.prop("transform/position").unwrap().keys.len()).collect::<Vec<_>>()
+    };
+    s.state.selected_layers = ids.clone();
+    s.plugin_review_import(&recipe.pack().unwrap()).unwrap();
+    let offer = s.plugin_layer_offer().unwrap();
+    assert!(offer.required.layer_contacts);
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let look = LayerLook::from_grant(&offer, &grant);
+    s.state.selected_layers.reverse();
+    assert!(s.plugin_layer_apply(grant, &look).is_err());
+    s.state.selected_layers = ids.clone();
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let look = LayerLook::from_grant(&offer, &grant);
+    let steps = s.history.undo.len();
+    s.plugin_layer_preview(&grant, &look, 160).unwrap();
+    assert_eq!(counts(&s), [0, 0, 0]);
+    s.plugin_layer_apply(grant, &look).unwrap();
+    assert_eq!(s.history.undo.len(), steps + 1);
+    assert_eq!(counts(&s), [0, 33, 33]);
+    assert!(s.undo());
+    assert_eq!(counts(&s), [0, 0, 0]);
+    assert!(s.redo());
+    s.plugin_review_clear();
+    assert_eq!(counts(&reopen_reviewed_project(&mut s)), [0, 33, 33]);
+}
