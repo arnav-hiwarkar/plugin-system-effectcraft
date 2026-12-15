@@ -7,8 +7,10 @@
 //!    Nothing runs yet.
 //! 3. **Enable**: only this click asks the kit for a grant, for the one selected layer as it is now
 //!    (project state, composition, selection). A Motion is granted for the whole layer selection
-//!    in its order instead. A Formation can also be placed in front of the active camera: that
-//!    choice comes before Enable and binds the camera and its frame too.
+//!    in its order instead; a text-only Motion can instead animate the characters or words of one
+//!    text layer, chosen before Enable and bound to the grant. A Formation can also be placed in
+//!    front of the active camera: that choice comes before Enable and binds the camera and its
+//!    frame too.
 //! 4. **Preview**: native controls start from the package's settings; the frame is rendered from a
 //!    private copy of the project. One render runs at a time: a change of controls or frame
 //!    stops the render it makes obsolete, its result is never shown, and only the newest controls
@@ -27,13 +29,14 @@
 //! `dialog.pluginPackage.frame`, `dialog.pluginPackage.form`, `dialog.pluginPackage.ringTube`,
 //! `dialog.pluginPackage.stretchX`, `dialog.pluginPackage.stretchY`, `dialog.pluginPackage.stretchZ`,
 //! `dialog.pluginPackage.variation`, `dialog.pluginPackage.variationSeed`, `dialog.pluginPackage.links`,
-//! `dialog.pluginPackage.linkWidth`, `dialog.pluginPackage.smoothness`, `dialog.pluginPackage.particles`, `dialog.pluginPackage.fitParticles`.
+//! `dialog.pluginPackage.linkWidth`, `dialog.pluginPackage.smoothness`, `dialog.pluginPackage.particles`, `dialog.pluginPackage.fitParticles`,
+//! `dialog.pluginPackage.units<N>`, `dialog.pluginPackage.keySpacing`, `dialog.pluginPackage.keyEase`.
 
 mod paint;
 mod view;
 use effectcraft_engine::commands::plugin_review::{
-    CameraLook, DRIFT_LIMIT, Form, KEY_BUDGET, LayerFrame, LayerGrant, LayerLook, Links, MOTION_KEYS, MOTION_LIMIT, Offer, PreviewTask, Settings, SolidLook,
-    Status, drift_capacity, motion_refusal,
+    CameraLook, DRIFT_LIMIT, Form, KEY_BUDGET, KeyEase, KeySpacing, LayerFrame, LayerGrant, LayerLook, Links, MOTION_KEYS, MOTION_LIMIT, MotionUnits, Offer,
+    PreviewTask, Settings, SolidLook, Status, drift_capacity, motion_refusal,
 };
 use effectcraft_engine::project::LayerId;
 use egui::{Color32, vec2};
@@ -277,21 +280,54 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     ui.label(tr("Embeds a 3D table in Color Grading. The table clips RGB outside the SDR range."));
                 }
                 if let Settings::Motion(motion) = offer.settings {
+                    if motion.text_only {
+                        let mut units = offer.motion_units();
+                        ui.horizontal(|ui| {
+                            ui.label(tr("Animate"));
+                            for (index, choice) in MotionUnits::ALL.into_iter().enumerate() {
+                                let r = ui.radio_value(&mut units, choice, tr(choice.label()));
+                                app.auto.add(&format!("dialog.pluginPackage.units{index}"), r.rect, choice.label());
+                            }
+                        });
+                        if units != offer.motion_units() {
+                            match app.session.plugin_motion_offer(units) {
+                                Ok(next) => {
+                                    *offer = next;
+                                    *error = None;
+                                }
+                                Err(e) => *error = Some(e),
+                            }
+                        }
+                    }
+                    let units = offer.motion_units();
                     match offer.layer_names() {
                         Ok(names) => ui.label(format!("{} ({}/{MOTION_LIMIT}) {}", tr("Selected layers in order"), names.len(), names.join(" → "))),
                         Err(reason) => ui.label(tr(reason)),
                     };
                     ui.add_space(6.0);
-                    if motion.text_only {
-                        ui.label(tr("Text layers only."));
+                    if units == MotionUnits::Layers {
+                        if motion.text_only {
+                            ui.label(tr("Text layers only."));
+                        }
+                        ui.label(tr("Adds 33 editable Position and Opacity keys to each layer, spanning the first layer's visible frames. Offsets are in composition pixels; selection order sets each layer's start."));
+                        ui.label(
+                            egui::RichText::new(tr(
+                                "Refuses parented layers, separate Position dimensions and any Position or Opacity keys or expressions. Existing keys are never replaced.",
+                            ))
+                            .color(t.text_dim),
+                        );
+                    } else {
+                        if let Ok(count) = offer.motion_count() {
+                            ui.label(format!("{} {count}", tr(if units == MotionUnits::Words { "Words to animate:" } else { "Characters to animate:" })));
+                        }
+                        ui.label(tr("Adds one native text animator per unit, in reading order, after the layer's own. Each animator's Index range selects its unit; its Position and Opacity carry that unit's track, spanning the layer's visible frames. Offsets are in the text layer's own pixels."));
+                        ui.label(
+                            egui::RichText::new(tr(
+                                "Select one text layer with at most 12 units, no text animators and no Source Text keys or expression. Changing this choice needs a new Enable.",
+                            ))
+                            .color(t.text_dim),
+                        );
                     }
-                    ui.label(tr("Adds 33 editable Position and Opacity keys to each layer, spanning the first layer's visible frames. Offsets are in composition pixels; selection order sets each layer's start."));
-                    ui.label(
-                        egui::RichText::new(tr(
-                            "Refuses parented layers, separate Position dimensions and any Position or Opacity keys or expressions. Existing keys are never replaced.",
-                        ))
-                        .color(t.text_dim),
-                    );
                     ui.label(egui::RichText::new(format!("{} {MOTION_KEYS}", tr("Most keys one Motion writes:"))).color(t.text_dim));
                 } else {
                     match offer.layer_name() {
@@ -365,6 +401,10 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                         on.preview = None;
                         ctx.request_repaint();
                     }
+                }
+                if motion && motion_keys(app, ui, t, &mut on.look) {
+                    on.dirty = true;
+                    ctx.request_repaint();
                 }
                 if let Some(paint) = &mut on.paint {
                     on.dirty |= paint.show(ui, &mut on.look);
@@ -552,9 +592,12 @@ fn apply(app: &mut EffectcraftApp) {
     let Some(Flow::Enabled(on)) = app.plugin_package.take() else { return };
     let Enabled { offer, grant, look, .. } = *on;
     let camera = grant.uses_camera();
+    let units = grant.motion_units();
     match app.session.plugin_layer_apply(grant, &look) {
         Ok(_) => {
-            app.ui.status = if matches!(look.settings, Settings::Motion(_)) {
+            app.ui.status = if matches!(look.settings, Settings::Motion(_)) && units != MotionUnits::Layers {
+                tr("Text animators added. Undo removes them.").to_string()
+            } else if matches!(look.settings, Settings::Motion(_)) {
                 tr("Motion keys added. Undo removes them.").to_string()
             } else if matches!(look.settings, Settings::Formation(_)) {
                 if camera {
@@ -899,4 +942,29 @@ fn controls(app: &mut EffectcraftApp, ui: &mut egui::Ui, look: &mut LayerLook) -
     let r = ui.checkbox(&mut look.hold, tr("Hold at Light Position When Highlight Is Lost"));
     app.auto.add("dialog.pluginPackage.hold", r.rect, "Hold at Light Position When Highlight Is Lost");
     changed | r.changed()
+}
+
+/// The keys Apply writes for a Motion: how many of the 33 samples and how they interpolate.
+/// Returns whether either changed.
+fn motion_keys(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, look: &mut LayerLook) -> bool {
+    let before = look.keys;
+    let r = egui::ComboBox::from_label(tr("Keys")).selected_text(tr(look.keys.spacing.label())).show_ui(ui, |ui| {
+        for spacing in KeySpacing::ALL {
+            ui.selectable_value(&mut look.keys.spacing, spacing, tr(spacing.label()));
+        }
+    });
+    app.auto.add("dialog.pluginPackage.keySpacing", r.response.rect, "Keys");
+    let r = egui::ComboBox::from_label(tr("Interpolation")).selected_text(tr(look.keys.ease.label())).show_ui(ui, |ui| {
+        for ease in KeyEase::ALL {
+            ui.selectable_value(&mut look.keys.ease, ease, tr(ease.label()));
+        }
+    });
+    app.auto.add("dialog.pluginPackage.keyEase", r.response.rect, "Interpolation");
+    ui.label(
+        egui::RichText::new(tr(
+            "Fewer keys follow the samples less closely between keys. The preview shows the keyed result at this frame; a still track stays a single value.",
+        ))
+        .color(t.text_dim),
+    );
+    look.keys != before
 }
