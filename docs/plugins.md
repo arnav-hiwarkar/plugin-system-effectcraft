@@ -284,6 +284,8 @@ Whole-layer Motion uses unparented 2D layers. A 3D Position would require a came
 
 Open **Effect → Plugin Package…** on one visible unlocked layer. Choose a spatial Grade such as Afterlight or Chisel. Review the neighboring-pixel read before enabling. An adjustment layer would read other layers, so choose an ordinary layer. The built-in pipeline accepts supported working primaries up to 9,437,184 pixels per input. OCIO and ACES2065-1 require another working space.
 
+Use the v12 adapter for API 1.32 diffusion. Open **Aureole** to spread light above a perceptual threshold, or **Firelight** for two linear glows. Both use the normal Optical Stack consent, Strength, undo and project paths. Light can reach the entire layer. A private GPU comparison that differs from the CPU leaves the CPU result in place.
+
 The v10 layer adapter accepts API 1.30 line screens and soft glow. **Telecast** places 360
 lines across the input height. Inspect the result at full resolution because reduced previews
 average bands finer than two pixels. **Radiance** diffuses the full color of bright pixels with
