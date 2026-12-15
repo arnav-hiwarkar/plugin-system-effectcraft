@@ -67,6 +67,7 @@ pub struct LayerTarget {
     comp: ItemId,
     layer: LayerId,
     selection_epoch: u64,
+    render_context: preview::RenderContext,
     time: effectcraft_time::Tick,
     camera: Option<camera::CameraSample>,
 }
@@ -78,6 +79,7 @@ impl PartialEq for LayerTarget {
             && self.comp == other.comp
             && self.layer == other.layer
             && self.selection_epoch == other.selection_epoch
+            && self.render_context == other.render_context
             && self.time == other.time
             && self.camera == other.camera
     }
@@ -486,6 +488,7 @@ impl Session {
             comp: comp_id,
             layer,
             selection_epoch: self.plugin_selection_epoch,
+            render_context: preview::RenderContext::capture(self),
             time: self.time(),
             camera: None,
         })

@@ -519,18 +519,23 @@ fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
         let (key, original, stopped) = (job.key, job.original, job.stopped());
         on.pending = None;
         let background = app.session.active_comp().map_or([0.0; 3], |c| c.background);
-        let texture = |name: &str, frame: &LayerFrame| {
+        let texture = |name: &str, frame: &LayerFrame, previous: Option<egui::TextureHandle>| {
             let rgba = frame.image.to_rgba8_over(background);
             let image = egui::ColorImage::from_rgba_unmultiplied([frame.image.width as usize, frame.image.height as usize], &rgba);
-            ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
+            if let Some(mut handle) = previous {
+                handle.set(image, egui::TextureOptions::LINEAR);
+                handle
+            } else {
+                ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
+            }
         };
         match result {
             _ if stopped => {}
-            Ok(frame) if original => on.stage.keep_original(key, texture("plugin-package-original", &frame)),
+            Ok(frame) if original => on.stage.keep_original(key, texture("plugin-package-original", &frame, None)),
             Err(e) if original => on.stage.note = Some(format!("{} {e}", tr("The original frame could not be rendered."))),
             _ if on.dirty => {}
             Ok(frame) => {
-                let texture = texture("plugin-package-preview", &frame);
+                let texture = texture("plugin-package-preview", &frame, on.preview.take().map(|old| old.texture));
                 on.preview = Some(view::Shown { texture, comp: frame.comp, key, frame: frame.frame, light: frame.light });
             }
             Err(e) => on.error = Some(e),

@@ -84,3 +84,38 @@ impl PreviewLayers {
         }
     }
 }
+
+#[derive(Clone)]
+pub(super) struct RenderContext {
+    nested: bool,
+    shadows: bool,
+    footage: Weak<dyn FootageSource>,
+    expressions: Option<Weak<dyn effectcraft_render::ExprHost>>,
+    reloads: u64,
+}
+
+impl RenderContext {
+    pub(super) fn capture(session: &crate::Session) -> Self {
+        Self {
+            nested: session.prefs.general.switches_affect_nested_comps,
+            shadows: session.prefs.three_d.realtime_shadows,
+            footage: Arc::downgrade(&session.footage),
+            expressions: session.expr.as_ref().map(Arc::downgrade),
+            reloads: session.footage_reloads.load(Ordering::Acquire),
+        }
+    }
+}
+
+impl PartialEq for RenderContext {
+    fn eq(&self, other: &Self) -> bool {
+        self.nested == other.nested
+            && self.shadows == other.shadows
+            && self.reloads == other.reloads
+            && self.footage.ptr_eq(&other.footage)
+            && match (&self.expressions, &other.expressions) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.ptr_eq(b),
+                _ => false,
+            }
+    }
+}
