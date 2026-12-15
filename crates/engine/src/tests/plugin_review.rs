@@ -396,7 +396,7 @@ fn simulated_formation_is_private_until_baked_and_reopens_as_native_tracks() {
 
 #[test]
 fn reviewed_optics_preserves_pixels_across_preview_redo_and_reopen() {
-    for version in [1, 4, 5] {
+    for version in [1, 4, 5, 6] {
         review_optics(version);
     }
 }
@@ -418,7 +418,20 @@ fn review_optics(version: u8) {
     let mut recipe = Recipe::new("org.example.optics", [1, 0, 0], Settings::Grade { contrast: 1.0, saturation: 1.0, strength: 0.75 }).unwrap();
     recipe.optics = Some(Optics {
         version,
-        passes: if version == 5 {
+        passes: if version == 6 {
+            vec![
+                Pass::Contour {
+                    threshold: 0.05,
+                    softness: 0.1,
+                    gain: 1.4,
+                    colors: [[1., 0.1, 0.], [0.1, 1., 0.2], [0.2, 0.3, 1.]],
+                    vertical: true,
+                    alpha_edges: false,
+                    background: 0.45,
+                },
+                Pass::Bloom { radius: 3, threshold: 0., knee: 0., gain: 0.7, tint: [1.; 3] },
+            ]
+        } else if version == 5 {
             vec![Pass::Lens { bend: 0.16, fringe: 0.31, shade: 0.4 }, Pass::Grain { amount: 0.02, chroma: 0.3, cell: 3, seed: 132 }]
         } else if version == 4 {
             vec![Pass::Diffusion { radius: 8, threshold: 0.2, knee: 0.01, gain: 1.2, tint: [1.0, 0.75, 0.3], perceptual: true }]

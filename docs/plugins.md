@@ -294,6 +294,8 @@ Whole-layer Motion uses unparented 2D layers. A 3D Position would require a came
 
 Open **Effect → Plugin Package…** on one visible unlocked layer. Choose a spatial Grade such as Afterlight or Chisel. Review the neighboring-pixel read before enabling. An adjustment layer would read other layers, so choose an ordinary layer. The built-in pipeline accepts supported working primaries up to 9,437,184 pixels per input. OCIO and ACES2065-1 require another working space.
 
+The v15 adapter accepts API 1.35 gradient contours. **TraceLight** follows luminance. **Cutline** follows alpha and adds a halo. **NeonWeave** combines smoothing, isolated edges and two diffusion passes. Set three colors and direction in Studio. After enabling in the editor, adjust gain, threshold and softness. Select a non-adjustment layer with transparent areas for Cutline. A solid has no internal alpha edge. The original alpha footprint stays fixed.
+
 The v14 adapter accepts API 1.34 Lens and Grain. Try **Porthole** for barrel distortion and colored fringes or **Glasshouse** for a four-pass CRT look. The lens samples within this layer and keeps each output pixel’s original alpha. **SilverDust** and **Darkroom** use a fixed seed, so the grain stays still across frames. Check the fine pattern at full resolution.
 
 Use the v12 adapter for API 1.32 diffusion. Open **Aureole** to spread light above a perceptual threshold, or **Firelight** for two linear glows. Both use the normal Optical Stack consent, Strength, undo and project paths. Light can reach the entire layer. A private GPU comparison that differs from the CPU leaves the CPU result in place.
