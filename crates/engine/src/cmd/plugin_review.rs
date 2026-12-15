@@ -637,7 +637,8 @@ impl Session {
         let inputs = preview::Inputs::of(&opts, &footage, &self.footage_reloads);
         let layers = grant.layers.clone();
         Ok(move |cancel: Arc<std::sync::atomic::AtomicBool>| {
-            let stopped = || cancelled.is_cancelled() || cancel.load(std::sync::atomic::Ordering::Acquire);
+            let request = cancelled.for_request(cancel.clone())?;
+            let stopped = || request.is_cancelled();
             if stopped() {
                 return Err("Preview cancelled.".into());
             }
