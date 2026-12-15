@@ -10,7 +10,8 @@ Plugins come from the shared Craft plugin kit's package review (`craft-plugin-re
 `plugin.review.offer` and `plugin.review.clear`. These commands only review: nothing is
 installed, enabled or run, no permission is granted, and every reply reports `enabled: false`.
 
-Beacon and Grade both use the selected layer. Each package needs an explicit Enable click.
+Beacon and Grade both use the selected layer; Motion uses the ordered layer selection. Each
+package needs an explicit Enable click.
 
 1. Effect ▸ Plugin Package… (`plugin.package.open`) opens the dialog. Choose Package… picks a
    `.craftplugin` file in the system's file chooser; Use Bundled Beacon imports the package that
@@ -80,6 +81,15 @@ last visible frame of the new layers. Position, orientation, base color and
 geometry dimensions get keys only where the property varies. Short spans
 can have subframe keys. The new solids share the anchor's in and out points.
 Their animation uses each new layer's local time. Undo removes the whole group.
+
+### Formation physics
+
+A Formation package can ask for physics (`required.simulation`, which also means object time).
+The shared kit runs the simulation over the same 33 samples a package's poses use, starting
+again from the first sample for every preview, so a pose shows exactly the row Apply writes.
+**Inspect motion poses** shows one simulated row. A stopped or cancelled preview stops the
+simulation too. Apply writes the simulated rows as ordinary keys under the same layer and key
+limits as any moving Formation; no physics state is saved and the package is not needed later.
 
 ### Formation in front of the camera
 
@@ -172,6 +182,29 @@ Import Shade.craftplugin in **Effect → Plugin Package…**. Choose a layer at 
 
 Undo stroke restores up to 16 previous gestures. Clear holdout discards all strokes. Cancel discards the draft. Apply bakes the mask and motion into one native Beacon. Adjust **Holdout Strength** after adoption. Repainting requires another review. A project stores only the fixed coverage plane, up to 256 samples on the long side, and native controls. A pack requiring pen pressure is refused at review. Use a separate pressure-independent pack for interchange with PhotoCraft.
 
+## Motion on selected layers
+
+A Motion package animates layers you already have. Select 1 to 12 layers in the order they
+should start: the selection order is the stagger order, and the first layer must be unlocked,
+visible at the playhead and at least two frames long. Its visible span is the span of the
+whole motion. Review the package in **Effect → Plugin Package…**; the dialog lists the layers
+in order. **Enable for Selected Layers** grants the package to exactly that ordered selection.
+Selecting, deselecting or reordering a layer, any edit, undo, redo, a different frame or a
+re-import makes the grant stale.
+
+The package's stagger (0 to 0.9), travel (fractions of the composition width and height) and
+fade come from the review; only its custom sliders can be changed. While enabled, the preview
+renders a private copy, and **Inspect motion poses** holds every layer at one of the 33
+samples. **Cancel** leaves the project unchanged.
+
+Apply adds 33 Position keys and 33 Opacity keys per layer in one undo step, at most 792 keys.
+Position gets the sample's offset in composition pixels on top of its current value (Z is
+kept); Opacity is the current value times the sample's multiplier. A track that never changes
+stays a single value. Keys use each layer's own layer time and stay editable. Motion never
+replaces work: it refuses layers with Position or Opacity keys or expressions, parented layers,
+separate Position dimensions, cameras and lights. A text-only Motion accepts text layers only
+and names the layer to deselect.
+
 ## Separate path and appearance controls
 
 Open **Spindle.craftplugin** in an Advanced 3D composition. Review the 21 cubes, then enable for the selected layer. Coil angle and radius control the path. Color rhythm and minimum size vary each solid’s appearance. The tint multiplies the two native ramp colors. Apply creates editable solids with independent position, rotation, size and color. Undo removes the group.
@@ -195,6 +228,6 @@ After Enable, **On the preview** chooses what a drag on the private preview does
 - **Light Position** (Beacon) drags or clicks the light onto the frame. Arrow keys nudge it by 1%, or 10% with Shift. The handle is mapped through the layer as that frame shows it, so moved, scaled, rotated and 3D layers place correctly. When the package animates the light, the handle offsets the whole path.
 - A Beacon package with an X/Y pair of 0–1 sliders, named like "Target X" and "Target Y", gets a handle with that name. It is shown at those fractions of the layer, as in Studio. The sliders stay available. Other operations keep such pairs as sliders only.
 - **Compare with original** renders the same frame without the package once, then splits the two. Drag the divider, or use Original, Split and Package.
-- **Inspect another frame** renders any frame of the layer's visible span without moving the playhead. Release the slider, or step with the arrows, to render it. Formation poses and frame inspection are exclusive.
+- **Inspect another frame** renders any frame of the layer's visible span without moving the playhead. Release the slider, or step with the arrows, to render it. Formation and Motion poses and frame inspection are exclusive.
 
 A drag renders nothing until release. One private render runs at a time, and a result for older settings is discarded. A stale grant clears the preview, its handles and the original frame. Apply still adds one native edit and writes the full span.
