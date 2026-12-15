@@ -252,7 +252,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                         ctx.request_repaint();
                     }
                     for (control, value) in on.offer.controls.iter().zip(&mut on.look.custom) {
-                        if ui.add(egui::Slider::new(value, control.min..=control.max).text(control.label.as_str())).changed() {
+                        if effectcraft_engine::commands::plugin_review::control_widget!(ui, control, value) {
                             on.dirty = true;
                             ctx.request_repaint();
                         }
