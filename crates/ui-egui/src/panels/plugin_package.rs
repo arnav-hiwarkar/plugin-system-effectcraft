@@ -136,6 +136,7 @@ enum Act {
     Choose,
     Bundled,
     Grade,
+    Formation,
     Enable,
     ReviewAgain,
     Reset,
@@ -179,7 +180,11 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     Err(reason) => ui.label(tr(reason)),
                 };
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new(tr("Enable to preview this effect on the selected layer. Apply adds one editable effect.")).color(t.text_dim));
+                if let Settings::Formation(layout) = offer.settings {
+                    ui.label(format!("{} {:?} · {}", layout.count, layout.shape, tr("new 3D layers above the selection")));
+                } else {
+                    ui.label(egui::RichText::new(tr("Enable to preview this effect on the selected layer. Apply adds one editable effect.")).color(t.text_dim));
+                }
                 error.clone()
             }
             Flow::Enabled(on) => {
@@ -254,6 +259,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             }
             button(ui, "dialog.pluginPackage.cancel", "Cancel", false, true, Act::Cancel);
             button(ui, "dialog.pluginPackage.bundled", "Use Bundled Beacon", false, true, Act::Bundled);
+            button(ui, "dialog.pluginPackage.formation", "Use Bundled Formation", false, true, Act::Formation);
             button(ui, "dialog.pluginPackage.grade", "Use Bundled Grade", false, true, Act::Grade);
             button(ui, "dialog.pluginPackage.choose", "Choose Package...", false, true, Act::Choose);
         });
@@ -272,6 +278,10 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             app.dialog = None;
         }
         Some(Act::Choose) => choose(app),
+        Some(Act::Formation) => {
+            let result = app.session.plugin_review_import_bundled_formation();
+            imported(app, result);
+        }
         Some(Act::Grade) => {
             let result = app.session.plugin_review_import_bundled_grade();
             imported(app, result);
@@ -324,7 +334,11 @@ fn apply(app: &mut EffectcraftApp) {
     let Enabled { offer, grant, look, .. } = *on;
     match app.session.plugin_layer_apply(grant, &look) {
         Ok(_) => {
-            app.ui.status = tr("Effect added. Undo removes it.").to_string();
+            app.ui.status = if matches!(look.settings, Settings::Formation(_)) {
+                tr("3D layers added. Undo removes this formation.").to_string()
+            } else {
+                tr("Effect added. Undo removes it.").to_string()
+            };
             app.dialog = None;
         }
         Err(e) => {
@@ -402,6 +416,16 @@ fn package_rows(ui: &mut egui::Ui, t: &Tokens, offer: &Offer, layer: Option<&str
 
 /// Beacon's native controls over `look`, in the kit's ranges. Returns whether one changed.
 fn controls(app: &mut EffectcraftApp, ui: &mut egui::Ui, look: &mut LayerLook) -> bool {
+    if let Settings::Formation(layout) = &mut look.settings {
+        ui.label(format!("{} {:?} · {}", layout.count, layout.shape, tr("editable 3D layers")));
+        let mut changed = ui.add(egui::Slider::new(&mut layout.size, 0.005..=0.5).text(tr("Size"))).changed();
+        changed |= ui.add(egui::Slider::new(&mut layout.spread, 0.0..=1.0).text(tr("Spread"))).changed();
+        changed |= ui.add(egui::Slider::new(&mut layout.depth, 0.0..=1.0).text(tr("Depth"))).changed();
+        changed |= ui.add(egui::Slider::new(&mut layout.twist, -720.0..=720.0).text(tr("Twist °"))).changed();
+        changed |= ui.add(egui::Slider::new(&mut layout.metallic, 0.0..=1.0).text(tr("Metallic"))).changed();
+        changed |= ui.add(egui::Slider::new(&mut layout.roughness, 0.0..=1.0).text(tr("Roughness"))).changed();
+        return changed;
+    }
     if let Settings::Grade { contrast, saturation, strength } = &mut look.settings {
         let mut changed = ui.add(egui::Slider::new(contrast, 0.0..=2.0).text(tr("Contrast"))).changed();
         changed |= ui.add(egui::Slider::new(saturation, 0.0..=2.0).text(tr("Saturation"))).changed();

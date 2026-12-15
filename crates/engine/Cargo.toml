@@ -43,7 +43,7 @@ image = { workspace = true }
 web-time = { workspace = true }
 exr = { workspace = true }
 # The shared Craft plugin kit's package review (local development path; review only, no runtime).
-craft-plugin-review = { git = "https://github.com/arnav-hiwarkar/plugins-craft-extensions", rev = "fa66ecdbd5006a99ead1626dafae3d299ca73e7d" }
+craft-plugin-review = { git = "https://github.com/arnav-hiwarkar/plugins-craft-extensions", rev = "f9aab1a85a49aacd80f8144825b28cb09ca9e1e1" }
 
 [dev-dependencies]
 effectcraft-media = { workspace = true }

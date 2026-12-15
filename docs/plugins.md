@@ -49,3 +49,22 @@ plugins, and still run. The bundled ScriptUI panels still open from the Window m
 ## Portable color grades
 
 Choose **Use Bundled Grade** or open a Grade file such as Harbor from **Effect → Plugin Package…**. Select an active unlocked layer in an unmanaged, sRGB or Rec. 709 SDR composition. Review the package, enable it for the layer, adjust contrast, saturation, strength or the creator's controls and wait for the private preview. Apply adds a Color Grading effect. The project retains its inline 17³ Input LUT. No external file is needed. The table clips out-of-range RGB. Wide gamut, linearized working spaces and HDR tone mapping are outside this profile.
+
+## Formation
+
+Open an **Advanced 3D** composition. Select one visible, unlocked layer that can
+hold effects at the playhead. Its position in the layer stack and its time span
+anchor the new layers. Its pixels and effects stay unchanged.
+
+Choose **Effect → Plugin Package…**, then **Use Bundled Formation** or select
+an authored package such as Helix. Review the ID, digest, layer count and shape.
+Choose **Enable for Selected Layer**, adjust size, spread, depth, twist and material,
+then inspect the private frame. An authored path can expose more controls such
+as the number of turns. **Cancel** discards the result. **Apply** adds the
+whole group of native primitives as a single undo step and selects them.
+
+Each primitive has editable geometry, material and transform properties. The
+project retains those values independently of the package. A different count
+or shape requires a fresh import. Formation does not change the renderer,
+camera, lights or source media. The Studio sample uses a faceted preview camera.
+Check the actual composition view before committing the layout.

@@ -4,7 +4,7 @@
 //! enabled or run, and every reply says `enabled: false`. EffectCraft keeps no plugin runtime of
 //! its own; the retired WebAssembly loader, Plug-in Library and effect helpers have no fallback.
 //!
-//! Beacon and Grade require user consent for one layer.
+//! Beacon, Grade and Formation require user consent for one layer.
 //!
 //! 1. Effect ▸ Plugin Package… (`plugin.package.open`) opens the dialog; the user picks a
 //!    `.craftplugin` file in the native chooser ([`Session::plugin_review_import_file`]) or
@@ -21,6 +21,8 @@
 //!    undo, redo, selection change or a re-import makes it stale), adds a native effect in
 //!    one undo step and spends the grant. The effect is then an ordinary registry effect: it
 //!    keyframes, saves and renders like any other, and a saved project needs no package.
+
+mod formation;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -150,6 +152,18 @@ fn beacon_params(look: &LayerLook, size: [f64; 2]) -> std::result::Result<[(&'st
     ])
 }
 
+fn reviewed_controls(reviewed: Settings, look: &LayerLook) -> std::result::Result<(), String> {
+    if reviewed.operation() != look.settings.operation() {
+        return Err("The controls do not match the reviewed operation.".into());
+    }
+    if let (Settings::Formation(offered), Settings::Formation(edited)) = (reviewed, look.settings)
+        && (offered.count != edited.count || offered.shape != edited.shape)
+    {
+        return Err("Review the new layer count and shape before placing solids.".into());
+    }
+    look.settings.validate()
+}
+
 fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, field: Option<&Field>) -> std::result::Result<Uid, String> {
     let (effect, motion) = match look.settings {
         Settings::Grade { .. } => ("ec.color.lumetri", None),
@@ -242,11 +256,21 @@ impl Session {
         self.plugin_review.import(Reference::Grade.bundled())
     }
 
-    /// Offer only operations that can produce an editable native effect.
+    pub fn plugin_review_import_bundled_formation(&mut self) -> std::result::Result<Status, String> {
+        self.plugin_review.import(Reference::Formation.bundled())
+    }
+
+    /// Offer only operations with an editable native result.
     pub fn plugin_layer_offer(&self) -> std::result::Result<Offer, String> {
         use effectcraft_project::{ColorEngine, ColorSpace, HdrMode};
-        let package =
-            self.plugin_review.offer_one_of(&[Reference::Beacon, Reference::Grade], Capabilities { field_v1: true, sliders: true, ..Default::default() })?;
+        let package = self
+            .plugin_review
+            .offer_one_of(&[Reference::Beacon, Reference::Grade, Reference::Formation], Capabilities { field_v1: true, sliders: true, ..Default::default() })?;
+        if matches!(package.settings, Settings::Formation(_))
+            && self.active_comp().is_none_or(|comp| comp.renderer != effectcraft_project::Renderer::Advanced3D)
+        {
+            return Err("Choose Advanced 3D in Composition Settings before reviewing Formation.".into());
+        }
         let space = &self.project.settings;
         if matches!(package.settings, Settings::Grade { .. })
             && (space.color_engine == ColorEngine::Ocio
@@ -316,9 +340,7 @@ impl Session {
         max_side: u32,
     ) -> std::result::Result<impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> std::result::Result<Image, String> + Send + 'static + use<>, String> {
         let target = self.plugin_layer_target().inspect_err(|_| grant.cancel())?;
-        if grant.check(&self.plugin_review, &target)?.operation() != look.settings.operation() {
-            return Err("The controls do not match the reviewed effect.".into());
-        }
+        reviewed_controls(grant.check(&self.plugin_review, &target)?, look)?;
         let field = grant.field_with(&self.plugin_review, &target, &look.custom)?;
         let look = look.clone();
         let cancelled = grant.cancellation();
@@ -332,7 +354,11 @@ impl Session {
                 return Err("Preview cancelled.".into());
             }
             let mut project = (*target.project).clone();
-            add_effect(&mut project, &target, &look, field.as_ref())?;
+            if let Settings::Formation(layout) = &look.settings {
+                formation::insert(&mut project, &target, layout, field.as_ref())?;
+            } else {
+                add_effect(&mut project, &target, &look, field.as_ref())?;
+            }
             let input = CancellableFootage { inner: footage.as_ref(), cancel };
             let mut renderer = Renderer::new(&project, &input, opts);
             renderer.expr = expr.as_deref();
@@ -349,11 +375,20 @@ impl Session {
     /// reviewed package changed since the user enabled it.
     pub fn plugin_layer_apply(&mut self, grant: Grant<LayerTarget>, look: &LayerLook) -> std::result::Result<Uid, String> {
         let target = self.plugin_layer_target()?;
-        if grant.check(&self.plugin_review, &target)?.operation() != look.settings.operation() {
-            return Err("The controls do not match the reviewed effect.".into());
-        }
+        reviewed_controls(grant.check(&self.plugin_review, &target)?, look)?;
         let field = grant.field_with(&self.plugin_review, &target, &look.custom)?;
         grant.finish(&self.plugin_review, &target)?;
+        if let Settings::Formation(layout) = &look.settings {
+            return self
+                .edit("Apply Formation", None, |project, state| {
+                    let placement = formation::insert(project, &target, layout, field.as_ref()).map_err(crate::EngineError::Other)?;
+                    state.selected_layers = placement.layers;
+                    state.selected_props.clear();
+                    state.selected_keys.clear();
+                    Ok(placement.first_position)
+                })
+                .map_err(|e| e.to_string());
+        }
         let label = if matches!(look.settings, Settings::Grade { .. }) { "Apply Color Grade" } else { "Apply Beacon" };
         self.edit(label, None, |project, state| {
             let uid = add_effect(project, &target, look, field.as_ref()).map_err(crate::EngineError::Other)?;
@@ -396,7 +431,7 @@ fn status(s: &mut Session, _: &Value) -> Result<Value> {
     reply(s.plugin_review_status())
 }
 
-/// `plugin.review.offer`: what enabling the reviewed package as Beacon would grant. Enabling
+/// `plugin.review.offer`: what enabling the reviewed operation would grant. Enabling
 /// itself is the user's click in Effect ▸ Plugin Package…; no command does it.
 fn offer(s: &mut Session, _: &Value) -> Result<Value> {
     let offer = s.plugin_layer_offer().map_err(|e| bad("plugin.review.offer", e))?;
@@ -443,7 +478,7 @@ pub fn specs() -> Vec<CommandSpec> {
         crate::query!(
             "plugin.review.offer",
             "Plugin Package Offer",
-            "{} → {status, permission, enabled: false, note}: what enabling the reviewed package as Beacon would grant; only the user enables it",
+            "{} → {status, permission, enabled: false, note}: what enabling the reviewed operation would grant; only the user enables it",
             offer
         ),
         cmd!(
