@@ -444,6 +444,9 @@ fn package_rows(ui: &mut egui::Ui, t: &Tokens, offer: &Offer, layer: Option<&str
             ui.end_row();
         }
     });
+    if let Some(summary) = offer.field_summary() {
+        ui.label(summary);
+    }
 }
 
 /// Native controls over `look`, in the kit's ranges. Returns whether one changed.
