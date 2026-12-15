@@ -10,14 +10,14 @@
 //! 4. **Preview**: native controls start from the package's settings; the frame is rendered from a
 //!    private copy of the project. An edit, undo, redo, selection change or re-import makes the
 //!    grant stale: Apply is then refused and the dialog says why.
-//! 5. **Apply** adds a native Beacon effect in one undo step (saved with the project like any
+//! 5. **Apply** adds a native effect in one undo step (saved with the project like any
 //!    effect) and spends the grant. **Cancel** drops the grant and leaves the project as it was.
 //!
 //! Automation ids: `dialog.pluginPackage.choose`, `dialog.pluginPackage.bundled`,
 //! `dialog.pluginPackage.enable`, `dialog.pluginPackage.reset`, `dialog.pluginPackage.apply`,
 //! `dialog.pluginPackage.cancel`.
 
-use effectcraft_engine::commands::plugin_review::{BeaconLook, BeaconTarget, Grant, Offer, PreviewTask, Settings, Status};
+use effectcraft_engine::commands::plugin_review::{Grant, LayerLook, LayerTarget, Offer, PreviewTask, Settings, Status};
 use effectcraft_engine::project::LayerId;
 use egui::{Color32, vec2};
 
@@ -38,7 +38,7 @@ pub(crate) enum Flow {
         error: Option<String>,
     },
     Picking(u64),
-    /// A package reviewed and offered as Beacon, switched off.
+    /// A package reviewed and offered as a layer effect, switched off.
     Offered {
         offer: Offer,
         error: Option<String>,
@@ -50,10 +50,10 @@ pub(crate) enum Flow {
 /// A held grant with its controls and preview.
 pub(crate) struct Enabled {
     offer: Offer,
-    grant: Grant<BeaconTarget>,
+    grant: Grant<LayerTarget>,
     /// The layer the grant is for.
     layer: LayerId,
-    look: BeaconLook,
+    look: LayerLook,
     preview: Option<egui::TextureHandle>,
     pending: Option<PreviewTask<effectcraft_engine::raster::Image>>,
     /// The controls changed since the last preview.
@@ -71,9 +71,9 @@ pub(crate) fn open(app: &mut EffectcraftApp) {
     app.dialog = Some(Dialog::PluginPackage);
 }
 
-/// The offer for the package under review, or why it can't be enabled as Beacon.
+/// The offer for the package under review, or why it can't be enabled for the layer.
 fn offered(app: &EffectcraftApp) -> Flow {
-    match app.session.plugin_beacon_offer() {
+    match app.session.plugin_layer_offer() {
         Ok(offer) => Flow::Offered { offer, error: None },
         Err(e) => Flow::Choose { error: Some(e) },
     }
@@ -135,6 +135,7 @@ pub(crate) fn answered(app: &mut EffectcraftApp, serial: Option<u64>, paths: Res
 enum Act {
     Choose,
     Bundled,
+    Grade,
     Enable,
     ReviewAgain,
     Reset,
@@ -170,15 +171,15 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             }
             Flow::Offered { offer, error } => {
                 package_rows(ui, t, offer, None);
+                if matches!(offer.settings, Settings::Grade { .. }) {
+                    ui.label(tr("Embeds a 3D table in Color Grading. The table clips RGB outside the SDR range."));
+                }
                 match offer.layer_name() {
                     Ok(name) => ui.label(format!("{} {name}", tr("Selected layer"))),
                     Err(reason) => ui.label(tr(reason)),
                 };
                 ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new(tr("Enable lets this package add Beacon to the selected layer only. You can preview it before anything changes."))
-                        .color(t.text_dim),
-                );
+                ui.label(egui::RichText::new(tr("Enable to preview this effect on the selected layer. Apply adds one editable effect.")).color(t.text_dim));
                 error.clone()
             }
             Flow::Enabled(on) => {
@@ -253,6 +254,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             }
             button(ui, "dialog.pluginPackage.cancel", "Cancel", false, true, Act::Cancel);
             button(ui, "dialog.pluginPackage.bundled", "Use Bundled Beacon", false, true, Act::Bundled);
+            button(ui, "dialog.pluginPackage.grade", "Use Bundled Grade", false, true, Act::Grade);
             button(ui, "dialog.pluginPackage.choose", "Choose Package...", false, true, Act::Choose);
         });
     });
@@ -270,6 +272,10 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             app.dialog = None;
         }
         Some(Act::Choose) => choose(app),
+        Some(Act::Grade) => {
+            let result = app.session.plugin_review_import_bundled_grade();
+            imported(app, result);
+        }
         Some(Act::Bundled) => {
             let result = app.session.plugin_review_import_bundled_beacon();
             imported(app, result);
@@ -278,7 +284,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
         Some(Act::ReviewAgain) => app.plugin_package = Some(offered(app)),
         Some(Act::Reset) => {
             if let Some(Flow::Enabled(on)) = &mut app.plugin_package {
-                on.look = BeaconLook::from_offer(&on.offer);
+                on.look = LayerLook::from_offer(&on.offer);
                 on.dirty = true;
             }
         }
@@ -295,11 +301,11 @@ fn enable(app: &mut EffectcraftApp) {
             return;
         }
     };
-    let layer = app.session.plugin_beacon_target().map(|target| target.layer()).unwrap_or_default();
-    let granted = app.session.plugin_beacon_enable(&offer);
+    let layer = app.session.plugin_layer_target().map(|target| target.layer()).unwrap_or_default();
+    let granted = app.session.plugin_layer_enable(&offer);
     app.plugin_package = Some(match granted {
         Ok(grant) => Flow::Enabled(Box::new(Enabled {
-            look: BeaconLook::from_offer(&offer),
+            look: LayerLook::from_offer(&offer),
             offer,
             grant,
             layer,
@@ -316,9 +322,9 @@ fn enable(app: &mut EffectcraftApp) {
 fn apply(app: &mut EffectcraftApp) {
     let Some(Flow::Enabled(on)) = app.plugin_package.take() else { return };
     let Enabled { offer, grant, look, .. } = *on;
-    match app.session.plugin_beacon_apply(grant, &look) {
+    match app.session.plugin_layer_apply(grant, &look) {
         Ok(_) => {
-            app.ui.status = tr("Beacon added. Undo removes it.").to_string();
+            app.ui.status = tr("Effect added. Undo removes it.").to_string();
             app.dialog = None;
         }
         Err(e) => {
@@ -331,7 +337,7 @@ fn apply(app: &mut EffectcraftApp) {
 /// Check the grant every frame (a stale one disables Apply) and re-render the preview when the
 /// controls changed.
 fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
-    if let Err(e) = app.session.plugin_beacon_check(&on.grant) {
+    if let Err(e) = app.session.plugin_layer_check(&on.grant) {
         on.pending = None;
         on.preview = None;
         on.error = Some(format!("{e} {}", tr("Review the current selection again.")));
@@ -361,7 +367,7 @@ fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
         let wake = ctx.clone();
         match app
             .session
-            .plugin_beacon_job(&on.grant, &on.look, PREVIEW_SIDE)
+            .plugin_layer_job(&on.grant, &on.look, PREVIEW_SIDE)
             .and_then(|work| PreviewTask::start_interruptible(work, move || wake.request_repaint()))
         {
             Ok(task) => on.pending = Some(task),
@@ -395,7 +401,13 @@ fn package_rows(ui: &mut egui::Ui, t: &Tokens, offer: &Offer, layer: Option<&str
 }
 
 /// Beacon's native controls over `look`, in the kit's ranges. Returns whether one changed.
-fn controls(app: &mut EffectcraftApp, ui: &mut egui::Ui, look: &mut BeaconLook) -> bool {
+fn controls(app: &mut EffectcraftApp, ui: &mut egui::Ui, look: &mut LayerLook) -> bool {
+    if let Settings::Grade { contrast, saturation, strength } = &mut look.settings {
+        let mut changed = ui.add(egui::Slider::new(contrast, 0.0..=2.0).text(tr("Contrast"))).changed();
+        changed |= ui.add(egui::Slider::new(saturation, 0.0..=2.0).text(tr("Saturation"))).changed();
+        changed |= ui.add(egui::Slider::new(strength, 0.0..=1.0).text(tr("Grade strength"))).changed();
+        return changed;
+    }
     let Settings::Beacon { search, threshold, radius, intensity, color, streak, angle_degrees, ring } = &mut look.settings else { return false };
     let mut changed = false;
     let mut row = |ui: &mut egui::Ui, id: &str, label: &str, slider: egui::Slider| {

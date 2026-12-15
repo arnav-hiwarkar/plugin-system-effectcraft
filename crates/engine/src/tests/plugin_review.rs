@@ -6,7 +6,7 @@ use craft_plugin_review::glow::{Package, SCHEMA_ID};
 use effectcraft_project::{GroupKind, LayerId};
 use serde_json::json;
 
-use crate::commands::plugin_review::BeaconLook;
+use crate::commands::plugin_review::LayerLook;
 use crate::{EngineError, Session};
 
 #[test]
@@ -102,36 +102,36 @@ fn beacon_needs_a_fresh_grant_for_one_layer() {
         assert!(s.execute("effect.apply", json!({"layers": [lid], "effect": name})).is_err(), "{name} applied without consent");
     }
     assert!(crate::effects::all().iter().all(|e| e.id != crate::effects::beacon::ID), "menus offer Beacon");
-    assert!(s.plugin_beacon_offer().is_err(), "nothing reviewed yet");
+    assert!(s.plugin_layer_offer().is_err(), "nothing reviewed yet");
     s.state.selected_layers = vec![LayerId(lid)];
     s.plugin_review_import_bundled_beacon().unwrap();
-    let offer = s.plugin_beacon_offer().unwrap();
+    let offer = s.plugin_layer_offer().unwrap();
     assert!(!offer.status.enabled, "offered switched off");
 
-    let grant = s.plugin_beacon_enable(&offer).unwrap();
+    let grant = s.plugin_layer_enable(&offer).unwrap();
     s.execute("layer.select", json!({"layers":[other]})).unwrap();
     s.execute("layer.select", json!({"layers":[lid]})).unwrap();
-    assert!(s.plugin_beacon_check(&grant).is_err());
-    assert!(s.plugin_beacon_enable(&offer).is_err());
-    let grant = s.plugin_beacon_enable(&s.plugin_beacon_offer().unwrap()).unwrap();
-    let look = BeaconLook::new(s.plugin_beacon_check(&grant).unwrap());
+    assert!(s.plugin_layer_check(&grant).is_err());
+    assert!(s.plugin_layer_enable(&offer).is_err());
+    let grant = s.plugin_layer_enable(&s.plugin_layer_offer().unwrap()).unwrap();
+    let look = LayerLook::new(s.plugin_layer_check(&grant).unwrap());
     let before = s.project.clone();
     s.state.selected_layers = vec![LayerId(lid), LayerId(other)];
-    assert!(s.plugin_beacon_enable(&s.plugin_beacon_offer().unwrap()).is_err(), "two layers are not one target");
-    assert!(s.plugin_beacon_apply(grant, &look).is_err(), "selection changed");
+    assert!(s.plugin_layer_enable(&s.plugin_layer_offer().unwrap()).is_err(), "two layers are not one target");
+    assert!(s.plugin_layer_apply(grant, &look).is_err(), "selection changed");
     assert!(std::sync::Arc::ptr_eq(&before, &s.project), "a stale grant changes nothing");
 
     s.state.selected_layers = vec![LayerId(lid)];
-    let grant = s.plugin_beacon_enable(&s.plugin_beacon_offer().unwrap()).unwrap();
+    let grant = s.plugin_layer_enable(&s.plugin_layer_offer().unwrap()).unwrap();
     s.plugin_review_import_bundled_beacon().unwrap();
-    assert!(s.plugin_beacon_apply(grant, &look).is_err(), "a re-import invalidates the grant");
+    assert!(s.plugin_layer_apply(grant, &look).is_err(), "a re-import invalidates the grant");
 
-    let grant = s.plugin_beacon_enable(&s.plugin_beacon_offer().unwrap()).unwrap();
-    let frame = s.plugin_beacon_preview(&grant, &look, 32).unwrap();
+    let grant = s.plugin_layer_enable(&s.plugin_layer_offer().unwrap()).unwrap();
+    let frame = s.plugin_layer_preview(&grant, &look, 32).unwrap();
     assert!(frame.width > 0 && frame.width <= 32, "a small private preview");
     assert!(std::sync::Arc::ptr_eq(&before, &s.project), "the preview leaves the project as it was");
     let steps = s.history.undo.len();
-    s.plugin_beacon_apply(grant, &look).unwrap();
+    s.plugin_layer_apply(grant, &look).unwrap();
     assert_eq!((s.history.undo.len(), beacons(&s, lid)), (steps + 1, 1), "one Beacon in one undo step");
     assert!(s.undo());
     assert_eq!(beacons(&s, lid), 0);

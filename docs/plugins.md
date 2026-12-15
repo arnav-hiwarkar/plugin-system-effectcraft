@@ -10,7 +10,7 @@ Plugins come from the shared Craft plugin kit's package review (`craft-plugin-re
 `plugin.review.offer` and `plugin.review.clear`. These commands only review: nothing is
 installed, enabled or run, no permission is granted, and every reply reports `enabled: false`.
 
-Beacon, a lens light, is the one package that can be enabled, and only by the user:
+Beacon and Grade both use the selected layer. Each package needs an explicit Enable click.
 
 1. Effect ▸ Plugin Package… (`plugin.package.open`) opens the dialog. Choose Package… picks a
    `.craftplugin` file in the system's file chooser; Use Bundled Beacon imports the package that
@@ -23,7 +23,7 @@ Beacon, a lens light, is the one package that can be enabled, and only by the us
    from a private copy of the project. Desktop previews run on a worker. Apply waits for the latest result. Any edit, undo, redo,
    selection change, different frame or re-import invalidates the grant. Apply is then refused and the dialog
    says why. Cancel drops the grant and leaves the project as it was.
-5. Apply adds a Beacon effect to that layer as one undo step. From then on it is an ordinary
+5. Apply adds one effect to that layer as one undo step. From then on it is an ordinary
    effect: it keyframes, saves with the project and renders without the package.
 
 A recipe can provide up to eight sliders under **Package controls**. For example, Pendulum changes swing count and reach. Reset Controls restores the package defaults. The resulting animation stays editable as native keys.
@@ -44,3 +44,8 @@ folders are left where they are and never read.
 
 User-started scripts (`script.run`, File ▸ Scripts, the Script Console) are app automation, not
 plugins, and still run. The bundled ScriptUI panels still open from the Window menu.
+
+
+## Portable color grades
+
+Choose **Use Bundled Grade** or open a Grade file such as Harbor from **Effect → Plugin Package…**. Select an active unlocked layer in an unmanaged, sRGB or Rec. 709 SDR composition. Review the package, enable it for the layer, adjust contrast, saturation, strength or the creator's controls and wait for the private preview. Apply adds a Color Grading effect. The project retains its inline 17³ Input LUT. No external file is needed. The table clips out-of-range RGB. Wide gamut, linearized working spaces and HDR tone mapping are outside this profile.
