@@ -110,6 +110,13 @@ impl Session {
         self.state.active_comp.and_then(|c| self.state.times.get(&c).copied()).unwrap_or(Tick::ZERO)
     }
 
+    fn set_view_time(&mut self, id: ItemId, t: Tick) {
+        let previous = self.state.times.insert(id, t).unwrap_or(Tick::ZERO);
+        if self.state.active_comp == Some(id) && previous != t {
+            self.plugin_selection_epoch = self.plugin_selection_epoch.wrapping_add(1);
+        }
+    }
+
     /// Move the active comp's current time.
     ///
     /// Time is an external boundary for the on-canvas text editor too: an animated Source Text
@@ -125,7 +132,7 @@ impl Session {
     pub fn set_time_of(&mut self, c: ItemId, t: Tick) {
         let t = self.project.comp(c).map_or(t, |comp| comp_frame_at(comp, t));
         let edited = commands::text_edit::active_editor_snapshot(self);
-        self.state.times.insert(c, t);
+        self.set_view_time(c, t);
         if self.prefs.general.sync_time_related_items {
             // Direct call: this `set_time_of` owns the editor snapshot for both time changes,
             // so a synced move does not take a second snapshot or start a second epoch.
@@ -179,7 +186,7 @@ impl Session {
         for (cid, ct) in found {
             if let Some(c) = self.project.comp(cid) {
                 let ct = comp_frame_at(c, ct);
-                self.state.times.insert(cid, ct);
+                self.set_view_time(cid, ct);
             }
         }
     }
@@ -190,6 +197,7 @@ impl Session {
             return;
         }
         self.remember_selection();
+        self.plugin_selection_epoch = self.plugin_selection_epoch.wrapping_add(1);
         self.state.active_comp = Some(id);
         self.recall_selection(id);
         self.state.current_track = None;
@@ -200,6 +208,9 @@ impl Session {
 
     /// Leave no comp active, keeping the one that was active in [`EditorState::comp_selections`].
     pub fn activate_comp_none(&mut self) {
+        if self.state.active_comp.is_some() {
+            self.plugin_selection_epoch = self.plugin_selection_epoch.wrapping_add(1);
+        }
         self.remember_selection();
         self.state.active_comp = None;
         self.clear_live_selection();
@@ -276,7 +287,7 @@ impl Session {
         for (id, t) in &view.comp_times {
             if let Some(comp) = self.project.comp(*id) {
                 let t = comp_frame_at(comp, *t);
-                self.state.times.insert(*id, t);
+                self.set_view_time(*id, t);
             }
         }
         let mut open: Vec<ItemId> = Vec::new();
