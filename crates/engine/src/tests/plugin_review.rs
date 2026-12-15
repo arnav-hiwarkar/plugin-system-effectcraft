@@ -3,6 +3,7 @@
 
 use craft_plugin_review::SDK_PIN;
 use craft_plugin_review::glow::{Package, SCHEMA_ID};
+use effectcraft_keyframe::Value as Param;
 use effectcraft_project::{GroupKind, LayerId};
 use serde_json::json;
 
@@ -255,4 +256,53 @@ fn formation_geometry_varies_natively_within_its_budgets() {
     assert!(motion_refusal(&crowd, true, false, true).is_some(), "an animated crowd is refused");
     assert!(motion_refusal(&crowd, false, true, false).is_some(), "an ungrouped follow keys every solid");
     assert!(motion_refusal(&crowd, false, true, true).is_none(), "a group null carries the follow");
+}
+
+/// Links join consecutive solids with native cylinders whose length spans the gap between their
+/// centers, count against the shared facet budget, land with the solids in one undo step and
+/// refuse moving placements whose keys would pass the limit.
+#[test]
+fn formation_links_join_solids_within_their_budgets() {
+    use crate::commands::plugin_review::{KEY_BUDGET, Links, Solid, SolidLook};
+    use craft_plugin_review::recipe::Formation;
+    use effectcraft_project::{LayerSource, PrimitiveKind};
+    let mut s = Session::default();
+    s.execute("comp.new", json!({"name": "Main", "width": 64, "height": 48, "frameRate": 30, "duration": 1})).unwrap();
+    s.execute("comp.renderer", json!({"renderer": "advanced3d"})).unwrap();
+    let lid = s.execute("layer.newSolid", json!({"color": "#808080", "width": 64, "height": 48})).unwrap()["layer"].as_u64().unwrap();
+    s.state.selected_layers = vec![LayerId(lid)];
+    s.plugin_review_import_bundled_formation().unwrap();
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let mut look = LayerLook::from_grant(&offer, &grant);
+    look.solids.links = Links::Open;
+    let steps = s.history.undo.len();
+    s.plugin_layer_apply(grant, &look).unwrap();
+    assert_eq!(s.history.undo.len(), steps + 1, "solids and links land in one undo step");
+    let comp = s.active_comp().unwrap();
+    let is_link = |l: &effectcraft_project::Layer| l.name.starts_with("Formation Link");
+    let solids: Vec<_> = comp.layers.iter().filter(|l| matches!(l.source, LayerSource::Primitive { .. }) && !is_link(l)).collect();
+    let links: Vec<_> = comp.layers.iter().filter(|l| is_link(l)).collect();
+    assert!(links.iter().all(|l| matches!(l.source, LayerSource::Primitive { kind: PrimitiveKind::Cylinder })), "links are native cylinders");
+    assert!(solids.len() > 2 && links.len() + 1 == solids.len(), "an open path joins each neighbouring pair once");
+    let at = |l: &effectcraft_project::Layer, path: &str| l.props.prop(path).unwrap().value.clone();
+    let center = |l: &effectcraft_project::Layer| match at(l, "transform/position") {
+        Param::Vec3(v) => effectcraft_geom::Vec3::from(v),
+        other => panic!("{other:?}"),
+    };
+    let mut ordered = solids.clone();
+    ordered.sort_by_key(|l| l.name.clone());
+    let gap = (center(ordered[1]) - center(ordered[0])).length();
+    let first = links.iter().find(|l| l.name.ends_with("01")).unwrap();
+    let Param::Scalar(height) = at(first, "geometryOptions/height") else { panic!() };
+    assert!(gap > 0.0 && (height - gap).abs() < 1e-6 * gap.max(1.0), "the first link spans the first gap: {height} vs {gap}");
+    assert!(s.undo());
+    assert!(s.active_comp().unwrap().layers.iter().all(|l| !matches!(l.source, LayerSource::Primitive { .. })));
+
+    let plain = SolidLook::DEFAULT;
+    let linked = SolidLook { links: Links::Closed, ..SolidLook::DEFAULT };
+    assert!(linked.max_smoothness(Solid::Sphere, 24) <= plain.max_smoothness(Solid::Sphere, 24), "links share the facet budget");
+    let moving = linked.budget(Solid::Sphere, Formation::MOTION_LIMIT, true, false);
+    assert!(moving.keys > KEY_BUDGET, "moving solids at the motion limit cannot also be linked");
+    assert!(plain.budget(Solid::Sphere, Formation::MOTION_LIMIT, true, false).keys <= KEY_BUDGET, "unlinked moving solids stay inside the key budget");
 }

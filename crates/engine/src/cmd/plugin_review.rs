@@ -30,7 +30,7 @@ pub use camera::{CameraLook, CameraOffer};
 pub use craft_plugin_review::recipe::Solid;
 pub use craft_plugin_review::recipe::{MAX_POINTS, StrokePoint};
 pub use effectcraft_effects::drift::fit as drift_capacity;
-pub use formation::{Form, KEY_BUDGET, SolidLook, motion_refusal};
+pub use formation::{Budget, Form, KEY_BUDGET, Links, SolidLook, motion_refusal};
 pub use holdout::BrushBoard;
 pub use view::{FrameSpan, LayerFrame, LightView};
 

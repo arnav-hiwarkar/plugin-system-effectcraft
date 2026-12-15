@@ -22,13 +22,14 @@
 //! `dialog.pluginPackage.lightHandle`, `dialog.pluginPackage.point<N>`, `dialog.pluginPackage.inspectFrame`,
 //! `dialog.pluginPackage.frame`, `dialog.pluginPackage.form`, `dialog.pluginPackage.ringTube`,
 //! `dialog.pluginPackage.stretchX`, `dialog.pluginPackage.stretchY`, `dialog.pluginPackage.stretchZ`,
-//! `dialog.pluginPackage.variation`, `dialog.pluginPackage.variationSeed`,
-//! `dialog.pluginPackage.particles`, `dialog.pluginPackage.fitParticles`.
+//! `dialog.pluginPackage.variation`, `dialog.pluginPackage.variationSeed`, `dialog.pluginPackage.links`,
+//! `dialog.pluginPackage.linkWidth`, `dialog.pluginPackage.smoothness`, `dialog.pluginPackage.particles`, `dialog.pluginPackage.fitParticles`.
 
 mod paint;
 mod view;
 use effectcraft_engine::commands::plugin_review::{
-    CameraLook, DRIFT_LIMIT, Form, LayerFrame, LayerGrant, LayerLook, Offer, PreviewTask, Settings, SolidLook, Status, drift_capacity, motion_refusal,
+    CameraLook, DRIFT_LIMIT, Form, KEY_BUDGET, LayerFrame, LayerGrant, LayerLook, Links, Offer, PreviewTask, Settings, SolidLook, Status, drift_capacity,
+    motion_refusal,
 };
 use effectcraft_engine::project::LayerId;
 use egui::{Color32, vec2};
@@ -647,18 +648,57 @@ fn placement(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut E
         app.auto.add("dialog.pluginPackage.variationSeed", r.rect, "Variation seed");
         changed |= r.changed();
     }
+    let r = egui::ComboBox::from_label(tr("Links")).selected_text(tr(solids.links.label())).show_ui(ui, |ui| {
+        let mut picked = false;
+        for links in Links::ALL {
+            picked |= ui.selectable_value(&mut solids.links, links, tr(links.label())).changed();
+        }
+        picked
+    });
+    app.auto.add("dialog.pluginPackage.links", r.response.rect, "Links");
+    changed |= r.inner.unwrap_or(false);
+    if solids.links != Links::None {
+        let r = ui.add(
+            egui::Slider::new(&mut solids.link_width, SolidLook::LINK_WIDTH).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).text(tr("Link thickness")),
+        );
+        app.auto.add("dialog.pluginPackage.linkWidth", r.rect, "Link thickness");
+        changed |= r.changed();
+        ui.label(
+            egui::RichText::new(tr("Tubes join the solids in the package's order, from center to center, and follow them through every pose."))
+                .color(t.text_dim),
+        );
+    }
     let most = solids.max_smoothness(layout.shape, layout.count);
     if solids.smoothness > most {
         solids.smoothness = most;
         changed = true;
     }
-    if solids.is_round(layout.shape) {
+    if solids.uses_segments(layout.shape, layout.count) {
         let r = ui.add(egui::Slider::new(&mut solids.smoothness, *SolidLook::SMOOTHNESS.start()..=most).text(tr("Round segments")));
         app.auto.add("dialog.pluginPackage.smoothness", r.rect, "Round segments");
         changed |= r.changed();
         if most < *SolidLook::SMOOTHNESS.end() {
-            ui.label(egui::RichText::new(format!("{} {most}", tr("Segment limit for this many solids:"))).color(t.text_dim));
+            ui.label(egui::RichText::new(format!("{} {most}", tr("Segment limit for these solids and links:"))).color(t.text_dim));
         }
+    }
+    let follow = look.camera.follow && on.grant.uses_camera();
+    let budget = look.solids.budget(layout.shape, layout.count, on.offer.required.object_time, follow);
+    let over = budget.keys > KEY_BUDGET;
+    ui.label(
+        egui::RichText::new(format!(
+            "{} {} · {} {} / {} · {} {} / {KEY_BUDGET}",
+            tr("Layers"),
+            budget.layers,
+            tr("Facets"),
+            budget.facets,
+            SolidLook::FACETS,
+            tr("Keys at most"),
+            budget.keys,
+        ))
+        .color(if over { t.danger } else { t.text_dim }),
+    );
+    if over {
+        ui.label(egui::RichText::new(tr("Too many keys for moving solids with links. Choose no links or review fewer solids.")).color(t.danger));
     }
     changed
 }

@@ -139,6 +139,20 @@ These native choices leave the package and its reviewed count unchanged:
   Scale property.
 - **Variation** gives each solid its own size and proportions, repeatably for the same
   **Variation seed**. Variation adds no keys.
+- **Links** joins the solids in the package's order with native cylinder layers named
+  *Formation Link NN*: **Open path** joins each solid to the next, **Closed loop** also joins
+  the last to the first (three solids or more). Each tube runs from center to center, takes
+  the average of the two solids' colors and the material of the formation, and is
+  **Link thickness** (5–100 %) of the smaller solid's size. With motion or **Follow** every
+  tube is keyed at the same 33 samples as the solids, so it stretches and turns with them;
+  **Group under a 3D null** parents the tubes to the null too. Tubes use the **Round
+  segments** setting and share the facet budget with round solids.
+
+Below the geometry controls the dialog shows what the placement costs: layers, facets out of
+the shared budget, and at most how many keys it can write. Each moving tube adds five tracks,
+so moving solids with links fit only up to about 26 solids; past the key limit the line turns
+red, the preview reports why and Apply is refused. Solids, tubes and the group null land as one
+undo step.
 
 ### Drift particle light
 
@@ -149,7 +163,8 @@ The three field outputs control simulation time, size and brightness over the la
 Drift takes up to 4,096 particles within two budgets: particles × simulation seconds at most
 16,384, and particles × size² at most 2,048 × 24². Over budget, the dialog shows how many fit
 and **Fit Particles** sets that count. On the timeline, keys or expressions that push time or
-size past the budget thin the swarm for those frames instead of blanking it.
+size past the budget thin the swarm for those frames instead of blanking it, and Effect
+Controls shows a warning with how many of the Particles are drawn at the current time.
 
 ### Paint a Beacon holdout
 

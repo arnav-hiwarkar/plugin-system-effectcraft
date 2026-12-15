@@ -41,6 +41,52 @@ impl Form {
     }
 }
 
+/// Tubes that join the solids in their reviewed order, so a formation reads as one connected
+/// path instead of separate pieces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Links {
+    None,
+    Open,
+    Closed,
+}
+
+impl Links {
+    pub const ALL: [Self; 3] = [Self::None, Self::Open, Self::Closed];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Links::None => "No links",
+            Links::Open => "Open path",
+            Links::Closed => "Closed loop",
+        }
+    }
+
+    /// Tubes this choice adds for `count` solids. A loop needs at least three solids.
+    pub fn count(self, count: u8) -> usize {
+        let n = usize::from(count);
+        match self {
+            Links::None => 0,
+            Links::Closed if n >= 3 => n,
+            Links::Open | Links::Closed => n.saturating_sub(1),
+        }
+    }
+
+    /// The solids each tube joins, by index.
+    fn pairs(self, count: u8) -> impl Iterator<Item = (usize, usize)> {
+        let n = usize::from(count).max(1);
+        (0..self.count(count)).map(move |i| (i, (i + 1) % n))
+    }
+}
+
+/// What a placement costs against its limits: layers it adds, facets of all its round geometry
+/// and, at most, the keys it writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Budget {
+    pub layers: usize,
+    pub facets: u32,
+    pub keys: usize,
+}
+
 /// Native layer choices that do not change the package program: a 3D null parent that carries
 /// the whole group, the facet count of round solids, the native geometry, per-axis proportions
 /// and a seeded per-solid variation of size and proportion.
@@ -56,15 +102,30 @@ pub struct SolidLook {
     /// How far each solid's size and proportions vary from the others, 0 for none.
     pub variation: f32,
     pub seed: u16,
+    /// Tubes joining the solids in order.
+    pub links: Links,
+    /// Tube thickness as a fraction of the smaller joined solid's size.
+    pub link_width: f32,
 }
 
 impl SolidLook {
     pub const SMOOTHNESS: std::ops::RangeInclusive<u16> = 8..=64;
     pub const TUBE: std::ops::RangeInclusive<f32> = 0.1..=0.9;
     pub const STRETCH: std::ops::RangeInclusive<f32> = 0.25..=4.0;
+    pub const LINK_WIDTH: std::ops::RangeInclusive<f32> = 0.05..=1.0;
     /// Facets every generated solid may add together: 24 spheres at 64 segments.
     pub const FACETS: u32 = 24 * 64 * 32;
-    pub const DEFAULT: Self = Self { group: false, smoothness: 24, form: Form::Reviewed, tube: 0.35, stretch: [1.0; 3], variation: 0.0, seed: 0 };
+    pub const DEFAULT: Self = Self {
+        group: false,
+        smoothness: 24,
+        form: Form::Reviewed,
+        tube: 0.35,
+        stretch: [1.0; 3],
+        variation: 0.0,
+        seed: 0,
+        links: Links::None,
+        link_width: 0.25,
+    };
 
     /// Facets one solid of `kind` costs at `smoothness` segments.
     fn facets(kind: PrimitiveKind, smoothness: u16) -> u32 {
@@ -78,11 +139,16 @@ impl SolidLook {
         }
     }
 
-    /// The most segments `count` solids of this look's geometry can use within [`Self::FACETS`].
+    /// Facets `count` solids and their links cost together at `smoothness` segments.
+    fn facets_at(&self, shape: Solid, count: u8, smoothness: u16) -> u32 {
+        let links = u32::try_from(self.links.count(count)).unwrap_or(u32::MAX);
+        u32::from(count.max(1)) * Self::facets(self.form.kind(shape), smoothness) + links * Self::facets(PrimitiveKind::Cylinder, smoothness)
+    }
+
+    /// The most segments `count` solids of this look's geometry and their links can use within
+    /// [`Self::FACETS`].
     pub fn max_smoothness(&self, shape: Solid, count: u8) -> u16 {
-        let kind = self.form.kind(shape);
-        let count = u32::from(count.max(1));
-        Self::SMOOTHNESS.rev().find(|&s| count * Self::facets(kind, s) <= Self::FACETS).unwrap_or(*Self::SMOOTHNESS.start())
+        Self::SMOOTHNESS.rev().find(|&s| self.facets_at(shape, count, s) <= Self::FACETS).unwrap_or(*Self::SMOOTHNESS.start())
     }
 
     /// Whether the round-solid detail applies to this look's geometry.
@@ -90,15 +156,39 @@ impl SolidLook {
         !matches!(self.form.kind(shape), PrimitiveKind::Cube | PrimitiveKind::Plane)
     }
 
+    /// Whether any generated geometry, solid or link, has round segments.
+    pub fn uses_segments(&self, shape: Solid, count: u8) -> bool {
+        self.is_round(shape) || self.links.count(count) > 0
+    }
+
+    /// The cost of placing `count` solids of `shape` with this look. `animated` is a package
+    /// with object time; `follow` samples a moving camera. Keys are an upper bound: tracks that
+    /// never change are written as plain values.
+    pub fn budget(&self, shape: Solid, count: u8, animated: bool, follow: bool) -> Budget {
+        let solids = usize::from(count);
+        let links = self.links.count(count);
+        let keyed = animated || (follow && !self.group);
+        let tracks = if keyed { solids * 6 + links * 5 } else { 0 } + if self.group && (animated || follow) { 2 } else { 0 };
+        Budget {
+            layers: solids + links + usize::from(self.group),
+            facets: self.facets_at(shape, count, if self.uses_segments(shape, count) { self.smoothness } else { *Self::SMOOTHNESS.start() }),
+            keys: tracks * Formation::SAMPLES,
+        }
+    }
+
     pub(super) fn validate(&self, shape: Solid, count: u8) -> Result<(), String> {
         if !Self::SMOOTHNESS.contains(&self.smoothness) {
             return Err("Choose 8–64 segments for round solids.".into());
         }
-        if self.is_round(shape) && self.smoothness > self.max_smoothness(shape, count) {
-            return Err(format!("{count} solids can use at most {} segments each.", self.max_smoothness(shape, count)));
+        if self.uses_segments(shape, count) && self.smoothness > self.max_smoothness(shape, count) {
+            return Err(format!("{count} solids and their links can use at most {} segments each.", self.max_smoothness(shape, count)));
         }
-        if !Self::TUBE.contains(&self.tube) || !self.stretch.iter().all(|v| Self::STRETCH.contains(v)) || !(0.0..=1.0).contains(&self.variation) {
-            return Err("Use ring thickness 0.1–0.9, proportions 0.25–4 and variation 0–1.".into());
+        if !Self::TUBE.contains(&self.tube)
+            || !self.stretch.iter().all(|v| Self::STRETCH.contains(v))
+            || !(0.0..=1.0).contains(&self.variation)
+            || !Self::LINK_WIDTH.contains(&self.link_width)
+        {
+            return Err("Use ring thickness 0.1–0.9, proportions 0.25–4, variation 0–1 and link thickness 0.05–1.".into());
         }
         Ok(())
     }
@@ -150,6 +240,44 @@ fn arr(v: Vec3) -> [f64; 3] {
 
 fn turned(turn: Option<Mat4>, angles: Vec3) -> Vec3 {
     turn.map_or(angles, |m| (m * Mat4::orientation(angles)).orientation_angles())
+}
+
+/// The Orientation that turns a cylinder's height axis (+Y) along `along`.
+fn along_angles(along: Vec3) -> Vec3 {
+    let length = along.length();
+    if !length.is_finite() || length < 1e-9 {
+        return Vec3::from([0.0; 3]);
+    }
+    let y = along / length;
+    let helper = if y.z.abs() < 0.9 { Vec3::from([0.0, 0.0, 1.0]) } else { Vec3::from([1.0, 0.0, 0.0]) };
+    let x = y.cross(helper).normalize();
+    let z = x.cross(y);
+    Mat4([[x.x, y.x, z.x, 0.0], [x.y, y.y, z.y, 0.0], [x.z, y.z, z.z, 0.0], [0.0, 0.0, 0.0, 1.0]]).orientation_angles()
+}
+
+/// `angles` moved by whole turns to the nearest of `previous`, so keys between neighbouring
+/// samples turn the short way.
+fn unwrapped(previous: Vec3, angles: Vec3) -> Vec3 {
+    let near = |p: f64, a: f64| a + 360.0 * ((p - a) / 360.0).round();
+    Vec3::from([near(previous.x, angles.x), near(previous.y, angles.y), near(previous.z, angles.z)])
+}
+
+/// Every link tube at every sample: centred between its two solids, turned along the line
+/// between them, `size` its radius, paired with its length.
+fn link_poses(poses: &[Pose], count: usize, samples: usize, solids: &SolidLook, solid_count: u8) -> Vec<(Pose, f64)> {
+    let pairs: Vec<_> = solids.links.pairs(solid_count).collect();
+    let mut out: Vec<(Pose, f64)> = Vec::with_capacity(samples * pairs.len());
+    for s in 0..samples {
+        for &(a, b) in &pairs {
+            let (pa, pb) = (poses[s * count + a], poses[s * count + b]);
+            let along = pb.position - pa.position;
+            let angles = along_angles(along);
+            let color = std::array::from_fn(|c| 0.5 * (pa.color[c] + pb.color[c]));
+            let radius = 0.5 * f64::from(solids.link_width) * pa.size.min(pb.size);
+            out.push((Pose { position: pa.position + along * 0.5, angles, size: radius, color }, along.length()));
+        }
+    }
+    out
 }
 
 fn rows(layout: &Formation, field: Option<&Field>, preview_pose: Option<usize>) -> Result<Vec<Instance>, String> {
@@ -238,6 +366,13 @@ pub(super) fn insert(
         return Err(refusal);
     }
     solids.validate(layout.shape, layout.count)?;
+    let budget = solids.budget(layout.shape, layout.count, animated, follow);
+    if budget.keys > KEY_BUDGET {
+        return Err(format!(
+            "Links on {} moving solids could write up to {} keys, over the {KEY_BUDGET}-key limit. Choose no links or review fewer solids.",
+            layout.count, budget.keys
+        ));
+    }
     let comp = project.comp(target.comp).ok_or("The composition is gone.")?.clone();
     if comp.renderer != Renderer::Advanced3D {
         return Err("Choose an Advanced 3D composition for Formation.".into());
@@ -260,8 +395,10 @@ pub(super) fn insert(
     let last = if samples > 1 { last_frame(target)? } else { anchor.in_point };
     let (poses, pivots) = place(&rows, count, samples, size, camera)?;
 
-    let mut generated = Vec::with_capacity(count + 1);
-    let mut ids = Vec::with_capacity(count + 1);
+    let links = link_poses(&poses, count, samples, &solids, layout.count);
+    let link_count = solids.links.count(layout.count);
+    let mut generated = Vec::with_capacity(budget.layers);
+    let mut ids = Vec::with_capacity(budget.layers);
     let mut keys = 0;
     let mut rig = None;
     if solids.group {
@@ -351,6 +488,44 @@ pub(super) fn insert(
         }
         if keys > KEY_BUDGET {
             return Err(format!("This placement would write more than {KEY_BUDGET} keys. Group the solids, turn them with the camera or review fewer solids."));
+        }
+        ids.push(layer.id);
+        generated.push(layer);
+    }
+    for index in 0..link_count {
+        let name = format!("Formation Link {:02}", index + 1);
+        let mut layer = build::layer(project, &comp, &name, LayerSource::Primitive { kind: PrimitiveKind::Cylinder }, (comp.width, comp.height), None);
+        layer.in_point = anchor.in_point;
+        layer.out_point = anchor.out_point;
+        layer.parent = rig;
+        let start = layer.layer_time(layer.in_point);
+        let end = layer.layer_time(last);
+        let at = |i: usize| links[i * link_count + index];
+        let mut placed: Vec<(Vec3, Vec3)> = (0..samples).map(|i| local(i, &at(i).0)).collect();
+        for i in 1..placed.len() {
+            placed[i].1 = unwrapped(placed[i - 1].1, placed[i].1);
+        }
+        let mut track = |path: &str, value: &dyn Fn(usize) -> Param| -> Result<(), String> {
+            keys += write_track(property(&mut layer, path)?, start, end, samples, value);
+            Ok(())
+        };
+        track("transform/position", &|i| Param::Vec3(arr(placed[i].0)))?;
+        track("transform/orientation", &|i| Param::Vec3(arr(placed[i].1)))?;
+        track("materialOptions/baseColor", &|i| {
+            let [r, g, b] = at(i).0.color.map(f64::from);
+            Param::Color([r, g, b, 1.0])
+        })?;
+        track("geometryOptions/radius", &|i| Param::Scalar(at(i).0.size))?;
+        track("geometryOptions/height", &|i| Param::Scalar(at(i).1))?;
+        let mut fixed = |path: &str, v: f64| -> Result<(), String> {
+            property(&mut layer, path)?.value = Param::Scalar(v);
+            Ok(())
+        };
+        fixed("materialOptions/metallic", 100.0 * f64::from(layout.metallic))?;
+        fixed("materialOptions/roughness", 100.0 * f64::from(layout.roughness))?;
+        fixed("geometryOptions/segments", f64::from(solids.smoothness))?;
+        if keys > KEY_BUDGET {
+            return Err(format!("This placement would write more than {KEY_BUDGET} keys. Choose no links, group the solids or review fewer solids."));
         }
         ids.push(layer.id);
         generated.push(layer);
