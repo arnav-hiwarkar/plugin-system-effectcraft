@@ -20,11 +20,16 @@
 //! `dialog.pluginPackage.cameraDistance`, `dialog.pluginPackage.cameraFollow`,
 //! `dialog.pluginPackage.group`, `dialog.pluginPackage.preview`, `dialog.pluginPackage.compare`,
 //! `dialog.pluginPackage.lightHandle`, `dialog.pluginPackage.point<N>`, `dialog.pluginPackage.inspectFrame`,
-//! `dialog.pluginPackage.frame`.
+//! `dialog.pluginPackage.frame`, `dialog.pluginPackage.form`, `dialog.pluginPackage.ringTube`,
+//! `dialog.pluginPackage.stretchX`, `dialog.pluginPackage.stretchY`, `dialog.pluginPackage.stretchZ`,
+//! `dialog.pluginPackage.variation`, `dialog.pluginPackage.variationSeed`,
+//! `dialog.pluginPackage.particles`, `dialog.pluginPackage.fitParticles`.
 
 mod paint;
 mod view;
-use effectcraft_engine::commands::plugin_review::{CameraLook, LayerFrame, LayerGrant, LayerLook, Offer, PreviewTask, Settings, Solid, SolidLook, Status};
+use effectcraft_engine::commands::plugin_review::{
+    CameraLook, DRIFT_LIMIT, Form, LayerFrame, LayerGrant, LayerLook, Offer, PreviewTask, Settings, SolidLook, Status, drift_capacity, motion_refusal,
+};
 use effectcraft_engine::project::LayerId;
 use egui::{Color32, vec2};
 
@@ -608,10 +613,52 @@ fn placement(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut E
             "The null sits at the composition center. Move, rotate or scale it to adjust the whole formation."
         }));
     }
-    if layout.shape != Solid::Cube {
-        let r = ui.add(egui::Slider::new(&mut look.solids.smoothness, SolidLook::SMOOTHNESS).text(tr("Round segments")));
+    if let Some(refusal) = motion_refusal(&layout, false, look.camera.follow && on.grant.uses_camera(), look.solids.group) {
+        ui.label(egui::RichText::new(tr(&refusal)).color(t.danger));
+    }
+    ui.separator();
+    let solids = &mut look.solids;
+    let current = if solids.form == Form::Reviewed { format!("{:?}", layout.shape) } else { tr(solids.form.label()).to_string() };
+    let r = egui::ComboBox::from_label(tr("Geometry")).selected_text(current).show_ui(ui, |ui| {
+        let mut picked = false;
+        for form in Form::ALL {
+            let label = if form == Form::Reviewed { format!("{:?}", layout.shape) } else { tr(form.label()).to_string() };
+            picked |= ui.selectable_value(&mut solids.form, form, label).changed();
+        }
+        picked
+    });
+    app.auto.add("dialog.pluginPackage.form", r.response.rect, "Geometry");
+    changed |= r.inner.unwrap_or(false);
+    if solids.form == Form::Ring {
+        let r = ui.add(egui::Slider::new(&mut solids.tube, SolidLook::TUBE).text(tr("Ring thickness")));
+        app.auto.add("dialog.pluginPackage.ringTube", r.rect, "Ring thickness");
+        changed |= r.changed();
+    }
+    for (axis, (id, label)) in [("stretchX", "Width proportion"), ("stretchY", "Height proportion"), ("stretchZ", "Depth proportion")].into_iter().enumerate() {
+        let r = ui.add(egui::Slider::new(&mut solids.stretch[axis], SolidLook::STRETCH).logarithmic(true).text(tr(label)));
+        app.auto.add(&format!("dialog.pluginPackage.{id}"), r.rect, label);
+        changed |= r.changed();
+    }
+    let r = ui.add(egui::Slider::new(&mut solids.variation, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).text(tr("Variation")));
+    app.auto.add("dialog.pluginPackage.variation", r.rect, "Variation");
+    changed |= r.changed();
+    if solids.variation > 0.0 {
+        let r = ui.add(egui::Slider::new(&mut solids.seed, 0..=u16::MAX).text(tr("Variation seed")));
+        app.auto.add("dialog.pluginPackage.variationSeed", r.rect, "Variation seed");
+        changed |= r.changed();
+    }
+    let most = solids.max_smoothness(layout.shape, layout.count);
+    if solids.smoothness > most {
+        solids.smoothness = most;
+        changed = true;
+    }
+    if solids.is_round(layout.shape) {
+        let r = ui.add(egui::Slider::new(&mut solids.smoothness, *SolidLook::SMOOTHNESS.start()..=most).text(tr("Round segments")));
         app.auto.add("dialog.pluginPackage.smoothness", r.rect, "Round segments");
         changed |= r.changed();
+        if most < *SolidLook::SMOOTHNESS.end() {
+            ui.label(egui::RichText::new(format!("{} {most}", tr("Segment limit for this many solids:"))).color(t.text_dim));
+        }
     }
     changed
 }
@@ -620,7 +667,9 @@ fn placement(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut E
 fn controls(app: &mut EffectcraftApp, ui: &mut egui::Ui, look: &mut LayerLook) -> bool {
     if let Settings::Drift(p) = &mut look.settings {
         let mut changed = ui.add(egui::Slider::new(&mut p.seed, 0..=65535).text(tr("Seed"))).changed();
-        changed |= ui.add(egui::Slider::new(&mut p.count, 1..=2048).text(tr("Particles"))).changed();
+        let r = ui.add(egui::Slider::new(&mut p.count, 1..=DRIFT_LIMIT).text(tr("Particles")));
+        app.auto.add("dialog.pluginPackage.particles", r.rect, "Particles");
+        changed |= r.changed();
         changed |= ui.add(egui::Slider::new(&mut p.speed, 0.0..=1.0).text(tr("Speed"))).changed();
         changed |= ui.add(egui::Slider::new(&mut p.drag, 0.0..=20.0).text(tr("Drag"))).changed();
         changed |= ui.add(egui::Slider::new(&mut p.seconds, 0.0..=8.0).text(tr("Simulation seconds"))).changed();
@@ -630,6 +679,18 @@ fn controls(app: &mut EffectcraftApp, ui: &mut egui::Ui, look: &mut LayerLook) -
             changed |= crate::color_picker::srgb_color_button(ui, &mut p.color).changed();
             ui.label(tr("Tint"));
         });
+        let fits = drift_capacity(p.seconds, p.size);
+        if p.count > fits {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{} {fits}", tr("At this time and size the swarm holds at most")));
+                let r = ui.button(tr("Fit Particles"));
+                app.auto.add("dialog.pluginPackage.fitParticles", r.rect, "Fit Particles");
+                if r.clicked() {
+                    p.count = fits;
+                    changed = true;
+                }
+            });
+        }
         return changed;
     }
     if let Settings::Formation(layout) = &mut look.settings {

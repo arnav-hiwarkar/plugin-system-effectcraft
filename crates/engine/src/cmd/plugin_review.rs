@@ -29,9 +29,13 @@ mod view;
 pub use camera::{CameraLook, CameraOffer};
 pub use craft_plugin_review::recipe::Solid;
 pub use craft_plugin_review::recipe::{MAX_POINTS, StrokePoint};
-pub use formation::SolidLook;
+pub use effectcraft_effects::drift::fit as drift_capacity;
+pub use formation::{Form, KEY_BUDGET, SolidLook, motion_refusal};
 pub use holdout::BrushBoard;
 pub use view::{FrameSpan, LayerFrame, LightView};
+
+/// The most particles a reviewed Drift may ask for.
+pub const DRIFT_LIMIT: usize = craft_plugin_review::recipe::Drift::LIMIT;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -197,10 +201,16 @@ impl LayerLook {
             look.camera = CameraLook::new(focal);
         }
         if let Some(craft_plugin_review::recipe::ToolDefaults::Rig { distance_zoom, follow, face, group, segments }) = offer.tool {
-            look.solids = SolidLook { group, smoothness: segments };
+            look.solids = SolidLook { group, smoothness: segments, ..SolidLook::DEFAULT };
             if let Some(focal) = focal {
                 let distance = (focal * f64::from(distance_zoom)).clamp(CameraLook::NEAREST, CameraLook::FARTHEST);
                 look.camera = CameraLook { distance, follow, face };
+            }
+        }
+        if let Settings::Formation(layout) = look.settings {
+            look.solids.smoothness = look.solids.smoothness.min(look.solids.max_smoothness(layout.shape, layout.count));
+            if focal.is_some() && motion_refusal(&layout, false, look.camera.follow, look.solids.group).is_some() {
+                look.solids.group = true;
             }
         }
         look
@@ -243,10 +253,25 @@ fn reviewed_controls(reviewed: Settings, look: &LayerLook) -> std::result::Resul
     look.settings.validate()
 }
 
-fn write_track(prop: &mut effectcraft_project::Property, start: Tick, end: Tick, count: usize, sample: impl Fn(usize) -> Param) {
+/// Whether two samples are the same value, ignoring rounding noise far below a pixel, degree or
+/// color step.
+fn settled(a: &Param, b: &Param) -> bool {
+    let near = |x: &[f64], y: &[f64]| x.iter().zip(y).all(|(x, y)| (x - y).abs() <= 1e-6);
+    match (a, b) {
+        (Param::Scalar(x), Param::Scalar(y)) => near(&[*x], &[*y]),
+        (Param::Vec2(x), Param::Vec2(y)) => near(x, y),
+        (Param::Vec3(x), Param::Vec3(y)) => near(x, y),
+        (Param::Color(x), Param::Color(y)) => near(x, y),
+        _ => a == b,
+    }
+}
+
+/// Write `count` evenly spaced samples as keys from `start` to `end`, or just the value when
+/// every sample settles on the first. Returns the number of keys written.
+fn write_track(prop: &mut effectcraft_project::Property, start: Tick, end: Tick, count: usize, sample: impl Fn(usize) -> Param) -> usize {
     prop.value = sample(0);
-    if (1..count).all(|i| sample(i) == prop.value) {
-        return;
+    if (1..count).all(|i| settled(&sample(i), &prop.value)) {
+        return 0;
     }
     let span = i128::from(end.0) - i128::from(start.0);
     prop.keys.reserve_exact(count);
@@ -256,6 +281,7 @@ fn write_track(prop: &mut effectcraft_project::Property, start: Tick, end: Tick,
         key.spatial_auto = false;
         set_key(&mut prop.keys, key);
     }
+    count
 }
 
 fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, program: &BoundProgram) -> std::result::Result<Uid, String> {
@@ -400,7 +426,7 @@ impl Session {
     /// Offer only operations with an editable native result.
     pub fn plugin_layer_offer(&self) -> std::result::Result<Offer, String> {
         use effectcraft_project::{ColorEngine, ColorSpace, HdrMode};
-        let package = self.plugin_review.offer_for(Adapter::EffectLayerV5)?;
+        let package = self.plugin_review.offer_for(Adapter::EffectLayerV6)?;
         if matches!(package.settings, Settings::Formation(_))
             && self.active_comp().is_none_or(|comp| comp.renderer != effectcraft_project::Renderer::Advanced3D)
         {
@@ -414,6 +440,11 @@ impl Session {
                 || (space.working_space.is_some() && space.linearize))
         {
             return Err("Use an SDR composition in sRGB, Rec. 709 or unmanaged RGB for a grade package.".into());
+        }
+        if let Settings::Formation(layout) = package.settings
+            && let Some(refusal) = motion_refusal(&layout, package.required.object_time, false, false)
+        {
+            return Err(refusal);
         }
         let target = self.plugin_layer_target().and_then(|target| {
             if package.required.object_time {

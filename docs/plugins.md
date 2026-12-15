@@ -121,11 +121,35 @@ solids keep camera-relative values. Move, rotate or scale the null to adjust the
 **Round segments** sets the facet count of spheres, cylinders and cones (8–64; spheres get half
 as many rings). Apply still adds everything in one undo step.
 
+### Larger formations and native geometry
+
+A package can place up to 96 solids. Moving solids are limited to 48: an animated package
+with more is refused at review, and **Follow** with more than 48 needs **Group under a 3D
+null**, so the null carries the camera keys instead of every solid. One placement writes at
+most (48 × 6 + 2) × 33 keys; tracks that stay constant get no keys.
+
+Round solids share one facet budget, 24 spheres at 64 segments. With more solids the
+**Round segments** slider tops out lower and says where; 96 spheres get up to 32 segments.
+
+These native choices leave the package and its reviewed count unchanged:
+
+- **Geometry** keeps the package solid or makes each one a **Ring** (a torus, with **Ring
+  thickness**) or a flat **Card** (a plane).
+- **Width**, **Height** and **Depth proportion** (0.25–4) stretch every solid through its
+  Scale property.
+- **Variation** gives each solid its own size and proportions, repeatably for the same
+  **Variation seed**. Variation adds no keys.
+
 ### Drift particle light
 
 Select a visible layer at least two frames long. Choose **Effect → Plugin Package… → Use Bundled Drift** or open Fireflies.craftplugin. Review and enable for that layer. Change Seed for another distribution, then tune speed and drag. Simulation seconds maps the layer span onto up to eight seconds of motion. The private preview uses the selection and current time. Cancel discards it. Apply creates one editable Drift effect and Undo removes it.
 
 The three field outputs control simulation time, size and brightness over the layer. Varying channels become keyframes. A constant stays editable as one value. Particles brighten covered pixels only, so use an opaque dark layer to see them in isolation. Rendering uses the CPU with a bounded cache per thread. No package or particle state is needed to reopen the saved edit.
+
+Drift takes up to 4,096 particles within two budgets: particles × simulation seconds at most
+16,384, and particles × size² at most 2,048 × 24². Over budget, the dialog shows how many fit
+and **Fit Particles** sets that count. On the timeline, keys or expressions that push time or
+size past the budget thin the swarm for those frames instead of blanking it.
 
 ### Paint a Beacon holdout
 

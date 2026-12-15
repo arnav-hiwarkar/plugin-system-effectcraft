@@ -9,23 +9,112 @@ pub(super) struct Placement {
     pub first_position: Uid,
 }
 
+/// The native geometry each solid becomes. `Reviewed` keeps the package's solid; the others are
+/// editor choices that leave the package program and its reviewed count unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    Reviewed,
+    Ring,
+    Card,
+}
+
+impl Form {
+    pub const ALL: [Self; 3] = [Self::Reviewed, Self::Ring, Self::Card];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Form::Reviewed => "Package solid",
+            Form::Ring => "Ring",
+            Form::Card => "Card",
+        }
+    }
+
+    fn kind(self, shape: Solid) -> PrimitiveKind {
+        match (self, shape) {
+            (Form::Ring, _) => PrimitiveKind::Torus,
+            (Form::Card, _) => PrimitiveKind::Plane,
+            (Form::Reviewed, Solid::Cube) => PrimitiveKind::Cube,
+            (Form::Reviewed, Solid::Sphere) => PrimitiveKind::Sphere,
+            (Form::Reviewed, Solid::Cylinder) => PrimitiveKind::Cylinder,
+            (Form::Reviewed, Solid::Cone) => PrimitiveKind::Cone,
+        }
+    }
+}
+
 /// Native layer choices that do not change the package program: a 3D null parent that carries
-/// the whole group, and the facet count of round solids.
+/// the whole group, the facet count of round solids, the native geometry, per-axis proportions
+/// and a seeded per-solid variation of size and proportion.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SolidLook {
     pub group: bool,
     pub smoothness: u16,
+    pub form: Form,
+    /// Ring tube thickness as a fraction of the ring's outer radius.
+    pub tube: f32,
+    /// Width, height and depth proportions, written as the solids' native Scale.
+    pub stretch: [f32; 3],
+    /// How far each solid's size and proportions vary from the others, 0 for none.
+    pub variation: f32,
+    pub seed: u16,
 }
 
 impl SolidLook {
     pub const SMOOTHNESS: std::ops::RangeInclusive<u16> = 8..=64;
-    pub const DEFAULT: Self = Self { group: false, smoothness: 24 };
+    pub const TUBE: std::ops::RangeInclusive<f32> = 0.1..=0.9;
+    pub const STRETCH: std::ops::RangeInclusive<f32> = 0.25..=4.0;
+    /// Facets every generated solid may add together: 24 spheres at 64 segments.
+    pub const FACETS: u32 = 24 * 64 * 32;
+    pub const DEFAULT: Self = Self { group: false, smoothness: 24, form: Form::Reviewed, tube: 0.35, stretch: [1.0; 3], variation: 0.0, seed: 0 };
 
-    pub(super) fn validate(&self) -> Result<(), String> {
+    /// Facets one solid of `kind` costs at `smoothness` segments.
+    fn facets(kind: PrimitiveKind, smoothness: u16) -> u32 {
+        let s = u32::from(smoothness);
+        match kind {
+            PrimitiveKind::Sphere | PrimitiveKind::Torus => s * (s / 2).max(4),
+            PrimitiveKind::Cylinder => s * 3,
+            PrimitiveKind::Cone => s * 2,
+            PrimitiveKind::Cube => 6,
+            PrimitiveKind::Plane => 1,
+        }
+    }
+
+    /// The most segments `count` solids of this look's geometry can use within [`Self::FACETS`].
+    pub fn max_smoothness(&self, shape: Solid, count: u8) -> u16 {
+        let kind = self.form.kind(shape);
+        let count = u32::from(count.max(1));
+        Self::SMOOTHNESS.rev().find(|&s| count * Self::facets(kind, s) <= Self::FACETS).unwrap_or(*Self::SMOOTHNESS.start())
+    }
+
+    /// Whether the round-solid detail applies to this look's geometry.
+    pub fn is_round(&self, shape: Solid) -> bool {
+        !matches!(self.form.kind(shape), PrimitiveKind::Cube | PrimitiveKind::Plane)
+    }
+
+    pub(super) fn validate(&self, shape: Solid, count: u8) -> Result<(), String> {
         if !Self::SMOOTHNESS.contains(&self.smoothness) {
             return Err("Choose 8–64 segments for round solids.".into());
         }
+        if self.is_round(shape) && self.smoothness > self.max_smoothness(shape, count) {
+            return Err(format!("{count} solids can use at most {} segments each.", self.max_smoothness(shape, count)));
+        }
+        if !Self::TUBE.contains(&self.tube) || !self.stretch.iter().all(|v| Self::STRETCH.contains(v)) || !(0.0..=1.0).contains(&self.variation) {
+            return Err("Use ring thickness 0.1–0.9, proportions 0.25–4 and variation 0–1.".into());
+        }
         Ok(())
+    }
+
+    /// Native Scale of solid `index`, in percent: the proportions times its seeded variation.
+    fn scale(&self, index: usize) -> [f64; 3] {
+        let swing = |axis: u64| {
+            let mut x = ((u64::from(self.seed) << 32) | index as u64) ^ axis.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            x ^= x >> 31;
+            (x >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        let v = f64::from(self.variation);
+        let whole = 1.0 + 0.6 * v * swing(0);
+        std::array::from_fn(|a| 100.0 * f64::from(self.stretch[a]) * whole * (1.0 + 0.35 * v * swing(a as u64 + 1)))
     }
 }
 
@@ -117,6 +206,23 @@ fn property<'a>(layer: &'a mut Layer, path: &str) -> Result<&'a mut effectcraft_
     layer.props.prop_mut(path).ok_or_else(|| format!("Cannot set the solid property {path}."))
 }
 
+/// Keys one placement may write across every generated layer: the motion limit's solids with
+/// each of six tracks changing at every sample, plus a group null's position and orientation.
+pub const KEY_BUDGET: usize = (Formation::MOTION_LIMIT as usize * 6 + 2) * Formation::SAMPLES;
+
+/// Why this formation cannot move this way, if it cannot: animated rows, or a camera follow that
+/// keys every solid instead of one group null, take at most [`Formation::MOTION_LIMIT`] solids.
+pub fn motion_refusal(layout: &Formation, animated: bool, follow: bool, group: bool) -> Option<String> {
+    let keyed = follow && !group;
+    layout.admit_motion(animated || keyed).err().map(|e| {
+        if keyed && !animated && layout.count > Formation::MOTION_LIMIT {
+            format!("Following the camera keys every solid, which allows at most {} solids. Group them under a 3D null instead.", Formation::MOTION_LIMIT)
+        } else {
+            e.to_owned()
+        }
+    })
+}
+
 pub(super) fn insert(
     project: &mut Project,
     target: &LayerTarget,
@@ -126,19 +232,19 @@ pub(super) fn insert(
     solids: SolidLook,
     camera: Option<&CameraTrack>,
 ) -> Result<Placement, String> {
-    solids.validate()?;
+    let animated = field.is_some_and(Field::uses_time);
+    let follow = camera.is_some_and(|c| c.frames.len() > 1);
+    if let Some(refusal) = motion_refusal(layout, animated, follow, solids.group) {
+        return Err(refusal);
+    }
+    solids.validate(layout.shape, layout.count)?;
     let comp = project.comp(target.comp).ok_or("The composition is gone.")?.clone();
     if comp.renderer != Renderer::Advanced3D {
         return Err("Choose an Advanced 3D composition for Formation.".into());
     }
     let index = comp.layers.iter().position(|l| l.id == target.layer).ok_or("The selected layer is gone.")?;
     let anchor = comp.layer(target.layer).ok_or("The selected layer is gone.")?;
-    let kind = match layout.shape {
-        Solid::Cube => PrimitiveKind::Cube,
-        Solid::Sphere => PrimitiveKind::Sphere,
-        Solid::Cylinder => PrimitiveKind::Cylinder,
-        Solid::Cone => PrimitiveKind::Cone,
-    };
+    let kind = solids.form.kind(layout.shape);
     let size = [f64::from(comp.width), f64::from(comp.height)];
     if size[0].min(size[1]) == 0.0 {
         return Err("The composition has no dimensions.".into());
@@ -156,6 +262,7 @@ pub(super) fn insert(
 
     let mut generated = Vec::with_capacity(count + 1);
     let mut ids = Vec::with_capacity(count + 1);
+    let mut keys = 0;
     let mut rig = None;
     if solids.group {
         let name = comp.unique_layer_name("Formation Rig");
@@ -166,8 +273,8 @@ pub(super) fn insert(
         let start = null.layer_time(null.in_point);
         let end = null.layer_time(last);
         property(&mut null, "transform/anchor")?.value = Param::Vec3([0.0; 3]);
-        write_track(property(&mut null, "transform/position")?, start, end, samples, |i| Param::Vec3(arr(pivots[i].origin)));
-        write_track(property(&mut null, "transform/orientation")?, start, end, samples, |i| {
+        keys += write_track(property(&mut null, "transform/position")?, start, end, samples, |i| Param::Vec3(arr(pivots[i].origin)));
+        keys += write_track(property(&mut null, "transform/orientation")?, start, end, samples, |i| {
             Param::Vec3(pivots[i].turn.map_or([0.0; 3], |m| arr(m.orientation_angles())))
         });
         rig = Some(null.id);
@@ -194,7 +301,7 @@ pub(super) fn insert(
         let end = layer.layer_time(last);
         let at = |i: usize| poses[i * count + index];
         let mut track = |path: &str, value: &dyn Fn(usize) -> Param| -> Result<(), String> {
-            write_track(property(&mut layer, path)?, start, end, samples, value);
+            keys += write_track(property(&mut layer, path)?, start, end, samples, value);
             Ok(())
         };
         track("transform/position", &|i| Param::Vec3(arr(local(i, &at(i)).0)))?;
@@ -203,18 +310,32 @@ pub(super) fn insert(
             let [r, g, b] = at(i).color.map(f64::from);
             Param::Color([r, g, b, 1.0])
         })?;
-        match layout.shape {
-            Solid::Cube => {
+        match kind {
+            PrimitiveKind::Cube => {
                 for path in ["geometryOptions/width", "geometryOptions/height", "geometryOptions/depth"] {
                     track(path, &|i| Param::Scalar(at(i).size))?;
                 }
             }
-            Solid::Sphere | Solid::Cylinder | Solid::Cone => {
+            PrimitiveKind::Plane => {
+                for path in ["geometryOptions/width", "geometryOptions/height"] {
+                    track(path, &|i| Param::Scalar(at(i).size))?;
+                }
+            }
+            PrimitiveKind::Torus => {
+                let tube = f64::from(solids.tube);
+                track("geometryOptions/radius", &|i| Param::Scalar(at(i).size * 0.5 * (1.0 - tube)))?;
+                track("geometryOptions/tubeRadius", &|i| Param::Scalar(at(i).size * 0.5 * tube))?;
+            }
+            PrimitiveKind::Sphere | PrimitiveKind::Cylinder | PrimitiveKind::Cone => {
                 track("geometryOptions/radius", &|i| Param::Scalar(at(i).size * 0.5))?;
-                if layout.shape != Solid::Sphere {
+                if kind != PrimitiveKind::Sphere {
                     track("geometryOptions/height", &|i| Param::Scalar(at(i).size))?;
                 }
             }
+        }
+        let scale = solids.scale(index);
+        if scale != [100.0; 3] {
+            property(&mut layer, "transform/scale")?.value = Param::Vec3(scale);
         }
         let mut fixed = |path: &str, v: f64| -> Result<(), String> {
             property(&mut layer, path)?.value = Param::Scalar(v);
@@ -222,11 +343,14 @@ pub(super) fn insert(
         };
         fixed("materialOptions/metallic", 100.0 * f64::from(layout.metallic))?;
         fixed("materialOptions/roughness", 100.0 * f64::from(layout.roughness))?;
-        if layout.shape != Solid::Cube {
+        if solids.is_round(layout.shape) {
             fixed("geometryOptions/segments", f64::from(solids.smoothness))?;
-            if layout.shape == Solid::Sphere {
+            if matches!(kind, PrimitiveKind::Sphere | PrimitiveKind::Torus) {
                 fixed("geometryOptions/rings", f64::from((solids.smoothness / 2).max(4)))?;
             }
+        }
+        if keys > KEY_BUDGET {
+            return Err(format!("This placement would write more than {KEY_BUDGET} keys. Group the solids, turn them with the camera or review fewer solids."));
         }
         ids.push(layer.id);
         generated.push(layer);

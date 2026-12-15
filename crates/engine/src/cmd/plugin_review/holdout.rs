@@ -25,8 +25,8 @@ impl Session {
 
     pub(super) fn validate_layer_look(&self, grant: &LayerGrant, target: &LayerTarget, look: &LayerLook) -> Result<(), String> {
         reviewed_controls(grant.inner.check(&self.plugin_review, target)?, look)?;
-        if matches!(look.settings, Settings::Formation(_)) {
-            look.solids.validate()?;
+        if let Settings::Formation(layout) = look.settings {
+            look.solids.validate(layout.shape, layout.count)?;
             if grant.uses_camera() {
                 look.camera.validate()?;
             }

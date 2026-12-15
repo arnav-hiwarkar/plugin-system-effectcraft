@@ -215,3 +215,44 @@ fn beacon_previews_other_frames_and_the_original_privately() {
     assert!(s.plugin_layer_job(&grant, &look, 32).is_err(), "a pose and a frame at once");
     assert!(std::sync::Arc::ptr_eq(&before, &s.project), "previews leave the project as it was");
 }
+
+/// Native geometry choices change the generated primitives, not the reviewed package: rings with
+/// per-solid variation land in one undo step, round detail shares one budget, and solids that
+/// would each be keyed are limited unless a group null carries the motion.
+#[test]
+fn formation_geometry_varies_natively_within_its_budgets() {
+    use crate::commands::plugin_review::{Form, Solid, SolidLook, motion_refusal};
+    use craft_plugin_review::recipe::Formation;
+    use effectcraft_project::{LayerSource, PrimitiveKind};
+    let mut s = Session::default();
+    s.execute("comp.new", json!({"name": "Main", "width": 64, "height": 48, "frameRate": 30, "duration": 1})).unwrap();
+    s.execute("comp.renderer", json!({"renderer": "advanced3d"})).unwrap();
+    let lid = s.execute("layer.newSolid", json!({"color": "#808080", "width": 64, "height": 48})).unwrap()["layer"].as_u64().unwrap();
+    s.state.selected_layers = vec![LayerId(lid)];
+    s.plugin_review_import_bundled_formation().unwrap();
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let mut look = LayerLook::from_grant(&offer, &grant);
+    look.solids.form = Form::Ring;
+    look.solids.variation = 1.0;
+    look.solids.seed = 7;
+    let steps = s.history.undo.len();
+    s.plugin_layer_apply(grant, &look).unwrap();
+    assert_eq!(s.history.undo.len(), steps + 1, "one undo step");
+    let comp = s.active_comp().unwrap();
+    let rings: Vec<_> = comp.layers.iter().filter(|l| matches!(l.source, LayerSource::Primitive { kind: PrimitiveKind::Torus })).collect();
+    assert!(rings.len() > 1, "every solid became a ring");
+    let scales: Vec<_> = rings.iter().map(|l| l.props.prop("transform/scale").unwrap().value.clone()).collect();
+    assert!(scales.windows(2).any(|w| w[0] != w[1]), "variation gives solids their own proportions");
+    assert!(rings.iter().all(|l| l.props.prop("transform/scale").unwrap().keys.is_empty()), "variation adds no keys");
+    assert!(s.undo());
+    assert!(s.active_comp().unwrap().layers.iter().all(|l| !matches!(l.source, LayerSource::Primitive { .. })));
+
+    let round = SolidLook::DEFAULT;
+    assert!(round.max_smoothness(Solid::Sphere, Formation::LIMIT) < round.max_smoothness(Solid::Sphere, 24), "more solids get fewer facets each");
+    let crowd = Formation { count: Formation::MOTION_LIMIT + 1, ..Formation::default() };
+    assert!(motion_refusal(&crowd, false, false, false).is_none(), "a static crowd is fine");
+    assert!(motion_refusal(&crowd, true, false, true).is_some(), "an animated crowd is refused");
+    assert!(motion_refusal(&crowd, false, true, false).is_some(), "an ungrouped follow keys every solid");
+    assert!(motion_refusal(&crowd, false, true, true).is_none(), "a group null carries the follow");
+}
