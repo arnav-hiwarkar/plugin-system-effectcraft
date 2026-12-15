@@ -17,6 +17,7 @@
 //! `dialog.pluginPackage.enable`, `dialog.pluginPackage.reset`, `dialog.pluginPackage.apply`,
 //! `dialog.pluginPackage.cancel`.
 
+mod paint;
 use effectcraft_engine::commands::plugin_review::{Grant, LayerLook, LayerTarget, Offer, PreviewTask, Settings, Status};
 use effectcraft_engine::project::LayerId;
 use egui::{Color32, vec2};
@@ -54,6 +55,7 @@ pub(crate) struct Enabled {
     /// The layer the grant is for.
     layer: LayerId,
     look: LayerLook,
+    paint: Option<paint::Paint>,
     preview: Option<egui::TextureHandle>,
     pending: Option<PreviewTask<effectcraft_engine::raster::Image>>,
     /// The controls changed since the last preview.
@@ -198,6 +200,9 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     app.auto.add("dialog.pluginPackage.preview", r.rect, "Preview");
                 }
                 ui.add_space(8.0);
+                if let Some(paint) = &mut on.paint {
+                    on.dirty |= paint.show(ui, &mut on.look);
+                }
                 if on.pending.is_some() {
                     ui.spinner();
                     ui.label(tr("Rendering private preview…"));
@@ -249,7 +254,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                         "dialog.pluginPackage.apply",
                         "Apply",
                         true,
-                        on.error.is_none() && !on.dirty && on.pending.is_none() && on.preview.is_some(),
+                        on.error.is_none() && on.paint.as_ref().is_none_or(paint::Paint::ready) && !on.dirty && on.pending.is_none() && on.preview.is_some(),
                         Act::Apply,
                     );
                     button(ui, "dialog.pluginPackage.reset", "Reset Controls", false, true, Act::Reset);
@@ -301,6 +306,9 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
         Some(Act::Reset) => {
             if let Some(Flow::Enabled(on)) = &mut app.plugin_package {
                 on.look = LayerLook::from_offer(&on.offer);
+                if let Some(paint) = &mut on.paint {
+                    paint.reset(&mut on.look);
+                }
                 on.dirty = true;
             }
         }
@@ -318,9 +326,13 @@ fn enable(app: &mut EffectcraftApp) {
         }
     };
     let layer = app.session.plugin_layer_target().map(|target| target.layer()).unwrap_or_default();
-    let granted = app.session.plugin_layer_enable(&offer);
+    let granted = app.session.plugin_layer_enable(&offer).and_then(|grant| {
+        let paint = app.session.plugin_layer_brushes(&grant)?.map(paint::Paint::new);
+        Ok((grant, paint))
+    });
     app.plugin_package = Some(match granted {
-        Ok(grant) => Flow::Enabled(Box::new(Enabled {
+        Ok((grant, paint)) => Flow::Enabled(Box::new(Enabled {
+            paint,
             look: LayerLook::from_offer(&offer),
             offer,
             grant,
@@ -360,6 +372,9 @@ fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
     if let Err(e) = app.session.plugin_layer_check(&on.grant) {
         on.pending = None;
         on.preview = None;
+        if on.paint.take().is_some() {
+            on.look = LayerLook::from_offer(&on.offer);
+        }
         on.error = Some(format!("{e} {}", tr("Review the current selection again.")));
         return;
     }

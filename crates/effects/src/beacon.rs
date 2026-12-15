@@ -24,7 +24,7 @@
 //! re-encoded.
 
 pub use craft_plugin_lab::beacon::motion;
-use craft_plugin_lab::beacon::{Flare, Refusal};
+use craft_plugin_lab::beacon::{Flare, Holdout, Refusal};
 use effectcraft_color::ColorSpace;
 use effectcraft_keyframe::Value;
 use effectcraft_project::ParamUi;
@@ -56,6 +56,8 @@ pub(crate) fn specs() -> Vec<EffectSpec> {
             p("streak", "Streak", num(35.0), pct()),
             p("streakAngle", "Streak Angle", num(0.0), ParamUi::Angle),
             p("ring", "Ring", num(20.0), pct()),
+            p("holdoutStrength", "Holdout Strength", num(100.0), pct()),
+            p("lightHoldout", "Light Holdout", Value::Str(String::new()), ParamUi::Hidden),
         ],
         render: beacon,
         gpu: false,
@@ -93,6 +95,28 @@ fn beacon(ctx: &EffectCtx, mut b: Buf) -> Buf {
     let anchor = (x as usize, y as usize);
     let mut flare = flare(ctx, b.scale);
     let hold = ctx.params.e("whenLost") == 1;
+    let encoded = ctx.params.s("lightHoldout");
+    let strength = (ctx.params.f("holdoutStrength") / 100.0).clamp(0.0, 1.0) as f32;
+    if !encoded.is_empty() && strength > 0.0 {
+        let Ok(mask) = Holdout::decode(encoded) else { return b };
+        let Ok(sample) = mask.projection(b.offset, ctx.layer_size.map(|v| v * b.scale)) else { return b };
+        let space = ctx.env.working_space.unwrap_or(ColorSpace::Srgb);
+        let draw = |f: &Flare, data: &mut [Px]| {
+            f.apply_projected(
+                w,
+                data,
+                anchor,
+                |x, y| 1.0 - strength * (1.0 - sample(x, y)),
+                |p| if ctx.env.working_linear { p } else { decode(space, p) },
+                |p| if ctx.env.working_linear { p } else { encode(space, p) },
+            )
+        };
+        if matches!(draw(&flare, &mut b.img.data), Err(Refusal::Lost)) && hold {
+            flare.search = 0;
+            let _ = draw(&flare, &mut b.img.data);
+        }
+        return b;
+    }
     if ctx.env.working_linear {
         // A refusal writes nothing: the layer passes through unchanged.
         let _ = light(&mut flare, w, &mut b.img.data, anchor, hold);

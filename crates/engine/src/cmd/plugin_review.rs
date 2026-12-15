@@ -23,6 +23,9 @@
 //!    keyframes, saves and renders like any other, and a saved project needs no package.
 
 mod formation;
+mod holdout;
+pub use craft_plugin_review::recipe::{MAX_POINTS, StrokePoint};
+pub use holdout::BrushBoard;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -113,6 +116,7 @@ pub struct LayerLook {
     pub light: [f64; 2],
     pub hold: bool,
     pub custom: Vec<f32>,
+    holdout: Option<Arc<str>>,
 }
 
 impl LayerLook {
@@ -120,7 +124,7 @@ impl LayerLook {
 
     /// The package's settings with Beacon's default position.
     pub fn new(settings: Settings) -> Self {
-        LayerLook { settings, light: Self::DEFAULT_LIGHT, hold: false, custom: Vec::new() }
+        LayerLook { settings, light: Self::DEFAULT_LIGHT, hold: false, custom: Vec::new(), holdout: None }
     }
 
     pub fn from_offer(offer: &Offer) -> Self {
@@ -203,6 +207,9 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, fie
         g.prop_mut("basicCorrection/inputLut").ok_or("Missing Input LUT.")?.value = Param::Enum(1);
         g.prop_mut("basicCorrection/inputLutFile").ok_or("Missing embedded LUT control.")?.value = Param::Str(text);
     } else {
+        if let Some(mask) = &look.holdout {
+            g.prop_mut("lightHoldout").ok_or("Missing Beacon holdout control.")?.value = Param::Str(mask.to_string());
+        }
         for (id, value) in beacon_params(look, size)? {
             g.prop_mut(id).ok_or_else(|| format!("Beacon is missing control {id}."))?.value = value;
         }
@@ -295,7 +302,7 @@ impl Session {
         use effectcraft_project::{ColorEngine, ColorSpace, HdrMode};
         let package = self.plugin_review.offer_one_of(
             &[Reference::Beacon, Reference::Grade, Reference::Formation, Reference::Drift],
-            Capabilities { field_v1: true, field_v2: true, sliders: true, ..Default::default() },
+            Capabilities { field_v1: true, field_v2: true, sliders: true, mask_paint: true, ..Default::default() },
         )?;
         if matches!(package.settings, Settings::Formation(_))
             && self.active_comp().is_none_or(|comp| comp.renderer != effectcraft_project::Renderer::Advanced3D)
@@ -371,7 +378,7 @@ impl Session {
         max_side: u32,
     ) -> std::result::Result<impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> std::result::Result<Image, String> + Send + 'static + use<>, String> {
         let target = self.plugin_layer_target().inspect_err(|_| grant.cancel())?;
-        reviewed_controls(grant.check(&self.plugin_review, &target)?, look)?;
+        self.validate_layer_look(grant, &target, look)?;
         let field = grant.field_with(&self.plugin_review, &target, &look.custom)?;
         let look = look.clone();
         let cancelled = grant.cancellation();
@@ -406,7 +413,7 @@ impl Session {
     /// reviewed package changed since the user enabled it.
     pub fn plugin_layer_apply(&mut self, grant: Grant<LayerTarget>, look: &LayerLook) -> std::result::Result<Uid, String> {
         let target = self.plugin_layer_target()?;
-        reviewed_controls(grant.check(&self.plugin_review, &target)?, look)?;
+        self.validate_layer_look(&grant, &target, look)?;
         let field = grant.field_with(&self.plugin_review, &target, &look.custom)?;
         grant.finish(&self.plugin_review, &target)?;
         if let Settings::Formation(layout) = &look.settings {

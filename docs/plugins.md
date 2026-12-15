@@ -74,3 +74,9 @@ Check the actual composition view before committing the layout.
 Select a visible layer at least two frames long. Choose **Effect → Plugin Package… → Use Bundled Drift** or open Fireflies.craftplugin. Review and enable for that layer. Change Seed for another distribution, then tune speed and drag. Simulation seconds maps the layer span onto up to eight seconds of motion. The private preview uses the selection and current time. Cancel discards it. Apply creates one editable Drift effect and Undo removes it.
 
 The three field outputs control simulation time, size and brightness over the layer. Varying channels become keyframes. A constant stays editable as one value. Particles brighten covered pixels only, so use an opaque dark layer to see them in isolation. Rendering uses the CPU with a bounded cache per thread. No package or particle state is needed to reopen the saved edit.
+
+### Paint a Beacon holdout
+
+Import Shade.craftplugin in **Effect → Plugin Package…**. Choose a layer at least two frames long and enable for that layer. Select Feather or Hard edge. Draw on the black layer grid and release to refresh the private composition preview. A white mark blocks the light in that location. The pad shows the entire effect area before layer placement. It is separate from the composition view. Holdouts follow the effect area and stay fixed as the light moves. They do not change which highlight is selected.
+
+Undo stroke restores up to 16 previous gestures. Clear holdout discards all strokes. Cancel discards the draft. Apply bakes the mask and motion into one native Beacon. Adjust **Holdout Strength** after adoption. Repainting requires another review. A project stores only the fixed coverage plane, up to 256 samples on the long side, and native controls. A pack requiring pen pressure is refused at review. Use a separate pressure-independent pack for interchange with PhotoCraft.
