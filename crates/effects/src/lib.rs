@@ -9,6 +9,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod analysis_cache;
+mod beacon;
 pub mod audio_fx;
 mod blur2;
 mod blur3;
@@ -754,6 +755,7 @@ pub fn registry() -> &'static [EffectSpec] {
         v.extend(stylize2::specs());
         v.extend(noise::specs());
         v.extend(generate2::specs());
+        v.extend(beacon::specs());
         v.extend(distort2::specs());
         v.extend(perspective::specs());
         v.extend(transition::specs());
