@@ -338,3 +338,102 @@ fn formation_links_join_solids_within_their_budgets() {
     assert!(moving.keys > KEY_BUDGET, "moving solids at the motion limit cannot also be linked");
     assert!(plain.budget(Solid::Sphere, Formation::MOTION_LIMIT, true, false).keys <= KEY_BUDGET, "unlinked moving solids stay inside the key budget");
 }
+
+fn reopen_reviewed_project(s: &mut Session) -> Session {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native.ecproj");
+    s.execute("file.saveAs", json!({"path": path})).unwrap();
+    let mut reopened = Session::default();
+    reopened.execute("file.open", json!({"path": path})).unwrap();
+    assert!(reopened.plugin_review_status().is_none());
+    assert_eq!(*reopened.project, *s.project);
+    reopened
+}
+
+#[test]
+fn reviewed_optics_preserves_pixels_across_preview_redo_and_reopen() {
+    use craft_plugin_review::{
+        Settings,
+        recipe::{
+            Recipe,
+            optics::{Optics, Pass},
+        },
+    };
+    let mut s = Session::default();
+    s.execute("comp.new", json!({"name": "Light", "width": 128, "height": 80, "frameRate": 24, "duration": 2})).unwrap();
+    let lid = s.execute("layer.newSolid", json!({"color": "#8099bf", "width": 128, "height": 80})).unwrap()["layer"].as_u64().unwrap();
+    s.state.selected_layers = vec![LayerId(lid)];
+    let comp = s.state.active_comp.unwrap();
+    let render = |s: &Session| s.render_rgba8(comp, Default::default(), 0).unwrap().2;
+    let original = render(&s);
+    let mut recipe = Recipe::new("org.example.optics", [1, 0, 0], Settings::Grade { contrast: 1.0, saturation: 1.0, strength: 0.75 }).unwrap();
+    recipe.optics = Some(Optics {
+        version: 1,
+        passes: vec![
+            Pass::Bloom { radius: 5, threshold: 0.15, knee: 0.1, gain: 0.6, tint: [1.0, 0.5, 0.15] },
+            Pass::Crt { pitch: 4, scan: 0.35, grille: 0.1, split: 1 },
+        ],
+    });
+    let bytes = recipe.pack().unwrap();
+    assert!(!s.plugin_review_import(&bytes).unwrap().enabled);
+    let steps = s.history.undo.len();
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let look = LayerLook::from_grant(&offer, &grant);
+    let stopped = s.plugin_layer_job(&grant, &look, 128).unwrap();
+    grant.cancel();
+    assert!(stopped(Default::default()).is_err());
+    assert!(s.plugin_layer_apply(grant, &look).is_err());
+    assert!(render(&s) == original);
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let mut look = LayerLook::from_grant(&offer, &grant);
+    look.compare_gpu = LayerLook::GPU_COMPARISON;
+    let frame = s.plugin_layer_job(&grant, &look, 128).unwrap()(Default::default()).unwrap();
+    let preview = frame.image.to_rgba8_over(s.active_comp().unwrap().background);
+    assert!(preview != original);
+    assert!(render(&s) == original);
+    s.plugin_layer_apply(grant, &look).unwrap();
+    assert_eq!(s.history.undo.len(), steps + 1);
+    assert!(render(&s) == preview);
+    assert!(s.undo());
+    assert!(render(&s) == original);
+    assert!(s.redo());
+    s.plugin_review_clear();
+    assert!(render(&s) == preview);
+    let reopened = reopen_reviewed_project(&mut s);
+    assert!(render(&reopened) == preview);
+}
+
+#[test]
+fn motion_animators_survive_without_the_reviewed_package() {
+    use crate::commands::plugin_review::MotionUnits;
+    use craft_plugin_review::{
+        Settings,
+        recipe::{Motion, Recipe},
+    };
+    let recipe =
+        Recipe::new("org.example.type", [1, 0, 0], Settings::Motion(Motion { text_only: true, stagger: 0.4, travel: [0.1, 0.0], fade: true })).unwrap();
+    for (units, count) in [(MotionUnits::Characters, 5), (MotionUnits::Words, 2)] {
+        let mut s = Session::default();
+        s.execute("comp.new", json!({"name":"Title","width":320,"height":180,"frameRate":24,"duration":2})).unwrap();
+        let lid = LayerId(s.execute("layer.newText", json!({"text":"Hi Sun","size":36})).unwrap()["layer"].as_u64().unwrap());
+        s.state.selected_layers = vec![lid];
+        let animators = |s: &Session| s.active_comp().unwrap().layer(lid).unwrap().props.group("text/animators").unwrap().groups().count();
+        s.plugin_review_import(&recipe.pack().unwrap()).unwrap();
+        let offer = s.plugin_motion_offer(units).unwrap();
+        let grant = s.plugin_layer_enable(&offer, false).unwrap();
+        let look = LayerLook::from_grant(&offer, &grant);
+        let steps = s.history.undo.len();
+        s.plugin_layer_preview(&grant, &look, 160).unwrap();
+        assert_eq!(animators(&s), 0);
+        s.plugin_layer_apply(grant, &look).unwrap();
+        assert_eq!(s.history.undo.len(), steps + 1);
+        assert_eq!(animators(&s), count);
+        assert!(s.undo());
+        assert_eq!(animators(&s), 0);
+        assert!(s.redo());
+        s.plugin_review_clear();
+        assert_eq!(animators(&reopen_reviewed_project(&mut s)), count);
+    }
+}
