@@ -53,8 +53,6 @@ pub(crate) struct Enabled {
     grant: Grant<BeaconTarget>,
     /// The layer the grant is for.
     layer: LayerId,
-    /// The package's settings, for Reset.
-    package: Settings,
     look: BeaconLook,
     preview: Option<egui::TextureHandle>,
     pending: Option<PreviewTask<effectcraft_engine::raster::Image>>,
@@ -197,6 +195,16 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     ui.spinner();
                     ui.label(tr("Rendering private preview…"));
                 }
+                if !on.offer.controls.is_empty() {
+                    ui.label(tr("Package controls"));
+                    for (control, value) in on.offer.controls.iter().zip(&mut on.look.custom) {
+                        if ui.add(egui::Slider::new(value, control.min..=control.max).text(control.label.as_str())).changed() {
+                            on.dirty = true;
+                            ctx.request_repaint();
+                        }
+                    }
+                    ui.separator();
+                }
                 if controls(app, ui, &mut on.look) {
                     on.dirty = true;
                     ctx.request_repaint();
@@ -270,7 +278,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
         Some(Act::ReviewAgain) => app.plugin_package = Some(offered(app)),
         Some(Act::Reset) => {
             if let Some(Flow::Enabled(on)) = &mut app.plugin_package {
-                on.look = BeaconLook::new(on.package);
+                on.look = BeaconLook::from_offer(&on.offer);
                 on.dirty = true;
             }
         }
@@ -288,14 +296,13 @@ fn enable(app: &mut EffectcraftApp) {
         }
     };
     let layer = app.session.plugin_beacon_target().map(|target| target.layer()).unwrap_or_default();
-    let granted = app.session.plugin_beacon_enable(&offer).and_then(|grant| app.session.plugin_beacon_check(&grant).map(|package| (grant, package)));
+    let granted = app.session.plugin_beacon_enable(&offer);
     app.plugin_package = Some(match granted {
-        Ok((grant, package)) => Flow::Enabled(Box::new(Enabled {
+        Ok(grant) => Flow::Enabled(Box::new(Enabled {
+            look: BeaconLook::from_offer(&offer),
             offer,
             grant,
             layer,
-            package,
-            look: BeaconLook::new(package),
             preview: None,
             pending: None,
             dirty: true,

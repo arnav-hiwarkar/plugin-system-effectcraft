@@ -26,6 +26,8 @@ Beacon, a lens light, is the one package that can be enabled, and only by the us
 5. Apply adds a Beacon effect to that layer as one undo step. From then on it is an ordinary
    effect: it keyframes, saves with the project and renders without the package.
 
+A recipe can provide up to eight sliders under **Package controls**. For example, Pendulum changes swing count and reach. Reset Controls restores the package defaults. The resulting animation stays editable as native keys.
+
 For an animated recipe such as Orbit, choose a layer at least two frames long. The kit
 samples 65 positions and brightness multipliers. The dialog offsets the path with Light
 Position. Apply writes regular layer-time keys, which remain editable on reopen. Static

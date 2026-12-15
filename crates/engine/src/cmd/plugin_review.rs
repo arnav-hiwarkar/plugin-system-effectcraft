@@ -101,11 +101,12 @@ impl Offer {
 /// The native controls the dialog shows while a grant is held: the package's settings as the
 /// user adjusted them, where the light sits (fractions of the layer's width and height) and what
 /// happens when the highlight is lost (`hold`: keep the light at its position).
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct BeaconLook {
     pub settings: Settings,
     pub light: [f64; 2],
     pub hold: bool,
+    pub custom: Vec<f32>,
 }
 
 impl BeaconLook {
@@ -113,7 +114,11 @@ impl BeaconLook {
 
     /// The package's settings with Beacon's default position.
     pub fn new(settings: Settings) -> Self {
-        BeaconLook { settings, light: Self::DEFAULT_LIGHT, hold: false }
+        BeaconLook { settings, light: Self::DEFAULT_LIGHT, hold: false, custom: Vec::new() }
+    }
+
+    pub fn from_offer(offer: &Offer) -> Self {
+        Self { custom: offer.controls.iter().map(|control| control.default).collect(), ..Self::new(offer.settings) }
     }
 }
 
@@ -224,7 +229,7 @@ impl Session {
     /// enables it).
     pub fn plugin_beacon_offer(&self) -> std::result::Result<Offer, String> {
         Ok(Offer {
-            package: self.plugin_review.offer_with(Reference::Beacon, Capabilities { field_v1: true, ..Default::default() })?,
+            package: self.plugin_review.offer_with(Reference::Beacon, Capabilities { field_v1: true, sliders: true, ..Default::default() })?,
             target: self.plugin_beacon_target(),
         })
     }
@@ -288,8 +293,8 @@ impl Session {
         max_side: u32,
     ) -> std::result::Result<impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> std::result::Result<Image, String> + Send + 'static + use<>, String> {
         let target = self.plugin_beacon_target().inspect_err(|_| grant.cancel())?;
-        let motion = grant.field(&self.plugin_review, &target)?.map(effectcraft_effects::beacon::motion).transpose()?;
-        let look = *look;
+        let motion = grant.field_with(&self.plugin_review, &target, &look.custom)?.as_ref().map(effectcraft_effects::beacon::motion).transpose()?;
+        let look = look.clone();
         let cancelled = grant.cancellation();
         let footage = self.footage.clone();
         let expr = self.expr.clone();
@@ -318,7 +323,7 @@ impl Session {
     /// reviewed package changed since the user enabled it.
     pub fn plugin_beacon_apply(&mut self, grant: Grant<BeaconTarget>, look: &BeaconLook) -> std::result::Result<Uid, String> {
         let target = self.plugin_beacon_target()?;
-        let motion = grant.field(&self.plugin_review, &target)?.map(effectcraft_effects::beacon::motion).transpose()?;
+        let motion = grant.field_with(&self.plugin_review, &target, &look.custom)?.as_ref().map(effectcraft_effects::beacon::motion).transpose()?;
         grant.finish(&self.plugin_review, &target)?;
         self.edit("Apply Beacon", None, |project, state| {
             let uid = add_beacon(project, &target, look, motion.as_ref()).map_err(crate::EngineError::Other)?;
