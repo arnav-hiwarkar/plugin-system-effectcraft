@@ -1,5 +1,6 @@
 //! Native persistence and working-space conversion for a reviewed linear optical stack.
 use crate::{Buf, EffectCtx, EffectSpec, Params, num, p, pct};
+pub use craft_plugin_lab::optics::Comparison;
 use craft_plugin_lab::optics::{Primaries, Stack};
 use effectcraft_color::ColorSpace;
 use effectcraft_keyframe::Value;
@@ -62,9 +63,8 @@ fn render(ctx: &EffectCtx, mut b: Buf) -> Buf {
         };
         let stopped = || host.is_some_and(|h| h.render_stopped());
         let w = b.img.width as usize;
-        let mut result = stack.render(
-            w,
-            b.img.height as usize,
+        let mut result = stack.render_checked(
+            [w, b.img.height as usize],
             b.scale as f32,
             primaries,
             |i| {
@@ -72,6 +72,7 @@ fn render(ctx: &EffectCtx, mut b: Buf) -> Buf {
                 if ctx.env.working_linear { p } else { crate::beacon::decode(space, p) }
             },
             stopped,
+            host.and_then(|h| h.optical_comparison()),
         )?;
         if !ctx.env.working_linear {
             for row in result.chunks_exact_mut(w) {

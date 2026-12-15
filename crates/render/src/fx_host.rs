@@ -63,14 +63,19 @@ impl EffectHost for FxHost<'_, '_, '_> {
     fn render_stopped(&self) -> bool {
         self.r.footage.called_off()
     }
+    fn optical_comparison(&self) -> Option<&effectcraft_effects::optics::Comparison> {
+        let review = self.r.reviewed_effect?;
+        let comparison = review.comparison?;
+        (self.layer.effects()?.groups().nth(self.index)?.uid == review.uid).then_some(comparison)
+    }
     fn effect_refused(&self, reason: &'static str) {
         if self.render_stopped() {
             return;
         }
-        if let Some((uid, report)) = self.r.reviewed_effect
-            && self.layer.effects().and_then(|fx| fx.groups().nth(self.index)).is_some_and(|g| g.uid == uid)
+        if let Some(review) = self.r.reviewed_effect
+            && self.layer.effects().and_then(|fx| fx.groups().nth(self.index)).is_some_and(|g| g.uid == review.uid)
         {
-            let _ = report.set(reason);
+            let _ = review.refusal.set(reason);
         }
         if self.r.effect_refusal.is_none_or(|report| report.set(reason).is_ok()) {
             log::warn!("Layer {:?} could not render its effect: {reason}", self.layer.id);

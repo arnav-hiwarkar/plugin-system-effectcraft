@@ -543,6 +543,9 @@ pub trait EffectHost: Sync {
     fn render_stopped(&self) -> bool {
         false
     }
+    fn optical_comparison(&self) -> Option<&optics::Comparison> {
+        None
+    }
     fn effect_refused(&self, _reason: &'static str) {}
     /// Pixels entering the effect stack, in effect space, before any effects. For an
     /// adjustment layer this is the composition below it, in the effect working space.

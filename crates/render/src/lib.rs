@@ -70,6 +70,13 @@ pub use pipeline::{Collapsed, FootagePicture, MediaOverride, PropertyOverride};
 /// with Collapse Transformations in a comp nested deeper than this is rendered flattened.
 pub const MAX_COLLAPSE_DEPTH: usize = 12;
 
+#[derive(Clone, Copy)]
+pub struct ReviewedEffect<'a> {
+    pub uid: effectcraft_project::Uid,
+    pub refusal: &'a std::sync::OnceLock<&'static str>,
+    pub comparison: Option<&'a effectcraft_effects::optics::Comparison>,
+}
+
 pub struct Renderer<'a> {
     pub project: &'a Project,
     pub footage: &'a dyn FootageSource,
@@ -77,7 +84,7 @@ pub struct Renderer<'a> {
     pub opts: RenderOpts,
     /// Processed-layer cache shared across frames (see [`cache`]). `None` renders everything.
     pub cache: Option<&'a LayerCache>,
-    pub reviewed_effect: Option<(effectcraft_project::Uid, &'a std::sync::OnceLock<&'static str>)>,
+    pub reviewed_effect: Option<ReviewedEffect<'a>>,
     pub effect_refusal: Option<&'a std::sync::OnceLock<&'static str>>,
     /// Where the source files this render reads are noted (see [`reads`]): the frame's own,
     /// from the footage source and from the buffers the layer cache serves. `None` records

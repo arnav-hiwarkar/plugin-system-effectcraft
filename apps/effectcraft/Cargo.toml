@@ -9,6 +9,9 @@ default-run = "effectcraft"
 [lints]
 workspace = true
 
+[features]
+plugin-gpu = ["effectcraft-engine/plugin-gpu"]
+
 [dependencies]
 craft-nightly = { workspace = true }
 effectcraft-engine = { workspace = true }

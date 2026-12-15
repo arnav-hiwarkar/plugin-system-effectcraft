@@ -43,7 +43,7 @@ image = { workspace = true }
 web-time = { workspace = true }
 exr = { workspace = true }
 # The shared Craft plugin kit's package review (local development path; review only, no runtime).
-craft-plugin-review = { git = "https://github.com/arnav-hiwarkar/plugins-craft-extensions", rev = "a9ae333c87815967b9d0f9696e42fd05f111e553" }
+craft-plugin-review = { git = "https://github.com/arnav-hiwarkar/plugins-craft-extensions", rev = "e06793f9e33691f6670fa2583693ac2696c9b36a" }
 
 [dev-dependencies]
 effectcraft-media = { workspace = true }
@@ -54,3 +54,7 @@ memory-stats = { workspace = true }
 same-file = { workspace = true }
 tempfile = { workspace = true }
 effectcraft-sam2 = { workspace = true }
+craft-pixel-gpu = { git = "https://github.com/arnav-hiwarkar/plugins-craft-extensions", rev = "e06793f9e33691f6670fa2583693ac2696c9b36a", default-features = false, optional = true }
+
+[features]
+plugin-gpu = ["dep:craft-pixel-gpu"]

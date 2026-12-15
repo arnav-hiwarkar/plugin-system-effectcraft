@@ -363,6 +363,19 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 if on.preview.is_some() || on.error.is_none() {
                     on.stage.tools(ui, app, &on.look, &on.offer.controls, t);
                 }
+                if on.offer.required.optics && LayerLook::GPU_COMPARISON {
+                    if ui.checkbox(&mut on.look.compare_gpu, tr("Compare GPU with CPU on this preview")).changed() {
+                        on.dirty = true;
+                        ctx.request_repaint();
+                    }
+                    if on.look.compare_gpu
+                        && !on.dirty
+                        && on.pending.is_none()
+                        && let Some(report) = on.preview.as_ref().and_then(|p| p.gpu_report.as_deref())
+                    {
+                        ui.weak(report);
+                    }
+                }
                 if let Some(shown) = &on.preview {
                     let live = on.error.is_none();
                     if on.stage.canvas(ui, app, &mut on.look, shown, live, t) {
@@ -652,7 +665,7 @@ fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
             _ if on.dirty => {}
             Ok(Shot { pixels, frame }) => {
                 let texture = texture("plugin-package-preview", pixels, on.preview.take().map(|old| old.texture));
-                on.preview = Some(view::Shown { texture, comp: frame.comp, key, frame: frame.frame, light: frame.light });
+                on.preview = Some(view::Shown { texture, gpu_report: frame.gpu_report, comp: frame.comp, key, frame: frame.frame, light: frame.light });
             }
             Err(e) => on.error = Some(e),
         }

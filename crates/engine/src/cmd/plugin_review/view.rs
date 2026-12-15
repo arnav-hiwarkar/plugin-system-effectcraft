@@ -7,6 +7,7 @@ use effectcraft_render::{EvalCtx, ExprHost};
 /// One private preview frame, with what the dialog needs to place layer points on it.
 pub struct LayerFrame {
     pub image: Image,
+    pub gpu_report: Option<String>,
     /// The composition size the image covers, in composition pixels.
     pub comp: [f64; 2],
     /// The frame this image shows, as an index into [`FrameSpan`].

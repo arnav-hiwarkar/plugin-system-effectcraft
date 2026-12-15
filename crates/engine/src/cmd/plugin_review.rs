@@ -127,6 +127,7 @@ impl LayerTarget {
 /// part of the granted target, so turning it on or off later makes the grant stale.
 pub struct LayerGrant {
     inner: Grant<LayerTarget>,
+    optics: bool,
     camera: Option<camera::CameraSample>,
     /// A camera sample taken since Enable found the bound frame.
     camera_matched: std::sync::atomic::AtomicBool,
@@ -219,6 +220,7 @@ impl Offer {
 /// happens when the highlight is lost (`hold`: keep the light at its position).
 #[derive(Clone)]
 pub struct LayerLook {
+    pub compare_gpu: bool,
     pub settings: Settings,
     pub light: [f64; 2],
     pub hold: bool,
@@ -237,6 +239,7 @@ pub struct LayerLook {
 }
 
 impl LayerLook {
+    pub const GPU_COMPARISON: bool = cfg!(all(feature = "plugin-gpu", not(target_arch = "wasm32")));
     pub const POSES: usize = craft_plugin_review::recipe::Formation::SAMPLES;
     const DEFAULT_LIGHT: [f64; 2] = [0.3, 0.3];
 
@@ -245,6 +248,7 @@ impl LayerLook {
         LayerLook {
             settings,
             light: Self::DEFAULT_LIGHT,
+            compare_gpu: false,
             hold: false,
             custom: Vec::new(),
             preview_pose: None,
@@ -676,7 +680,7 @@ impl Session {
             Ok(target)
         })?;
         let motion = motion.map(|m| (m, units, target_layers));
-        Ok(LayerGrant { inner, camera: bound, camera_matched: Default::default(), layers: Arc::default(), motion })
+        Ok(LayerGrant { inner, optics: offer.required.optics, camera: bound, camera_matched: Default::default(), layers: Arc::default(), motion })
     }
 
     /// The package's settings while `grant` still holds for the current target. The dialog
@@ -810,6 +814,7 @@ impl Session {
     {
         let time = FrameSpan::time(&target, look)?;
         let frame = look.preview_frame.or_else(|| FrameSpan::of(&target).ok().and_then(|span| span.enabled_at));
+        let compare_gpu = look.compare_gpu && edit.is_some() && grant.optics;
         let cancelled = grant.inner.cancellation();
         let footage = self.footage.clone();
         let expr = self.expr.clone();
@@ -845,10 +850,20 @@ impl Session {
             let refusal = std::sync::OnceLock::new();
             let mut renderer = Renderer::new(project, &input, opts);
             let proposed_refusal = std::sync::OnceLock::new();
-            renderer.reviewed_effect = proposed.map(|uid| (uid, &proposed_refusal));
+            #[cfg(all(feature = "plugin-gpu", not(target_arch = "wasm32")))]
+            let comparison = compare_gpu.then(craft_pixel_gpu::Gpu::comparison);
+            #[cfg(not(all(feature = "plugin-gpu", not(target_arch = "wasm32"))))]
+            let comparison: Option<effectcraft_effects::optics::Comparison> = {
+                let _ = compare_gpu;
+                None
+            };
+            renderer.reviewed_effect =
+                proposed.map(|uid| effectcraft_render::ReviewedEffect { uid, refusal: &proposed_refusal, comparison: comparison.as_ref() });
             renderer.effect_refusal = Some(&refusal);
             renderer.expr = expr.as_deref();
-            renderer.cache = lease.as_ref().and_then(preview::Lease::cache);
+            if comparison.is_none() {
+                renderer.cache = lease.as_ref().and_then(preview::Lease::cache);
+            }
             let image = renderer.comp_frame(target.comp, time);
             drop(renderer);
             let refused = refusal.get();
@@ -863,7 +878,7 @@ impl Session {
             if let Some(reason) = proposed_refusal.get() {
                 return Err((*reason).into());
             }
-            Ok(LayerFrame { image, comp: size, frame, light })
+            Ok(LayerFrame { image, comp: size, frame, light, gpu_report: comparison.map(|c| c.report()) })
         })
     }
 
