@@ -152,8 +152,12 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
     if let Flow::Enabled(on) = &mut flow {
         refresh(app, ctx, on);
     }
+    let automated = app.synthetic_in_flight || app.agent_in_flight || app.session.command_gate.is_some();
     let mut act: Option<Act> = None;
     super::dialogs::modal_vertical(ctx, "Plugin Package", vec2(560.0, 640.0), t, |ui| {
+        if automated {
+            ui.disable();
+        }
         let error = match &mut flow {
             Flow::Picking(_) => {
                 ui.label(tr("Waiting for a package…"));
@@ -244,6 +248,9 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             button(ui, "dialog.pluginPackage.choose", "Choose Package...", false, true, Act::Choose);
         });
     });
+    if automated {
+        act = None;
+    }
     if act.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         act = Some(Act::Cancel);
     }
