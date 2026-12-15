@@ -556,7 +556,7 @@ impl Session {
     pub fn plugin_layer_frames(&self, grant: &LayerGrant) -> std::result::Result<FrameSpan, String> {
         let target = self.plugin_grant_target(grant)?;
         grant.inner.check(&self.plugin_review, &target)?;
-        FrameSpan::of(&target).map(|(span, ..)| span)
+        FrameSpan::of(&target)
     }
 
     /// Freeze one private CPU render. Neither the session nor its undo history crosses to the worker.
@@ -609,7 +609,7 @@ impl Session {
             + 'static,
     {
         let time = FrameSpan::time(&target, look)?;
-        let frame = look.preview_frame.or_else(|| FrameSpan::of(&target).ok().and_then(|(span, ..)| span.enabled_at));
+        let frame = look.preview_frame.or_else(|| FrameSpan::of(&target).ok().and_then(|span| span.enabled_at));
         let cancelled = grant.inner.cancellation();
         let footage = self.footage.clone();
         let expr = self.expr.clone();

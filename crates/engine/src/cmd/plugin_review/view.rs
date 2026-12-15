@@ -54,20 +54,30 @@ pub struct FrameSpan {
 }
 
 impl FrameSpan {
-    pub(super) fn of(target: &LayerTarget) -> Result<(Self, Tick, Tick), String> {
+    pub(super) fn of(target: &LayerTarget) -> Result<Self, String> {
         let comp = target.project.comp(target.comp).ok_or("The composition is gone.")?;
         let layer = comp.layer(target.layer).ok_or("The selected layer is gone.")?;
-        let step = comp.frame_rate.frame_duration().0;
-        let length = i128::from(layer.out_point.0) - i128::from(layer.in_point.0);
-        if step <= 0 || length <= 0 {
+        let rate = comp.frame_rate;
+        if rate.num <= 0 || rate.den <= 0 || layer.out_point <= layer.in_point {
             return Err("The layer has no visible frames.".into());
         }
-        let count = u32::try_from((length + i128::from(step) - 1) / i128::from(step)).unwrap_or(u32::MAX);
-        let offset = i128::from(target.time.0) - i128::from(layer.in_point.0);
-        let enabled_at =
-            (offset >= 0 && offset % i128::from(step) == 0).then(|| offset / i128::from(step)).and_then(|i| u32::try_from(i).ok()).filter(|i| *i < count);
-        let span = FrameSpan { first: comp.frame_rate.frame_at(layer.in_point), count, enabled_at };
-        Ok((span, layer.in_point, Tick(step)))
+        let on_or_after = |t: Tick| {
+            let index = rate.frame_at(t);
+            if rate.tick_of(index) < t { index.saturating_add(1) } else { index }
+        };
+        let first = on_or_after(layer.in_point);
+        let end = on_or_after(layer.out_point);
+        if first >= end {
+            return Err("No composition frame starts inside this layer.".into());
+        }
+        let count = u32::try_from(end.saturating_sub(first)).unwrap_or(u32::MAX);
+        let grant = rate.frame_at(target.time);
+        let enabled_at = (rate.tick_of(grant) == target.time)
+            .then(|| grant.checked_sub(first))
+            .flatten()
+            .and_then(|offset| u32::try_from(offset).ok())
+            .filter(|&i| i < count);
+        Ok(Self { first, count, enabled_at })
     }
 
     /// The composition time a dialog renders for `look`: the granted frame, or one inspected frame.
@@ -76,11 +86,12 @@ impl FrameSpan {
         if look.preview_pose.is_some() {
             return Err("Inspect a pose or a frame, not both.".into());
         }
-        let (span, first, step) = Self::of(target)?;
+        let span = Self::of(target)?;
         if i >= span.count {
             return Err("Choose a frame inside the layer's visible span.".into());
         }
-        Ok(Tick(first.0.saturating_add(step.0.saturating_mul(i64::from(i)))))
+        let rate = target.project.comp(target.comp).ok_or("The composition is gone.")?.frame_rate;
+        Ok(rate.tick_of(span.first.saturating_add(i64::from(i))))
     }
 }
 
