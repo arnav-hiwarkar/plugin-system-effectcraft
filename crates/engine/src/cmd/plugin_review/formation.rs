@@ -192,13 +192,13 @@ pub(super) fn insert(
         layer.parent = rig;
         let start = layer.layer_time(layer.in_point);
         let end = layer.layer_time(last);
-        let at = |i: usize| -> &Pose { &poses[i * count + index] };
+        let at = |i: usize| poses[i * count + index];
         let mut track = |path: &str, value: &dyn Fn(usize) -> Param| -> Result<(), String> {
             write_track(property(&mut layer, path)?, start, end, samples, value);
             Ok(())
         };
-        track("transform/position", &|i| Param::Vec3(arr(local(i, at(i)).0)))?;
-        track("transform/orientation", &|i| Param::Vec3(arr(local(i, at(i)).1)))?;
+        track("transform/position", &|i| Param::Vec3(arr(local(i, &at(i)).0)))?;
+        track("transform/orientation", &|i| Param::Vec3(arr(local(i, &at(i)).1)))?;
         track("materialOptions/baseColor", &|i| {
             let [r, g, b] = at(i).color.map(f64::from);
             Param::Color([r, g, b, 1.0])
