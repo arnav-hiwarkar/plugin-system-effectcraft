@@ -221,6 +221,7 @@ pub struct Session {
     /// The plugin package under review (`plugin.review.*`, the shared Craft plugin kit's
     /// `craft-plugin-review`): display data only, never installed, enabled or run.
     pub plugin_review: craft_plugin_review::Review,
+    plugin_selection_epoch: u64,
     /// ScriptUI windows and panels opened by scripts (see [`scriptui`]).
     pub script_ui: scriptui::ScriptUi,
     /// The last physical-memory reading (Settings ▸ Memory & CPU budgets); `None` = unknown
@@ -393,6 +394,7 @@ impl Default for Session {
             snapshot: None,
             script: None,
             plugin_review: Default::default(),
+            plugin_selection_epoch: 0,
             script_ui: scriptui::ScriptUi::default(),
             sys_memory: None,
             memory_low: false,

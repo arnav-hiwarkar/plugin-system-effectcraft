@@ -193,7 +193,7 @@ Effects are addressed by id (`ec.<category>.<name>`) or display name in commands
 | Advanced Lightning | `ec.generate.advancedlightning` | 24 | GPU | 32 | Implemented |
 | Audio Spectrum | `ec.generate.audiospectrum` | 23 | GPU | 32 | Implemented |
 | Audio Waveform | `ec.generate.audiowaveform` | 17 | GPU | 32 | Implemented |
-| Beacon | `ec.generate.beacon` | 10 |  | 32 | Implemented |
+| Beacon | `ec.generate.beacon` | 10 |  | 32 | Add via Effect → Plugin Package… |
 | Beam | `ec.generate.beam` | 11 | GPU | 32 | Implemented |
 | Cell Pattern | `ec.generate.cellpattern` | 14 | GPU | 32 | Implemented |
 | Checkerboard | `ec.generate.checkerboard` | 10 | GPU | 32 | Implemented |

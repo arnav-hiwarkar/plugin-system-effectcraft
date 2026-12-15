@@ -16,12 +16,12 @@ Beacon, a lens light, is the one package that can be enabled, and only by the us
    `.craftplugin` file in the system's file chooser; Use Bundled Beacon imports the package that
    ships with EffectCraft. Either is an explicit import and replaces the previous review.
 2. The dialog shows the package's id, version, digest and the permission it asks for, switched
-   off.
+   off. Check the selected layer name before enabling.
 3. Enable for Selected Layer grants the package to the one selected layer of the active
    composition, as it is at that moment. No command, script or agent can enable a package.
 4. While enabled, Beacon's controls start from the package's settings and the preview renders
-   from a private copy of the project: nothing is recorded or saved. Any edit, undo, redo,
-   selection change or re-import makes the grant stale; Apply is then refused and the dialog
+   from a private copy of the project. Desktop previews run on a worker. Apply waits for the latest result. Any edit, undo, redo,
+   selection change, different frame or re-import invalidates the grant. Apply is then refused and the dialog
    says why. Cancel drops the grant and leaves the project as it was.
 5. Apply adds a Beacon effect to that layer as one undo step. From then on it is an ordinary
    effect: it keyframes, saves with the project and renders without the package.

@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 use craft_plugin_review::glow::MAX_PACKAGE_BYTES;
 use craft_plugin_review::reference::Reference;
-pub use craft_plugin_review::{Grant, Offer, Settings, Status};
+pub use craft_plugin_review::{Grant, PreviewTask, Settings, Status};
 use effectcraft_keyframe::Value as Param;
 use effectcraft_project::build::Ids;
 use effectcraft_project::{ItemId, LayerId, Project, Uid};
@@ -47,7 +47,8 @@ pub struct BeaconTarget {
     revision: u64,
     comp: ItemId,
     layer: LayerId,
-    selection: Vec<LayerId>,
+    selection_epoch: u64,
+    time: effectcraft_time::Tick,
 }
 
 impl PartialEq for BeaconTarget {
@@ -56,7 +57,8 @@ impl PartialEq for BeaconTarget {
             && self.revision == other.revision
             && self.comp == other.comp
             && self.layer == other.layer
-            && self.selection == other.selection
+            && self.selection_epoch == other.selection_epoch
+            && self.time == other.time
     }
 }
 
@@ -70,6 +72,27 @@ impl BeaconTarget {
     /// The layer the light goes on.
     pub fn layer(&self) -> LayerId {
         self.layer
+    }
+}
+
+/// Bind the displayed offer to the layer and frame being reviewed, before the user clicks Enable.
+pub struct Offer {
+    package: craft_plugin_review::Offer,
+    target: std::result::Result<BeaconTarget, String>,
+}
+
+impl std::ops::Deref for Offer {
+    type Target = craft_plugin_review::Offer;
+
+    fn deref(&self) -> &Self::Target {
+        &self.package
+    }
+}
+
+impl Offer {
+    pub fn layer_name(&self) -> Option<&str> {
+        let target = self.target.as_ref().ok()?;
+        Some(&target.project.comp(target.comp)?.layer(target.layer)?.name)
     }
 }
 
@@ -92,9 +115,15 @@ impl BeaconLook {
 
 /// Beacon's Effect Controls for `look` on a layer of `size` (the kit's normalized streak and ring
 /// become percentages, the light's position layer pixels).
-fn beacon_params(look: &BeaconLook, size: [f64; 2]) -> [(&'static str, Param); 10] {
-    let Settings::Beacon { search, threshold, radius, intensity, color, streak, angle_degrees, ring } = look.settings;
-    [
+fn beacon_params(look: &BeaconLook, size: [f64; 2]) -> std::result::Result<[(&'static str, Param); 10], String> {
+    let Settings::Beacon { search, threshold, radius, intensity, color, streak, angle_degrees, ring } = look.settings else {
+        return Err("Choose a Beacon package.".into());
+    };
+    look.settings.validate()?;
+    if !look.light.into_iter().all(|v| (0.0..=1.0).contains(&v)) {
+        return Err("Choose a light position inside the layer.".into());
+    }
+    Ok([
         ("lightPosition", Param::Vec2([look.light[0] * size[0], look.light[1] * size[1]])),
         ("searchRadius", Param::Scalar(search as f64)),
         ("highlightThreshold", Param::Scalar(f64::from(threshold))),
@@ -105,7 +134,7 @@ fn beacon_params(look: &BeaconLook, size: [f64; 2]) -> [(&'static str, Param); 1
         ("streak", Param::Scalar(f64::from(streak) * 100.0)),
         ("streakAngle", Param::Scalar(f64::from(angle_degrees))),
         ("ring", Param::Scalar(f64::from(ring) * 100.0)),
-    ]
+    ])
 }
 
 /// Add a Beacon with `look` to `target`'s layer in `project`, after the effects it already has.
@@ -123,10 +152,8 @@ fn add_beacon(project: &mut Project, target: &BeaconTarget, look: &BeaconLook) -
     let same = fx.groups().filter(|g| g.match_id == spec.id).count();
     let name = if same == 0 { spec.name.to_string() } else { format!("{} {}", spec.name, same.saturating_add(1)) };
     let mut g = effectcraft_effects::instantiate(spec, &mut Ids(&mut next), &name, size);
-    for (id, value) in beacon_params(look, size) {
-        if let Some(prop) = g.prop_mut(id) {
-            prop.value = value;
-        }
+    for (id, value) in beacon_params(look, size)? {
+        g.prop_mut(id).ok_or_else(|| format!("Beacon is missing control {id}."))?.value = value;
     }
     let uid = g.uid;
     fx.children.push(g.into());
@@ -174,7 +201,7 @@ impl Session {
     /// What enabling the reviewed package as Beacon would grant (switched off until the user
     /// enables it).
     pub fn plugin_beacon_offer(&self) -> std::result::Result<Offer, String> {
-        self.plugin_review.offer(Reference::Beacon)
+        Ok(Offer { package: self.plugin_review.offer(Reference::Beacon)?, target: self.plugin_beacon_target() })
     }
 
     /// The one layer a Beacon grant would be for now: the single selected layer of the active
@@ -182,7 +209,7 @@ impl Session {
     pub fn plugin_beacon_target(&self) -> std::result::Result<BeaconTarget, String> {
         let comp = self.active_comp().ok_or("Open a composition first.")?;
         let comp_id = self.active_comp_id().ok_or("Open a composition first.")?;
-        let selection = self.state.selected_layers.clone();
+        let selection = &self.state.selected_layers;
         let &[layer] = selection.as_slice() else {
             return Err(
                 if selection.is_empty() { "Select the layer for Beacon first." } else { "Select only one layer: Beacon is enabled for one layer." }.into()
@@ -192,34 +219,69 @@ impl Session {
         if l.effects().is_none() {
             return Err(format!("{} cannot hold effects.", l.name));
         }
-        Ok(BeaconTarget { project: self.project.clone(), revision: self.revision, comp: comp_id, layer, selection })
+        Ok(BeaconTarget {
+            project: self.project.clone(),
+            revision: self.revision,
+            comp: comp_id,
+            layer,
+            selection_epoch: self.plugin_selection_epoch,
+            time: self.time(),
+        })
     }
 
     /// Enable the reviewed package as Beacon for the current target. Only the user's Enable
     /// click in the plugin package dialog calls this; no command does.
     pub fn plugin_beacon_enable(&mut self, offer: &Offer) -> std::result::Result<Grant<BeaconTarget>, String> {
         let target = self.plugin_beacon_target()?;
-        self.plugin_review.enable(offer, target)
+        if offer.target.as_ref().map_err(Clone::clone)? != &target {
+            return Err("The layer or frame changed. Review the current target again.".into());
+        }
+        self.plugin_review.enable(&offer.package, target)
     }
 
     /// The package's settings while `grant` still holds for the current target.
     pub fn plugin_beacon_check(&self, grant: &Grant<BeaconTarget>) -> std::result::Result<Settings, String> {
-        grant.check(&self.plugin_review, &self.plugin_beacon_target()?)
+        let target = self.plugin_beacon_target().inspect_err(|_| grant.cancel())?;
+        grant.check(&self.plugin_review, &target)
     }
 
     /// The current frame with `look` on the granted layer, at most `max_side` pixels on its long
     /// side, rendered from a private copy of the project: no undo step, no shared cache, nothing
     /// saved.
     pub fn plugin_beacon_preview(&self, grant: &Grant<BeaconTarget>, look: &BeaconLook, max_side: u32) -> std::result::Result<Image, String> {
-        let target = self.plugin_beacon_target()?;
+        self.plugin_beacon_job(grant, look, max_side)?()
+    }
+
+    /// Freeze one private CPU render. Neither the session nor its undo history crosses to the worker.
+    pub fn plugin_beacon_job(
+        &self,
+        grant: &Grant<BeaconTarget>,
+        look: &BeaconLook,
+        max_side: u32,
+    ) -> std::result::Result<impl FnOnce() -> std::result::Result<Image, String> + Send + 'static + use<>, String> {
+        let target = self.plugin_beacon_target().inspect_err(|_| grant.cancel())?;
         grant.check(&self.plugin_review, &target)?;
-        let mut project = (*self.project).clone();
-        add_beacon(&mut project, &target, look)?;
-        let comp = project.comp(target.comp).ok_or("The composition is gone.")?;
-        let scale = (f64::from(max_side.max(1)) / f64::from(comp.width.max(comp.height).max(1))).min(1.0);
-        let mut renderer = Renderer::new(&project, self.footage.as_ref(), self.render_opts(RenderOpts { scale, backend: Backend::Auto, ..Default::default() }));
-        renderer.expr = self.expr.as_deref();
-        Ok(renderer.comp_frame(target.comp, self.time()))
+        let look = *look;
+        let cancelled = grant.cancellation();
+        let footage = self.footage.clone();
+        let expr = self.expr.clone();
+        let comp = target.project.comp(target.comp).ok_or("The composition is gone.")?;
+        let scale = (f64::from(max_side.clamp(1, 512)) / f64::from(comp.width.max(comp.height).max(1))).min(1.0);
+        let opts = self.render_opts(RenderOpts { scale, backend: Backend::Cpu, ..Default::default() });
+        Ok(move || {
+            if cancelled.is_cancelled() {
+                return Err("Preview cancelled.".into());
+            }
+            let mut project = (*target.project).clone();
+            add_beacon(&mut project, &target, &look)?;
+            let mut renderer = Renderer::new(&project, footage.as_ref(), opts);
+            renderer.expr = expr.as_deref();
+            let image = renderer.comp_frame(target.comp, target.time);
+            if cancelled.is_cancelled() {
+                return Err("Preview cancelled.".into());
+            }
+            Ok(image)
+        })
     }
 
     /// Add Beacon with `look` to the granted layer as one undo step and spend `grant`. Refused,
@@ -227,19 +289,13 @@ impl Session {
     /// reviewed package changed since the user enabled it.
     pub fn plugin_beacon_apply(&mut self, grant: Grant<BeaconTarget>, look: &BeaconLook) -> std::result::Result<Uid, String> {
         let target = self.plugin_beacon_target()?;
-        grant.check(&self.plugin_review, &target)?;
-        let uid = self
-            .edit("Apply Beacon", None, |project, state| {
-                let uid = add_beacon(project, &target, look).map_err(crate::EngineError::Other)?;
-                state.selected_props = vec![(target.layer, uid)];
-                Ok(uid)
-            })
-            .map_err(|e| e.to_string())?;
-        if let Err(e) = grant.finish(&self.plugin_review, &target) {
-            self.undo();
-            return Err(e);
-        }
-        Ok(uid)
+        grant.finish(&self.plugin_review, &target)?;
+        self.edit("Apply Beacon", None, |project, state| {
+            let uid = add_beacon(project, &target, look).map_err(crate::EngineError::Other)?;
+            state.selected_props = vec![(target.layer, uid)];
+            Ok(uid)
+        })
+        .map_err(|e| e.to_string())
     }
 }
 

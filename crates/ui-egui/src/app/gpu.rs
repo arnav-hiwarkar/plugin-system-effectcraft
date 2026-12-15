@@ -156,7 +156,7 @@ impl EffectcraftApp {
             }
             // The plugin package dialog's chooser: the dialog imports the file itself.
             if answer.command == panels::plugin_package::CHOOSE {
-                panels::plugin_package::answered(self, answer.paths);
+                panels::plugin_package::answered(self, answer.params.as_u64(), answer.paths);
                 continue;
             }
             menus::dialog_answered(self, answer);

@@ -109,6 +109,11 @@ fn beacon_needs_a_fresh_grant_for_one_layer() {
     assert!(!offer.status.enabled, "offered switched off");
 
     let grant = s.plugin_beacon_enable(&offer).unwrap();
+    s.execute("layer.select", json!({"layers":[other]})).unwrap();
+    s.execute("layer.select", json!({"layers":[lid]})).unwrap();
+    assert!(s.plugin_beacon_check(&grant).is_err());
+    assert!(s.plugin_beacon_enable(&offer).is_err());
+    let grant = s.plugin_beacon_enable(&s.plugin_beacon_offer().unwrap()).unwrap();
     let look = BeaconLook::new(s.plugin_beacon_check(&grant).unwrap());
     let before = s.project.clone();
     s.state.selected_layers = vec![LayerId(lid), LayerId(other)];
