@@ -1024,6 +1024,14 @@ fn placement(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut E
     let solids = &mut look.solids;
     if let Some((vertices, triangles)) = on.offer.mesh_counts() {
         ui.label(format!("{} · {vertices} {} · {triangles} {}", tr("Embedded mesh"), tr("vertices"), tr("triangles per copy")));
+        if on.offer.required.simulation {
+            changed |= flag(app, ui, "fitMeshCollisions", "Fit collision spheres to mesh", &mut solids.fit_mesh_collisions);
+            ui.label(tr(if solids.fit_mesh_collisions {
+                "Each sphere reaches the farthest vertex after stretch and variation. Flat or hollow meshes can bounce before touching. Links have no collision surface."
+            } else {
+                "Collisions use package sizes and ignore the mesh, proportions and variation."
+            }));
+        }
     } else {
         let geometry_label = |form: Form| {
             if form == Form::Reviewed { format!("{} · {:?}", tr(form.label()), layout.shape) } else { tr(form.label()).to_string() }

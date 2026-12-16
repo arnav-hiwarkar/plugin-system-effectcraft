@@ -442,6 +442,69 @@ fn formation_mesh_camera_preview_and_simulation_survive_source_removal() {
 }
 
 #[test]
+fn formation_mesh_fit_moves_floor_contact_without_resizing_the_baked_mesh() {
+    use effectcraft_project::LayerSource;
+    use std::sync::{Arc, atomic::AtomicBool};
+    let mut s = mesh_session(4, true);
+    let before = s.project.clone();
+    let steps = s.history.undo.len();
+    let mut offer = s.plugin_layer_offer().unwrap();
+    offer.choose_mesh(format!("{QUAD}f 1 2 3 4\n").as_bytes()).unwrap();
+    let grant = s.plugin_layer_enable(&offer, true).unwrap();
+    let mut look = LayerLook::from_grant(&offer, &grant);
+    look.preview_pose = Some(0);
+    look.solids.stretch = [2.0, 1.0, 1.0];
+    let original = s.plugin_layer_preview(&grant, &look, 128).unwrap();
+    look.solids.fit_mesh_collisions = true;
+    let job = s.plugin_layer_job(&grant, &look, 128).unwrap();
+    assert!(job(Arc::new(AtomicBool::new(true))).is_err());
+    let fitted = s.plugin_layer_preview(&grant, &look, 128).unwrap();
+    assert_ne!(original.data, fitted.data);
+    assert!(Arc::ptr_eq(&s.project, &before));
+    s.plugin_layer_apply(grant, &look).unwrap();
+    assert_eq!(s.history.undo.len(), steps + 1);
+    let comp = s.active_comp().unwrap();
+    let second = comp.layers.iter().filter(|l| matches!(l.source, LayerSource::Mesh { .. })).nth(1).unwrap();
+    let position = second.props.prop("transform/position").unwrap();
+    assert!(position.keys.len() > 1);
+    let middle = position.keys[position.keys.len() / 2].time;
+    let Param::Vec3([_, y, _]) = position.value else { panic!() };
+    let Param::Scalar(width) = second.props.prop("geometryOptions/width").unwrap().value else { panic!() };
+    assert_eq!(second.props.prop("transform/scale").unwrap().value, Param::Vec3([200.0, 100.0, 100.0]));
+    let span = width / 0.22;
+    assert!((span - 96.0).abs() < 1e-4);
+    assert!((y + width * 0.5 * 5.0_f64.sqrt() - (48.0 + 0.44 * span)).abs() < 1e-4);
+    assert!(s.undo());
+    assert_eq!(*s.project, *before);
+    assert!(s.redo());
+    s.plugin_review_clear();
+    let reopened = reopen_reviewed_project(&mut s);
+    let render = |session: &Session| session.render_rgba8(session.active_comp_id().unwrap(), middle, 0).unwrap().2;
+    assert_eq!(render(&reopened), render(&s));
+}
+
+#[test]
+fn formation_mesh_fit_rejects_missing_inputs_and_pinned_floor_overlap_atomically() {
+    for (mesh, physics) in [(false, true), (true, false), (true, true)] {
+        let mut s = mesh_session(4, physics);
+        let before = s.project.clone();
+        let steps = s.history.undo.len();
+        let mut offer = s.plugin_layer_offer().unwrap();
+        if mesh {
+            offer.choose_mesh(format!("{QUAD}f 1 2 3 4\n").as_bytes()).unwrap();
+        }
+        let grant = s.plugin_layer_enable(&offer, false).unwrap();
+        let mut look = LayerLook::from_grant(&offer, &grant);
+        look.solids.fit_mesh_collisions = true;
+        look.solids.stretch = [4.0; 3];
+        assert!(s.plugin_layer_preview(&grant, &look, 128).is_err());
+        assert!(s.plugin_layer_apply(grant, &look).is_err());
+        assert_eq!(s.history.undo.len(), steps);
+        assert_eq!(*s.project, *before);
+    }
+}
+
+#[test]
 fn formation_mesh_bounds_referenced_vertices_across_copies() {
     let s = mesh_session(32, false);
     let mut offer = s.plugin_layer_offer().unwrap();

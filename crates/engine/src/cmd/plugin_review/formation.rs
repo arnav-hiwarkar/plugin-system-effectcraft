@@ -2,7 +2,7 @@ use super::camera::{CameraTrack, inverse};
 use super::{LayerTarget, Param, Project, Uid, write_track};
 use craft_plugin_review::recipe::{Field, Formation, Instance, Simulation, Solid};
 use effectcraft_geom::{Mat4, Vec3};
-use effectcraft_project::{Layer, LayerId, LayerSource, PrimitiveKind, Renderer, build};
+use effectcraft_project::{EmbeddedMesh, Layer, LayerId, LayerSource, PrimitiveKind, Renderer, build};
 
 pub(super) struct Placement {
     pub layers: Vec<LayerId>,
@@ -106,6 +106,7 @@ pub struct SolidLook {
     pub group: bool,
     pub smoothness: u16,
     pub form: Form,
+    pub fit_mesh_collisions: bool,
     /// Ring tube thickness as a fraction of the ring's outer radius.
     pub tube: f32,
     /// Width, height and depth proportions, written as the solids' native Scale.
@@ -130,6 +131,7 @@ impl SolidLook {
         group: false,
         smoothness: 24,
         form: Form::Reviewed,
+        fit_mesh_collisions: false,
         tube: 0.35,
         stretch: [1.0; 3],
         variation: 0.0,
@@ -209,6 +211,30 @@ impl SolidLook {
             return Err("Use ring thickness 0.1–0.9, proportions 0.25–4, variation 0–1 and link thickness 0.05–1.".into());
         }
         Ok(())
+    }
+
+    fn collision_scales(&self, mesh: &EmbeddedMesh, count: usize, stopped: &dyn Fn() -> bool) -> Result<Vec<f32>, String> {
+        let mut diameters = Vec::with_capacity(count);
+        for index in 0..count {
+            let [sx, sy, sz] = self.scale(index).map(|v| v / 100.0);
+            let mut radius_squared = 0.0_f64;
+            for chunk in mesh.vertices().chunks(256) {
+                if stopped() {
+                    return Err("Preview cancelled.".into());
+                }
+                for &[x, y, z] in chunk {
+                    let (x, y, z) = (f64::from(x) * sx, f64::from(y) * sy, f64::from(z) * sz);
+                    radius_squared = radius_squared.max(x * x + y * y + z * z);
+                }
+            }
+            let diameter = (2.0 * radius_squared.sqrt()) as f32;
+            if self.variation == 0.0 {
+                diameters.resize(count, diameter);
+                break;
+            }
+            diameters.push(diameter);
+        }
+        Ok(diameters)
     }
 
     /// Native Scale of solid `index`, in percent: the proportions times its seeded variation.
@@ -306,11 +332,14 @@ impl Poses<'_> {
 /// The reviewed rows: the package's poses, or with physics the shared simulation over the same
 /// samples. A pose preview keeps one sample's row; a simulated pose still runs the simulation
 /// from its start, so it shows the same row Apply writes.
-fn rows(layout: &Formation, poses: &Poses) -> Result<Vec<Instance>, String> {
+fn rows(layout: &Formation, poses: &Poses, scales: Option<&[f32]>) -> Result<Vec<Instance>, String> {
     let Poses { field, simulation, pose: preview_pose, stopped } = *poses;
     let count = usize::from(layout.count);
     if let Some(simulation) = simulation {
-        let mut rows = simulation.poses(layout, field, || stopped())?;
+        let mut rows = match scales {
+            Some(scales) => simulation.poses_with_scales(layout, field, scales, stopped)?,
+            None => simulation.poses(layout, field, stopped)?,
+        };
         if rows.len() != Formation::SAMPLES * count {
             return Err("The simulated poses are incomplete.".into());
         }
@@ -425,8 +454,14 @@ pub(super) fn insert(
     if size[0].min(size[1]) == 0.0 {
         return Err("The composition has no dimensions.".into());
     }
-    let rows = rows(layout, poses)?;
     let count = usize::from(layout.count);
+    let scales = if solids.fit_mesh_collisions {
+        let mesh = mesh.filter(|_| poses.simulation.is_some()).ok_or("Collision fitting needs a reviewed OBJ and Formation physics.")?;
+        Some(solids.collision_scales(mesh, count, stopped)?)
+    } else {
+        None
+    };
+    let rows = rows(layout, poses, scales.as_deref())?;
     let row_samples = rows.len() / count;
     let camera_samples = camera.map_or(1, |c| c.frames.len());
     let samples = row_samples.max(camera_samples);
@@ -469,6 +504,7 @@ pub(super) fn insert(
         (back.map_or(offset, |m| m.apply_vec(offset)), turned(back, pose.angles))
     };
 
+    let mut placed = Vec::with_capacity(samples);
     for index in 0..count {
         if stopped() {
             return Err("Preview cancelled.".into());
@@ -489,8 +525,10 @@ pub(super) fn insert(
             keys += write_track(property(&mut layer, path)?, start, end, samples, value);
             Ok(())
         };
-        track("transform/position", &|i| Param::Vec3(arr(local(i, &at(i)).0)))?;
-        track("transform/orientation", &|i| Param::Vec3(arr(local(i, &at(i)).1)))?;
+        placed.clear();
+        placed.extend((0..samples).map(|i| local(i, &at(i))));
+        track("transform/position", &|i| Param::Vec3(arr(placed[i].0)))?;
+        track("transform/orientation", &|i| Param::Vec3(arr(placed[i].1)))?;
         track("materialOptions/baseColor", &|i| {
             let [r, g, b] = at(i).color.map(f64::from);
             Param::Color([r, g, b, 1.0])
@@ -552,7 +590,8 @@ pub(super) fn insert(
         let start = layer.layer_time(first);
         let end = layer.layer_time(last);
         let at = |i: usize| links[i * link_count + index];
-        let mut placed: Vec<(Vec3, Vec3)> = (0..samples).map(|i| local(i, &at(i).0)).collect();
+        placed.clear();
+        placed.extend((0..samples).map(|i| local(i, &at(i).0)));
         for i in 1..placed.len() {
             placed[i].1 = unwrapped(placed[i - 1].1, placed[i].1);
         }
@@ -587,4 +626,29 @@ pub(super) fn insert(
     layers.extend(generated);
     layers.rotate_range_right(index.., ids.len());
     Ok(Placement { layers: ids, first_position })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formation_mesh_fit_uses_actual_vertices_and_each_native_scale() {
+        let diamond = EmbeddedMesh::new(vec![[-0.5, 0.0, 0.0], [0.0, 0.0, -0.5], [0.5, 0.0, 0.0], [0.0, 0.0, 0.5]], vec![[0, 1, 2], [0, 2, 3]]).unwrap();
+        let look = SolidLook { stretch: [1.0, 4.0, 2.0], variation: 0.75, seed: 31, ..SolidLook::DEFAULT };
+        let scales = look.collision_scales(&diamond, 4, &|| false).unwrap();
+        assert!(scales.windows(2).any(|w| w[0] != w[1]));
+        for (i, diameter) in scales.into_iter().enumerate() {
+            let [x, _, z] = look.scale(i);
+            assert!((f64::from(diameter) - x.max(z) / 100.0).abs() < 1e-6);
+        }
+        let calls = std::cell::Cell::new(0);
+        assert!(
+            look.collision_scales(&diamond, 4, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() > 1
+            })
+            .is_err()
+        );
+    }
 }

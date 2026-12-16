@@ -106,8 +106,20 @@ and fits its longest side to the formation size. All copies together may use up 
 vertices and 49,152 triangles. Links share the triangle budget.
 
 Inspect the private preview with the composition camera or opt into camera placement.
-Simulation still moves the package's original bodies. The mesh changes their appearance
-and does not supply a collision surface. **Apply** embeds the flat-shaded geometry with
+For packages with physics, enable **Fit collision spheres to mesh** after Enable to
+change how copies bounce against each other and the floor. Leave it off to keep the
+package's original collision sizes.
+
+Each sphere is centered on the copy and reaches its farthest vertex after sizing,
+axis proportions and seeded variation. Try increasing **Width proportion** and
+stepping through **Inspect motion poses**. A wider copy can now come to rest higher.
+A pinned first copy must still clear the floor. Reduce its size if the preview refuses it.
+This is a sphere approximation. Flat or hollow shapes can leave gaps, triangles and
+links have no contact surfaces, and fast motion can overlap between solver steps.
+The fit scans the shared mesh once for uniform copies or once per varied copy,
+within the same 98,304-vertex total. Rotation needs no refit.
+
+**Apply** embeds the flat-shaded geometry with
 editable dimensions, materials and transforms in native Advanced 3D layers. Undo removes
 the whole placement. Reopening the project needs neither the OBJ nor the package.
 
