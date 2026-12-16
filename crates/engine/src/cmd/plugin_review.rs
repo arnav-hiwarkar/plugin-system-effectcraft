@@ -133,23 +133,21 @@ impl LayerTarget {
 pub struct LayerGrant {
     inner: Grant<LayerTarget>,
     optics: bool,
-    camera: Option<camera::CameraSample>,
+    target: LayerTarget,
     /// A camera sample taken since Enable found the bound frame.
     camera_matched: std::sync::atomic::AtomicBool,
     layers: Arc<preview::PreviewLayers>,
-    /// The reviewed Motion, what it animates and the ordered layers it was granted for. None
-    /// for other operations.
-    timing: Option<Timing>,
-    motion: Option<(Motion, MotionUnits, Arc<[LayerId]>)>,
+    selected_keys: bool,
+    motion: Option<MotionUnits>,
 }
 
 impl LayerGrant {
     pub fn uses_camera(&self) -> bool {
-        self.camera.is_some()
+        self.target.camera.is_some()
     }
 
     pub fn camera_focal(&self) -> Option<f64> {
-        self.camera.map(|frame| frame.focal)
+        self.target.camera.map(|frame| frame.focal)
     }
 
     pub fn cancel(&self) {
@@ -160,14 +158,14 @@ impl LayerGrant {
     /// The layers a Motion grant keys, in selection order. Empty for other operations.
     pub fn motion_layers(&self) -> &[LayerId] {
         match &self.motion {
-            Some((_, _, layers)) => &layers[..],
+            Some(_) => &self.target.layers,
             None => &[],
         }
     }
 
     /// What a Motion grant animates. Whole layers for other operations.
     pub fn motion_units(&self) -> MotionUnits {
-        self.motion.as_ref().map_or(MotionUnits::Layers, |(_, units, _)| *units)
+        self.motion.unwrap_or(MotionUnits::Layers)
     }
 }
 
@@ -640,7 +638,7 @@ impl Session {
     }
 
     fn plugin_grant_target(&self, grant: &LayerGrant) -> std::result::Result<LayerTarget, String> {
-        self.plugin_grant_target_at(grant, false)
+        self.plugin_grant_target_at(grant, false).map(|(target, _)| target.clone())
     }
 
     /// The current target while `grant` holds. A camera grant samples the active camera again
@@ -648,15 +646,22 @@ impl Session {
     /// Enable matched: the grant only holds for the very target it was made at (the same project
     /// state, frame, expressions and footage), so the sample's inputs have not changed. Renders,
     /// brushes and Apply always sample.
-    fn plugin_grant_target_at(&self, grant: &LayerGrant, settled: bool) -> std::result::Result<LayerTarget, String> {
-        let mut target = self.layer_target(grant.motion.as_ref().map(|(m, units, _)| (m, *units)), grant.timing).inspect_err(|_| grant.cancel())?;
-        if grant.motion.as_ref().is_some_and(|(_, _, layers)| *layers != target.layers) {
+    fn plugin_grant_target_at<'a>(&self, grant: &'a LayerGrant, settled: bool) -> std::result::Result<(&'a LayerTarget, Settings), String> {
+        let target = &grant.target;
+        if !Arc::ptr_eq(&self.project, &target.project)
+            || self.revision != target.revision
+            || self.active_comp_id() != Some(target.comp)
+            || self.time() != target.time
+            || self.plugin_selection_epoch != target.selection_epoch
+            || self.state.selected_layers.as_slice() != target.layers.as_ref()
+            || (grant.selected_keys && self.state.selected_keys.as_slice() != target.keys.as_ref())
+            || preview::RenderContext::capture(self) != target.render_context
+        {
             grant.cancel();
-            return Err("The layer selection or its order changed. Review the current selection again.".into());
+            return Err("The project, frame, selection or rendering inputs changed. Review the current target again.".into());
         }
-        target.camera = grant.camera;
-        grant.inner.check(&self.plugin_review, &target).inspect_err(|_| grant.layers.forget())?;
-        if let Some(bound) = grant.camera
+        let settings = grant.inner.check(&self.plugin_review, target).inspect_err(|_| grant.layers.forget())?;
+        if let Some(bound) = target.camera
             && !(settled && grant.camera_matched.load(std::sync::atomic::Ordering::Acquire))
         {
             let frame = camera::sample(&self.project, target.comp, target.time, self.expr.as_deref(), self.footage.as_ref()).inspect_err(|_| grant.cancel())?;
@@ -666,7 +671,7 @@ impl Session {
             }
             grant.camera_matched.store(true, std::sync::atomic::Ordering::Release);
         }
-        Ok(target)
+        Ok((target, settings))
     }
 
     /// Enable the reviewed layer effect for the current target. Only the user's Enable
@@ -688,8 +693,6 @@ impl Session {
         if offer.target.as_ref().map_err(Clone::clone)? != &target {
             return Err("The layer or frame changed. Review the current target again.".into());
         }
-        let target_layers = target.layers.clone();
-        let mut bound = None;
         let inner = self.plugin_review.enable_with(&offer.package, || {
             if camera {
                 let reviewed = offer.camera().ok_or("Only Formation packages can be placed against the camera.")??;
@@ -697,20 +700,25 @@ impl Session {
                 if reviewed.camera != frame.camera {
                     return Err("The active camera changed. Review the current camera again.".into());
                 }
-                bound = Some(frame);
-                target.camera = bound;
+                target.camera = Some(frame);
             }
-            Ok(target)
+            Ok(target.clone())
         })?;
-        let motion = motion.map(|m| (m, units, target_layers));
-        Ok(LayerGrant { inner, timing, optics: offer.required.optics, camera: bound, camera_matched: Default::default(), layers: Arc::default(), motion })
+        Ok(LayerGrant {
+            inner,
+            target,
+            selected_keys: timing.is_some_and(|t| t.mode.keys()),
+            optics: offer.required.optics,
+            camera_matched: Default::default(),
+            layers: Arc::default(),
+            motion: motion.map(|_| units),
+        })
     }
 
     /// The package's settings while `grant` still holds for the current target. The dialog
     /// asks every frame, so a camera grant's matched camera is not evaluated again here.
     pub fn plugin_layer_check(&self, grant: &LayerGrant) -> std::result::Result<Settings, String> {
-        let target = self.plugin_grant_target_at(grant, true)?;
-        grant.inner.check(&self.plugin_review, &target)
+        self.plugin_grant_target_at(grant, true).map(|(_, settings)| settings)
     }
 
     /// Camera frames for a Formation: the bound frame, or one per motion sample with Follow.
@@ -735,9 +743,8 @@ impl Session {
 
     /// The frames of the granted layer a preview can inspect ([`LayerLook::preview_frame`]).
     pub fn plugin_layer_frames(&self, grant: &LayerGrant) -> std::result::Result<FrameSpan, String> {
-        let target = self.plugin_grant_target(grant)?;
-        grant.inner.check(&self.plugin_review, &target)?;
-        FrameSpan::of(&target)
+        let (target, _) = self.plugin_grant_target_at(grant, true)?;
+        FrameSpan::of(target)
     }
 
     /// Freeze one private CPU render. Neither the session nor its undo history crosses to the worker.
@@ -818,7 +825,6 @@ impl Session {
         max_side: u32,
     ) -> std::result::Result<impl FnOnce(Arc<std::sync::atomic::AtomicBool>) -> std::result::Result<LayerFrame, String> + Send + 'static + use<>, String> {
         let target = self.plugin_grant_target(grant)?;
-        grant.inner.check(&self.plugin_review, &target)?;
         self.plugin_frame_job(grant, target, look, max_side, None::<FrameEdit>)
     }
 

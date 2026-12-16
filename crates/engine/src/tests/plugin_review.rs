@@ -217,6 +217,28 @@ fn beacon_previews_other_frames_and_the_original_privately() {
     assert!(std::sync::Arc::ptr_eq(&before, &s.project), "previews leave the project as it was");
 }
 
+#[test]
+fn changed_render_inputs_cancel_both_queued_frames_even_after_restoring_preferences() {
+    let mut s = Session::default();
+    s.execute("comp.new", json!({"name":"Main","width":64,"height":64,"frameRate":30,"duration":1})).unwrap();
+    let id = s.execute("layer.newSolid", json!({"color":"#808080","width":64,"height":64})).unwrap()["layer"].as_u64().unwrap();
+    s.state.selected_layers = vec![LayerId(id)];
+    s.plugin_review_import_bundled_beacon().unwrap();
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let look = LayerLook::from_grant(&offer, &grant);
+    let edited = s.plugin_layer_job(&grant, &look, 32).unwrap();
+    let original = s.plugin_layer_original_job(&grant, &look, 32).unwrap();
+    let nested = s.prefs.general.switches_affect_nested_comps;
+    s.prefs.general.switches_affect_nested_comps = !nested;
+    assert!(s.plugin_layer_check(&grant).is_err());
+    s.prefs.general.switches_affect_nested_comps = nested;
+    assert!(edited(Default::default()).is_err());
+    assert!(original(Default::default()).is_err());
+    assert!(s.plugin_layer_apply(grant, &look).is_err());
+    assert_eq!(beacons(&s, id), 0);
+}
+
 /// Previews of one grant reuse its kept layer pixels without changing what they show: a repeat
 /// or a return to earlier controls renders the same frame as the first render, a changed control
 /// still changes it, a stopped render returns nothing, and a stale grant starts no render.
