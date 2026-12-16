@@ -145,20 +145,24 @@ fn light(flare: &mut Flare, width: usize, frame: &mut [Px], anchor: (usize, usiz
 
 /// Associated encoded pixel → associated linear light (alpha unchanged).
 pub(super) fn decode(space: ColorSpace, px: Px) -> Px {
-    let a = px[3];
-    if a <= 0.0 {
-        return px;
-    }
-    [space.decode(px[0] / a) * a, space.decode(px[1] / a) * a, space.decode(px[2] / a) * a, a]
+    transfer(px, |v| space.decode(v))
 }
 
 /// Associated linear light → associated encoded pixel (alpha unchanged).
 pub(super) fn encode(space: ColorSpace, px: Px) -> Px {
+    transfer(px, |v| space.encode(v))
+}
+
+fn transfer(px: Px, curve: impl Fn(f32) -> f32) -> Px {
     let a = px[3];
     if a <= 0.0 {
         return px;
     }
-    [space.encode(px[0] / a) * a, space.encode(px[1] / a) * a, space.encode(px[2] / a) * a, a]
+    let red = curve(px[0] / a) * a;
+    if px[0].to_bits() == px[1].to_bits() && px[0].to_bits() == px[2].to_bits() {
+        return [red, red, red, a];
+    }
+    [red, curve(px[1] / a) * a, curve(px[2] / a) * a, a]
 }
 
 #[cfg(test)]
@@ -167,6 +171,32 @@ mod tests {
 
     use super::*;
     use crate::{EffectEnv, Params};
+
+    #[test]
+    fn neutral_transfers_match_independent_channels_bit_for_bit() {
+        for space in [
+            ColorSpace::Srgb,
+            ColorSpace::Rec709,
+            ColorSpace::DisplayP3,
+            ColorSpace::Rec2020,
+            ColorSpace::Rec2100Pq,
+            ColorSpace::Rec2100Hlg,
+            ColorSpace::AcesCg,
+        ] {
+            for px in [[0., -0., 0., 1.], [-0., -0., -0., 0.5], [0.25; 4], [2., 2., 2., 0.125], [-0.1, -0.1, -0.1, 1.], [1., 0., 0.5, 0.]] {
+                let a = px[3];
+                for (actual, linear) in [(decode(space, px), true), (encode(space, px), false)] {
+                    let mut expected = px;
+                    if a > 0.0 {
+                        for value in &mut expected[..3] {
+                            *value = if linear { space.decode(*value / a) } else { space.encode(*value / a) } * a;
+                        }
+                    }
+                    assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+                }
+            }
+        }
+    }
 
     fn params(over: &[(&str, Value)]) -> Params {
         let mut values: std::collections::HashMap<String, Value> = specs()[0].params.iter().map(|s| (s.id.to_string(), s.default.clone())).collect();

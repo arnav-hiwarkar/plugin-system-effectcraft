@@ -120,12 +120,19 @@ fn convert(pixels: &mut [Px], width: usize, stopped: impl Fn() -> bool + Sync, t
         // Titles and graphics often contain broad flat areas. A differing
         // second pixel ends the probe immediately on textured footage.
         // Compare bits, including signed zero, before reusing a transfer.
+        let mut previous = None;
         for block in values.chunks_mut(16) {
             let first = block[0];
             let bits = first.map(f32::to_bits);
             if block[1..].iter().all(|p| p.map(f32::to_bits) == bits) {
-                block.fill(transfer(first));
+                let converted = match previous {
+                    Some((key, value)) if key == bits => value,
+                    _ => transfer(first),
+                };
+                previous = Some((bits, converted));
+                block.fill(converted);
             } else {
+                previous = None;
                 for p in block {
                     *p = transfer(*p);
                 }
@@ -147,6 +154,31 @@ fn convert(pixels: &mut [Px], width: usize, stopped: impl Fn() -> bool + Sync, t
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flat_run_shares_one_transfer_until_the_colour_changes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut pixels = [[0., 0.125, 0.5, 1.]; 129];
+        for p in &mut pixels[64..] {
+            p[0] = -0.;
+        }
+        let original = pixels;
+        let calls = AtomicUsize::new(0);
+        convert(
+            &mut pixels,
+            129,
+            || false,
+            |p| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                crate::beacon::encode(ColorSpace::Srgb, p)
+            },
+        )
+        .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        for (got, p) in pixels.iter().zip(original) {
+            assert_eq!(got.map(f32::to_bits), crate::beacon::encode(ColorSpace::Srgb, p).map(f32::to_bits));
+        }
+    }
 
     #[test]
     fn flat_blocks_share_transfers_only_for_identical_bits() {
