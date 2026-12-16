@@ -60,7 +60,7 @@ use craft_plugin_review::{Adapter, BoundProgram, reference::Reference};
 pub use craft_plugin_review::{Control, ControlPoint, Grant, PreviewTask, Settings, Status, control_panel, control_widget};
 use effectcraft_keyframe::{Keyframe, Value as Param, set_key};
 use effectcraft_project::build::Ids;
-use effectcraft_project::{ItemId, LayerId, Project, Uid};
+use effectcraft_project::{EmbeddedMesh, ItemId, LayerId, Project, Uid};
 use effectcraft_raster::Image;
 use effectcraft_render::{Backend, CancellableFootage, ExprHost, FootageSource, RenderOpts, Renderer};
 use effectcraft_time::Tick;
@@ -131,6 +131,7 @@ impl LayerTarget {
 /// A grant and whether the user also allowed the active camera at Enable. The camera choice is
 /// part of the granted target, so turning it on or off later makes the grant stale.
 pub struct LayerGrant {
+    mesh: Option<Arc<EmbeddedMesh>>,
     inner: Grant<LayerTarget>,
     optics: bool,
     target: LayerTarget,
@@ -171,6 +172,7 @@ impl LayerGrant {
 
 /// Bind the displayed offer to the layer and frame being reviewed, before the user clicks Enable.
 pub struct Offer {
+    mesh: Option<Arc<EmbeddedMesh>>,
     package: craft_plugin_review::Offer,
     target: std::result::Result<LayerTarget, String>,
     camera: Option<std::result::Result<CameraOffer, String>>,
@@ -186,6 +188,40 @@ impl std::ops::Deref for Offer {
 }
 
 impl Offer {
+    pub fn choose_mesh_file(&mut self, path: &Path) -> std::result::Result<(), String> {
+        use std::io::Read;
+        if !matches!(self.settings, Settings::Formation(_)) {
+            return Err("Choose a Formation first.".into());
+        }
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("obj")) || !path.is_file() {
+            return Err("Choose a regular OBJ file.".into());
+        }
+        let limit = craft_plugin_review::geometry::Mesh::MAX_BYTES as u64;
+        let mut bytes = Vec::new();
+        std::fs::File::open(path).and_then(|file| file.take(limit + 1).read_to_end(&mut bytes)).map_err(|_| "Could not read the selected OBJ.")?;
+        self.choose_mesh(&bytes)
+    }
+
+    pub fn choose_mesh(&mut self, bytes: &[u8]) -> std::result::Result<(), String> {
+        let Settings::Formation(layout) = self.settings else { return Err("Choose a Formation first.".into()) };
+        let parsed = craft_plugin_review::geometry::Mesh::parse(bytes)?;
+        let mesh = EmbeddedMesh::new(parsed.vertices, parsed.triangles)?;
+        let count = usize::from(layout.count);
+        if mesh.triangles().len() * count > SolidLook::FACETS as usize || mesh.vertices().len() * count > 98_304 {
+            return Err(format!("For {count} copies choose a mesh within 49,152 total triangles and 98,304 total vertices."));
+        }
+        self.mesh = Some(Arc::new(mesh));
+        Ok(())
+    }
+
+    pub fn clear_mesh(&mut self) {
+        self.mesh = None;
+    }
+
+    pub fn mesh_counts(&self) -> Option<(usize, usize)> {
+        self.mesh.as_ref().map(|m| (m.vertices().len(), m.triangles().len()))
+    }
+
     pub fn selected_layers(&self) -> &[LayerId] {
         self.target.as_ref().map_or(&[], LayerTarget::layers)
     }
@@ -273,14 +309,14 @@ impl LayerLook {
     }
 
     pub fn from_offer(offer: &Offer) -> Self {
-        Self::defaults(offer, None)
+        Self::defaults(offer, None, offer.mesh.as_deref())
     }
 
     pub fn from_grant(offer: &Offer, grant: &LayerGrant) -> Self {
-        Self::defaults(offer, grant.camera_focal())
+        Self::defaults(offer, grant.camera_focal(), grant.mesh.as_deref())
     }
 
-    fn defaults(offer: &Offer, focal: Option<f64>) -> Self {
+    fn defaults(offer: &Offer, focal: Option<f64>, mesh: Option<&EmbeddedMesh>) -> Self {
         let mut look = Self { custom: offer.defaults(), ..Self::new(offer.settings) };
         if let Some(focal) = focal {
             look.camera = CameraLook::new(focal);
@@ -293,6 +329,9 @@ impl LayerLook {
             }
         }
         if let Settings::Formation(layout) = look.settings {
+            if let Some(mesh) = mesh {
+                look.solids.form = Form::Mesh(mesh.triangles().len() as u16);
+            }
             look.solids.smoothness = look.solids.smoothness.min(look.solids.max_smoothness(layout.shape, layout.count));
             if focal.is_some() && motion_refusal(&layout, false, look.camera.follow, look.solids.group).is_some() {
                 look.solids.group = true;
@@ -580,7 +619,7 @@ impl Session {
             let comp = self.active_comp_id().ok_or("Open a composition first.")?;
             camera::offer(&self.project, comp, self.time())
         });
-        Ok(Offer { package, target, camera, units })
+        Ok(Offer { mesh: None, package, target, camera, units })
     }
 
     /// The one layer an effect grant would be for now: the single selected layer of the active
@@ -705,6 +744,7 @@ impl Session {
             Ok(target.clone())
         })?;
         Ok(LayerGrant {
+            mesh: offer.mesh.clone(),
             inner,
             target,
             selected_keys: timing.is_some_and(|t| t.mode.keys()),
@@ -764,6 +804,7 @@ impl Session {
             }
             None => None,
         };
+        let mesh = grant.mesh.clone();
         let samples = grant.layers.clone();
         let units = grant.motion_units();
         let owned = look.clone();
@@ -799,7 +840,7 @@ impl Session {
                     let mut report = Vec::new();
                     if let Settings::Formation(layout) = &look.settings {
                         let poses = formation::Poses { field: program.field(), simulation: program.simulation(), pose: look.preview_pose, stopped };
-                        formation::insert(project, target, layout, &poses, look.solids, camera.as_ref())?;
+                        formation::insert(project, target, layout, &poses, look.solids, camera.as_ref(), mesh.as_ref())?;
                     } else if let Settings::Timing(t) = look.settings {
                         let plan = timing::plan(target, t, program.field(), stopped)?;
                         plan.apply(project, target)?;
@@ -929,7 +970,8 @@ impl Session {
             return self
                 .edit(label, None, |project, state| {
                     let poses = formation::Poses { field: program.field(), simulation: program.simulation(), pose: None, stopped: &|| false };
-                    let placement = formation::insert(project, &target, layout, &poses, look.solids, camera.as_ref()).map_err(crate::EngineError::Other)?;
+                    let placement = formation::insert(project, &target, layout, &poses, look.solids, camera.as_ref(), grant.mesh.as_ref())
+                        .map_err(crate::EngineError::Other)?;
                     state.selected_layers = placement.layers;
                     state.selected_props.clear();
                     state.selected_keys.clear();

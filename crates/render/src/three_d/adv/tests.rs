@@ -380,6 +380,23 @@ fn render(p: &Project, cid: ItemId) -> crate::Image {
 }
 
 #[test]
+fn formation_mesh_renders_the_embedded_silhouette_from_both_sides() {
+    let (mut p, cid) = project(160, 120);
+    let geometry = effectcraft_project::EmbeddedMesh::new(vec![[-0.5, -0.5, 0.0], [0.5, -0.5, 0.0], [0.0, 0.5, 0.0]], vec![[0, 1, 2]]).unwrap();
+    add(&mut p, cid, LayerSource::Mesh { geometry: geometry.into() }, |l| {
+        set(l, "geometryOptions/width", Value::Scalar(80.0));
+        set(l, "geometryOptions/height", Value::Scalar(80.0));
+    });
+    let coverage = |p: &Project| render(p, cid).data.iter().filter(|px| px[3] > 0.5).count();
+    let front = coverage(&p);
+    assert!((2900..3500).contains(&front), "triangle should cover half its bounds, got {front}");
+    set(&mut p.comp_mut(cid).unwrap().layers[0], "transform/rotationY", Value::Scalar(180.0));
+    assert_eq!(coverage(&p), front);
+    set(&mut p.comp_mut(cid).unwrap().layers[0], "geometryOptions/width", Value::Scalar(40.0));
+    assert!(coverage(&p) < front);
+}
+
+#[test]
 fn lit_cube_renders_with_depth_and_shading() {
     let (mut p, cid) = project(160, 120);
     add(&mut p, cid, LayerSource::Primitive { kind: PrimitiveKind::Cube }, |l| {

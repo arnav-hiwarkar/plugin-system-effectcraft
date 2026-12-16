@@ -26,6 +26,11 @@ impl Session {
     pub(super) fn validate_layer_look(&self, grant: &LayerGrant, target: &LayerTarget, look: &LayerLook) -> Result<(), String> {
         reviewed_controls(grant.inner.check(&self.plugin_review, target)?, look)?;
         if let Settings::Formation(layout) = look.settings {
+            match (&grant.mesh, look.solids.form) {
+                (Some(mesh), super::Form::Mesh(n)) if mesh.triangles().len() == usize::from(n) => {}
+                (Some(_), _) | (None, super::Form::Mesh(_)) => return Err("Review the geometry and enable again.".into()),
+                _ => {}
+            }
             look.solids.validate(layout.shape, layout.count)?;
             if grant.uses_camera() {
                 look.camera.validate()?;

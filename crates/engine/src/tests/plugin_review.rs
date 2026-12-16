@@ -383,6 +383,102 @@ fn reopen_reviewed_project(s: &mut Session) -> Session {
     reopened
 }
 
+fn mesh_session(count: u8, moving: bool) -> Session {
+    use craft_plugin_review::{
+        Settings,
+        recipe::{Formation, Recipe, Simulation},
+    };
+    let mut s = Session::default();
+    s.execute("comp.new", json!({"name":"Mesh","width":128,"height":96,"frameRate":24,"duration":2})).unwrap();
+    s.execute("comp.renderer", json!({"renderer":"advanced3d"})).unwrap();
+    s.execute("layer.newCamera", json!({"position":[64,48,-200],"poi":[64,48,0]})).unwrap();
+    let anchor = s.execute("layer.newSolid", json!({"color":"#505050","width":128,"height":96})).unwrap()["layer"].as_u64().unwrap();
+    s.state.selected_layers = vec![LayerId(anchor)];
+    let layout = Formation { count, size: 0.22, ..Default::default() };
+    let mut recipe = Recipe::new("org.example.mesh", [1, 0, 0], Settings::Formation(layout)).unwrap();
+    if moving {
+        recipe.simulation = Some(Simulation { pin_first: true, tether: 0.65, ..Default::default() });
+    }
+    s.plugin_review_import(&recipe.pack().unwrap()).unwrap();
+    s
+}
+
+const QUAD: &str = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n";
+
+#[test]
+fn formation_mesh_camera_preview_and_simulation_survive_source_removal() {
+    use effectcraft_project::LayerSource;
+    let mut s = mesh_session(4, true);
+    let before = s.project.clone();
+    let steps = s.history.undo.len();
+    let mut offer = s.plugin_layer_offer().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("panel.OBJ");
+    std::fs::write(&file, format!("{QUAD}f 1 2 3 4\n")).unwrap();
+    offer.choose_mesh_file(&file).unwrap();
+    assert_eq!(offer.mesh_counts(), Some((4, 2)));
+    drop(dir);
+    let grant = s.plugin_layer_enable(&offer, true).unwrap();
+    offer.clear_mesh();
+    let look = LayerLook::from_grant(&offer, &grant);
+    let original = s.plugin_layer_original_job(&grant, &look, 128).unwrap()(Default::default()).unwrap();
+    let preview = s.plugin_layer_preview(&grant, &look, 128).unwrap();
+    assert_ne!(original.image.data, preview.data);
+    assert!(std::sync::Arc::ptr_eq(&s.project, &before));
+    s.plugin_layer_apply(grant, &look).unwrap();
+    assert_eq!(s.history.undo.len(), steps + 1);
+    let meshes: Vec<_> = s.active_comp().unwrap().layers.iter().filter(|l| matches!(l.source, LayerSource::Mesh { .. })).collect();
+    assert_eq!(meshes.len(), 4);
+    assert!(meshes.iter().any(|l| !l.props.prop("transform/position").unwrap().keys.is_empty()));
+    let render = |session: &Session| session.render_rgba8(session.active_comp_id().unwrap(), Default::default(), 0).unwrap().2;
+    let applied = render(&s);
+    assert!(s.undo());
+    assert_eq!(*s.project, *before);
+    assert_ne!(render(&s), applied);
+    assert!(s.redo());
+    s.plugin_review_clear();
+    let reopened = reopen_reviewed_project(&mut s);
+    assert_eq!(render(&reopened), applied);
+}
+
+#[test]
+fn formation_mesh_bounds_referenced_vertices_across_copies() {
+    let s = mesh_session(32, false);
+    let mut offer = s.plugin_layer_offer().unwrap();
+    let triangle = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf -3 -2 -1\n";
+    offer.choose_mesh(triangle.repeat(1024).as_bytes()).unwrap();
+    assert!(offer.choose_mesh(triangle.repeat(1025).as_bytes()).is_err());
+    assert_eq!(offer.mesh_counts(), Some((3072, 1024)));
+}
+
+#[test]
+fn formation_mesh_refuses_excess_cost_and_stale_or_changed_grants() {
+    use crate::commands::plugin_review::{Form, Links};
+    let mut s = mesh_session(12, false);
+    let before = s.project.clone();
+    let mut offer = s.plugin_layer_offer().unwrap();
+    assert!(offer.choose_mesh(b"mtllib external.mtl\n").is_err());
+    assert!(offer.choose_mesh(&vec![b' '; craft_plugin_review::geometry::Mesh::MAX_BYTES + 1]).is_err());
+    let face = "f 1 2 3 4\n";
+    assert!(offer.choose_mesh(format!("{QUAD}{}", face.repeat(2049)).as_bytes()).is_err());
+    assert_eq!(offer.mesh_counts(), None);
+    offer.choose_mesh(format!("{QUAD}{}", face.repeat(2048)).as_bytes()).unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let mut look = LayerLook::from_grant(&offer, &grant);
+    look.solids.links = Links::Open;
+    assert!(s.plugin_layer_job(&grant, &look, 64).is_err());
+    look.solids.links = Links::None;
+    let queued = s.plugin_layer_job(&grant, &look, 64).unwrap();
+    look.solids.form = Form::Mesh(1);
+    assert!(s.plugin_layer_job(&grant, &look, 64).is_err());
+    let look = LayerLook::from_grant(&offer, &grant);
+    s.state.selected_layers.clear();
+    assert!(s.plugin_layer_check(&grant).is_err());
+    assert!(queued(Default::default()).is_err());
+    assert!(s.plugin_layer_apply(grant, &look).is_err());
+    assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+}
+
 #[test]
 fn simulated_formation_is_private_until_baked_and_reopens_as_native_tracks() {
     use craft_plugin_review::{

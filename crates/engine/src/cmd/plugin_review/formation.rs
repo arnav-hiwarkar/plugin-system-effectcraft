@@ -14,6 +14,7 @@ pub(super) struct Placement {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
     Reviewed,
+    Mesh(u16),
     Solid(Solid),
     Ring,
     Card,
@@ -27,6 +28,7 @@ impl Form {
     pub fn label(self) -> &'static str {
         match self {
             Form::Reviewed => "Package solid",
+            Form::Mesh(_) => "Embedded mesh",
             Form::Solid(shape) => self.kind(shape).label(),
             Form::Ring => "Ring",
             Form::Card => "Card",
@@ -35,6 +37,7 @@ impl Form {
 
     fn kind(self, shape: Solid) -> PrimitiveKind {
         let shape = match self {
+            Form::Mesh(_) => return PrimitiveKind::Cube,
             Form::Ring => return PrimitiveKind::Torus,
             Form::Card => return PrimitiveKind::Plane,
             Form::Reviewed => shape,
@@ -150,7 +153,11 @@ impl SolidLook {
     /// Facets `count` solids and their links cost together at `smoothness` segments.
     fn facets_at(&self, shape: Solid, count: u8, smoothness: u16) -> u32 {
         let links = u32::try_from(self.links.count(count)).unwrap_or(u32::MAX);
-        u32::from(count.max(1)) * Self::facets(self.form.kind(shape), smoothness) + links * Self::facets(PrimitiveKind::Cylinder, smoothness)
+        let faces = match self.form {
+            Form::Mesh(n) => u32::from(n),
+            _ => Self::facets(self.form.kind(shape), smoothness),
+        };
+        u32::from(count.max(1)) * faces + links * Self::facets(PrimitiveKind::Cylinder, smoothness)
     }
 
     /// The most segments `count` solids of this look's geometry and their links can use within
@@ -190,6 +197,9 @@ impl SolidLook {
         }
         if self.uses_segments(shape, count) && self.smoothness > self.max_smoothness(shape, count) {
             return Err(format!("{count} solids and their links can use at most {} segments each.", self.max_smoothness(shape, count)));
+        }
+        if self.facets_at(shape, count, self.smoothness) > Self::FACETS {
+            return Err("Too many facets. Remove links or choose a simpler mesh.".into());
         }
         if !Self::TUBE.contains(&self.tube)
             || !self.stretch.iter().all(|v| Self::STRETCH.contains(v))
@@ -388,7 +398,9 @@ pub(super) fn insert(
     poses: &Poses,
     solids: SolidLook,
     camera: Option<&CameraTrack>,
+    mesh: Option<&std::sync::Arc<effectcraft_project::EmbeddedMesh>>,
 ) -> Result<Placement, String> {
+    let stopped = poses.stopped;
     let animated = poses.animated();
     let follow = camera.is_some_and(|c| c.frames.len() > 1);
     if let Some(refusal) = motion_refusal(layout, animated, follow, solids.group) {
@@ -458,8 +470,15 @@ pub(super) fn insert(
     };
 
     for index in 0..count {
-        let name = format!("Formation {:02} · {}", index + 1, kind.label());
-        let mut layer = build::layer(project, &comp, &name, LayerSource::Primitive { kind }, (comp.width, comp.height), None);
+        if stopped() {
+            return Err("Preview cancelled.".into());
+        }
+        let (label, source) = match mesh {
+            Some(geometry) => ("Mesh", LayerSource::Mesh { geometry: geometry.clone() }),
+            None => (kind.label(), LayerSource::Primitive { kind }),
+        };
+        let name = format!("Formation {:02} · {}", index + 1, label);
+        let mut layer = build::layer(project, &comp, &name, source, (comp.width, comp.height), None);
         layer.in_point = anchor.in_point;
         layer.out_point = anchor.out_point;
         layer.parent = rig;
@@ -522,6 +541,9 @@ pub(super) fn insert(
         generated.push(layer);
     }
     for index in 0..link_count {
+        if stopped() {
+            return Err("Preview cancelled.".into());
+        }
         let name = format!("Formation Link {:02}", index + 1);
         let mut layer = build::layer(project, &comp, &name, LayerSource::Primitive { kind: PrimitiveKind::Cylinder }, (comp.width, comp.height), None);
         layer.in_point = anchor.in_point;
