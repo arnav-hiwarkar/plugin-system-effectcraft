@@ -481,7 +481,7 @@ pub(super) fn insert(
         if camera.is_some_and(|track| !track.look.face) {
             return Err("Enable Turn solids with the camera or disable mesh floor contact.".into());
         }
-        Some((mesh, &solids))
+        Some((mesh.as_ref(), &solids))
     } else {
         None
     };
