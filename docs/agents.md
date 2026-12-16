@@ -419,6 +419,20 @@ build real projects through these interfaces; they are worked examples of everyt
   or the existing strict `--gpu` flag. That flag still fails if device setup fails.
   Headless command servers need `--gpu` at startup. Software-only projects and sessions
   without a working compositor use the CPU.
+
+  For movies with a working GPU, Auto keeps the GPU for fewer than 12 output frames
+  or fewer than three frames in the first nonempty batch. Otherwise it warms up on one
+  frame and times up to three more. If the GPU sample predicts at most half a second
+  of rendering left, the log says the CPU comparison was skipped. Otherwise Auto tries
+  the same frames on the CPU under the job's concurrency limits. It chooses CPU when
+  its measured time per frame is over 15% lower or the GPU stops working. The chosen
+  frames are reused and the first output module sets the compositor for the item.
+
+  These timings include conversion on the direct 4:2:0 path and exclude encoding.
+  A static opening, cached footage or later changes in effects can skew the estimate.
+  For a long job, compare `--renderer cpu` and `--renderer gpu` on a representative
+  moving section with the same encoder and check total export time and memory use.
+
   Hover over **Done** or inspect CLI timing for the initial compositor, device loss and
   encoder. Eligible progressive 8-bit RGB H.264 exports report how many frames used GPU
   4:2:0 conversion. A GPU compositor can still use CPU effects and software encoding.

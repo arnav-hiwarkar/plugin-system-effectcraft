@@ -91,6 +91,13 @@ const PROBE_CPU_FRAMES: usize = 8;
 /// Jobs shorter than this render on the project's compositor without measuring: the frames
 /// the slower one renders for the measurement would cost more than they could save.
 const PROBE_MIN_JOB: u64 = 12;
+
+const MOVIE_SAMPLES: usize = 3;
+
+fn movie_gpu_finish(gpu_ms: f64, remaining: u64) -> bool {
+    gpu_ms > 0.0 && gpu_ms * remaining as f64 <= 500.0
+}
+
 /// Bytes each of a job's own two layer caches (one per compositor) may hold when the caller
 /// gives no budget ([`crate::JobOptions::cache_budget`]): together what the job's single cache
 /// held before (`LayerCache::default()`).
@@ -651,8 +658,8 @@ impl<'a> Cx<'a> {
     }
 
     /// `render` then `encode` over the frames `ks` on the job's compositor, results in `ks`
-    /// order. The first call of a job that still has to choose its compositor measures both on
-    /// its first frames ([`Cx::probe`]) and keeps the faster one's.
+    /// order. The first call of a job that still has to choose its compositor
+    /// keeps the chosen compositor's samples from [`Cx::probe`].
     fn render_frames<I: Send, T: Send>(
         &self,
         ks: Vec<u64>,
@@ -681,15 +688,6 @@ impl<'a> Cx<'a> {
         out
     }
 
-    /// Choose the job's compositor by timing both on the first frames of `ks` (#3335), as the
-    /// viewer's Auto does per comp: frame 0 warms each up (layer cache misses, uploads, kernel
-    /// builds) untimed, then the GPU renders the next [`PROBE_FRAMES`] under its in-flight cap
-    /// and the CPU up to [`PROBE_CPU_FRAMES`] after them in parallel (its throughput). The CPU
-    /// may render more frames at once in the job than here, so the measurement leans towards
-    /// the GPU, as the margin of [`pick_renderer`] does: the CPU is chosen only when clearly
-    /// faster. Returns
-    /// the frames the faster one rendered (the slower one's are rendered again); empty when
-    /// the choice was made already or is made without measuring (a short job).
     fn probe<I: Send>(&self, ks: &[u64], render: &(impl Fn(u64, crate::JobRenderer) -> I + Sync + Send)) -> Vec<(u64, I)> {
         if self.choice().is_some() {
             return vec![];
@@ -700,14 +698,13 @@ impl<'a> Cx<'a> {
             return vec![];
         }
         // Nothing will be emitted for a skipped batch, so a later batch can still measure.
-        if ks.is_empty() {
+        let Some((&first, pending)) = ks.split_first() else {
             return vec![];
-        }
+        };
         // A resumed sequence can have only one or two missing frames in its first batch.
         // Settle before emitting them: measuring a later batch could otherwise switch to the
         // CPU after GPU pixels have already been written, including across output modules.
-        let n = PROBE_FRAMES.min(ks.len().saturating_sub(1) / 2);
-        if n == 0 {
+        if pending.len() < 2 {
             self.decide(Choice {
                 renderer: crate::JobRenderer::Gpu,
                 gpu_ms: None,
@@ -716,8 +713,13 @@ impl<'a> Cx<'a> {
             });
             return vec![];
         }
-        let (Some(&first), Some(gpu_ks), Some(cpu_ks)) = (ks.first(), ks.get(1..1 + n), ks.get(1 + n..ks.len().min(1 + n + PROBE_CPU_FRAMES))) else {
-            return vec![];
+        let movie = self.job.output.format.is_movie();
+        let (gpu_ks, cpu_ks) = if movie {
+            let sample = &pending[..pending.len().min(MOVIE_SAMPLES)];
+            (sample, sample)
+        } else {
+            let (gpu, rest) = pending.split_at(PROBE_FRAMES.min(pending.len() / 2));
+            (gpu, &rest[..rest.len().min(PROBE_CPU_FRAMES)])
         };
         let logged = || self.frame_times.as_ref().map_or(0, |ft| ft.lock().unwrap_or_else(std::sync::PoisonError::into_inner).len());
         let cpu_cap = self.inflight().cpu;
@@ -738,6 +740,15 @@ impl<'a> Cx<'a> {
         };
         let log0 = logged();
         let (gpu, gpu_ms) = timed(crate::JobRenderer::Gpu, gpu_ks);
+        if movie && movie_gpu_finish(gpu_ms, total.saturating_sub(gpu.len() as u64)) && self.job.accel.is_some_and(|a| a.available()) {
+            self.decide(Choice {
+                renderer: crate::JobRenderer::Gpu,
+                gpu_ms: Some(gpu_ms),
+                cpu_ms: None,
+                why: "estimated GPU render time left at most 0.5 s, CPU comparison skipped",
+            });
+            return gpu;
+        }
         let log1 = logged();
         let (cpu, cpu_ms) = timed(crate::JobRenderer::Cpu, cpu_ks);
         // A GPU that stopped meanwhile rendered its frames on the CPU: it is no choice.
@@ -1794,6 +1805,58 @@ mod tests {
         assert!(run(true, Some(&dead), Backend::Gpu).contains("unavailable at the start"));
     }
 
+    #[test]
+    fn movie_probe_skips_comparison_only_for_a_small_remaining_render() {
+        assert!(movie_gpu_finish(4.0, 40));
+        assert!(!movie_gpu_finish(4.0, 400));
+        assert!(!movie_gpu_finish(60.0, 40));
+        assert!(!movie_gpu_finish(0.0, 40));
+        assert!(!movie_gpu_finish(f64::NAN, 40));
+    }
+
+    #[test]
+    fn movie_probe_compares_matching_inputs_and_discards_lost_gpu_samples() {
+        use effectcraft_project::render_queue::{OutputFormat, OutputModule, RenderSettings};
+        let (settings, output) = (RenderSettings::default(), OutputModule::for_format(OutputFormat::Av1));
+        let mut p = Project::default();
+        p.settings.gpu_acceleration = true;
+        let comp = Comp::new(16, 8, effectcraft_time::FrameRate::FPS_25, Tick::from_seconds_f64(1.0));
+        let cid = p.add_item("Comp", effectcraft_color::Label::Sandstone, None, effectcraft_project::ItemKind::Comp(comp.into()));
+        let accel = LostWhileRendering { lost: AtomicBool::new(false), gpu_until: Tick(0) };
+        let shared = Mutex::new(None);
+        let job = Job {
+            project: &p,
+            footage: &effectcraft_render::NoFootage,
+            expr: None,
+            accel: Some(&accel),
+            comp: cid,
+            settings: &settings,
+            output: &output,
+            path: "/h/f.mp4",
+            sink: None,
+            nested_switches: true,
+            options: crate::JobOptions { requested_renderer: Some(Backend::Auto), renderer: Some(&shared), ..Default::default() },
+        };
+        let cx = Cx::new(&job);
+        let gpu = Mutex::new(Vec::new());
+        let keys = [2, 5, 7, 11, 13, 14, 15, 16, 17, 18, 19, 20];
+        let kept = cx.probe(&keys, &|k, on| {
+            if on == crate::JobRenderer::Gpu {
+                gpu.lock().unwrap().push(k);
+                if k != keys[0] {
+                    accel.lost.store(true, Ordering::Relaxed);
+                }
+            }
+            on
+        });
+        let mut sampled = gpu.into_inner().unwrap();
+        sampled.sort_unstable();
+        assert!(sampled.len() > 2 && sampled.len() < keys.len());
+        assert_eq!(sampled, &keys[..sampled.len()]);
+        assert_eq!(kept, sampled.into_iter().map(|k| (k, crate::JobRenderer::Cpu)).collect::<Vec<_>>());
+        assert_eq!(*shared.lock().unwrap(), Some(Backend::Cpu));
+    }
+
     /// #3725: the GPU's H.264 frames come back converted to 4:2:0, so the CPU's frames are timed
     /// with their conversion too. A near-empty comp renders on the CPU in no time, but its
     /// frames convert slowly here: Auto must not pick the CPU on the render alone.
@@ -1806,7 +1869,7 @@ mod tests {
         let (settings, output) = (RenderSettings::default(), OutputModule::for_format(OutputFormat::H264));
         let mut p = Project::default();
         p.settings.gpu_acceleration = true;
-        let comp = Comp::new(16, 8, effectcraft_time::FrameRate::FPS_25, Tick::from_seconds_f64(1.0));
+        let comp = Comp::new(16, 8, effectcraft_time::FrameRate::FPS_25, Tick::from_seconds_f64(60.0));
         let cid = p.add_item("Comp", effectcraft_color::Label::Sandstone, None, effectcraft_project::ItemKind::Comp(comp.into()));
         let accel = QuickPlanes { wait: std::time::Duration::from_millis(10), len: 16 * 8 + 2 * 8 * 4 };
         let shared = Mutex::new(None);
@@ -1841,6 +1904,7 @@ mod tests {
         assert!(choice.cpu_ms.is_some_and(|c| c >= 20.0), "the CPU's time left out its conversion: {choice:?}");
         // Every frame is encoded once: the CPU's measured frames are dropped, the GPU's kept.
         assert_eq!(out.len(), 12);
+        assert!(cx.timing(1.0, 12).renderer.contains("GPU 4:2:0 conversion on 12 frames"));
         assert!(out.iter().all(|n| *n == 16 * 8 + 2 * 8 * 4), "{out:?}");
     }
 
