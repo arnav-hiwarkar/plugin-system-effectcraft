@@ -1691,6 +1691,18 @@ impl<'a> Renderer<'a> {
         let (buf, files) = self.recorded(key, |r| {
             // (what expressions read while it is made, at shutter times too, goes to its files)
             let ctx = &r.with_reads(ctx);
+            if let Some(review) = r.reviewed_effect
+                && r.cache.is_some()
+                && r.paired_effect_source.is_none()
+                && layer.effects().is_some_and(|fx| fx.groups().any(|g| g.uid == review.uid))
+            {
+                let input = Arc::unwrap_or_clone(r.whole_layer_input(ctx, layer, 0)?);
+                let origin = ctx.effect_bounds(layer).1;
+                let stack = EffectStack { adjustment: false, limit: usize::MAX, origin };
+                let mut out = r.effect_space_stack(ctx, layer, input, stack, timing.map(|t| &mut t.effects));
+                out.rebase([-origin[0], -origin[1]]);
+                return Some(out);
+            }
             let buf = r.effect_source(ctx, layer)?;
             Some(r.apply_effects_timed(ctx, layer, buf, false, usize::MAX, timing.map(|t| &mut t.effects)))
         });

@@ -1006,15 +1006,28 @@ fn key_any(ctx: &EvalCtx, layer: &Layer, scale: f64, draft: bool, blur: bool, fo
                 continue;
             }
             if let EffectScope::First(n) = effects {
-                let mut first = g.clone();
                 let mut seen = 0;
-                first.children.retain(|e| match e {
-                    Node::Prop(_) => true,
-                    Node::Group(_) => {
-                        seen += 1;
-                        seen <= n
-                    }
-                });
+                let children = g
+                    .children
+                    .iter()
+                    .filter(|e| match e {
+                        Node::Prop(_) => true,
+                        Node::Group(_) => {
+                            seen += 1;
+                            seen <= n
+                        }
+                    })
+                    .cloned()
+                    .collect();
+                let first = PropGroup {
+                    uid: g.uid,
+                    match_id: g.match_id.clone(),
+                    name: g.name.clone(),
+                    kind: g.kind.clone(),
+                    enabled: g.enabled,
+                    label: g.label,
+                    children,
+                };
                 hash_debug(&mut h, &first);
                 hash_values(&mut h, ctx, layer, &first);
                 continue;

@@ -53,6 +53,37 @@ fn shape_effect_stays_anchored_to_comp_when_layer_transform_changes() {
 }
 
 #[test]
+fn reviewed_control_changes_reuse_only_the_unchanged_shape_input() {
+    let (mut project, comp_id) = scene();
+    let cache = LayerCache::default();
+    let render = |project: &Project| {
+        let refusal = std::sync::OnceLock::new();
+        let mut renderer = Renderer::new(project, &NoFootage, RenderOpts::default());
+        let uid = project.comp(comp_id).unwrap().layers[0].effects().unwrap().groups().next().unwrap().uid;
+        renderer.reviewed_effect = Some(crate::ReviewedEffect { uid, refusal: &refusal, comparison: None });
+        renderer.cache = Some(&cache);
+        let ctx = renderer.eval_ctx(comp_id, Tick::ZERO).unwrap();
+        let layer = &ctx.comp.layers[0];
+        crate::pipeline::MASKED_SOURCE_BUILDS.with(|count| count.set(0));
+        let actual = renderer.content_buf(&ctx, layer).unwrap();
+        let builds = crate::pipeline::MASKED_SOURCE_BUILDS.with(|count| count.replace(0));
+        let plain = Renderer::new(project, &NoFootage, RenderOpts::default());
+        let expected = plain.content_buf(&ctx, layer).unwrap();
+        assert_eq!((actual.offset, actual.scale), (expected.offset, expected.scale));
+        assert_eq!(actual.img, expected.img);
+        (actual, builds)
+    };
+    let (first, cold) = render(&project);
+    assert!(cold > 0);
+    project.comp_mut(comp_id).unwrap().layers[0].props.prop_mut("effects/#1/blend").unwrap().value = Value::Scalar(100.0);
+    let (changed, warm) = render(&project);
+    assert_ne!(first.img, changed.img);
+    assert_eq!(warm, 0);
+    project.comp_mut(comp_id).unwrap().layers[0].props.prop_mut("transform/position").unwrap().value = Value::Vec3([120.0, 50.0, 0.0]);
+    assert!(render(&project).1 > 0);
+}
+
+#[test]
 fn small_shape_effect_input_keeps_a_sparse_composition_buffer() {
     let (project, comp_id) = scene();
     let renderer = Renderer::new(&project, &NoFootage, RenderOpts::default());
