@@ -273,3 +273,23 @@ fn progress_reports_a_script_held_workers_result_without_applying_queue_edits() 
     assert!(s.render_job.is_none());
     assert_eq!(poll(&mut s)["lastItem"]["item"].as_u64(), Some(id));
 }
+
+#[test]
+fn movie_encoder_roundtrips_and_cannot_follow_an_incompatible_format() {
+    use effectcraft_project::render_queue::{MovieEncoder, OutputModule};
+    let (mut s, comps) = three_comps();
+    let add = |format: &str, encoder: &str| json!({"comp":comps[0],"format":format,"encoder":encoder});
+    for bad in [add("webm", "svt-av1"), add("av1", "videotoolbox"), add("h264", "shell"), add("png", "videotoolbox")] {
+        assert!(s.execute("renderQueue.add", bad).is_err());
+        assert!(s.project.render_queue.is_empty());
+    }
+    for (format, choice, kind) in [("av1", "svt-av1", MovieEncoder::SvtAv1), ("h264", "videotoolbox", MovieEncoder::VideoToolbox)] {
+        s.execute("renderQueue.add", add(format, choice)).unwrap();
+        let it = s.project.render_queue.last().unwrap();
+        let mut saved: OutputModule = serde_json::from_value(serde_json::to_value(&it.output).unwrap()).unwrap();
+        assert_eq!(saved.encoder, kind);
+        saved.set_format(OutputFormat::ProRes);
+        assert_eq!(saved.encoder, MovieEncoder::BuiltIn);
+        assert!(serde_json::to_value(saved).unwrap().get("encoder").is_none());
+    }
+}

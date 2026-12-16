@@ -130,6 +130,7 @@ const USAGE: &str = "usage: effectcraft-cli <info|commands|exec|run|props|get|se
                                            a relative --out is relative to the working directory
                                            --allow-missing: render an item whose footage is missing or unreadable
                                            anyway (it fails with exit 1 otherwise)
+                                           --encoder builtin|svt-av1|videotoolbox (MP4)
                                            --renderer auto|gpu|cpu: measure, prefer GPU or use CPU for compositing
                                            GPU needs project acceleration and an adapter, otherwise CPU is used
                                            --progress: progress lines on stderr when it is not a terminal
@@ -195,6 +196,7 @@ const VALUED: &[&str] = &[
     "--commands",
     // render
     "--renderer",
+    "--encoder",
     "--template",
     "--values",
     "--format",
@@ -678,6 +680,9 @@ fn run(cmd: &str, args: &Args, json_out: bool) -> Result<(), Failure> {
     if args.flag("--autosave") && cmd != "mcp" {
         return usage_err("--autosave is only supported by mcp");
     }
+    if args.opt("--encoder").is_some() && (cmd != "render" || args.flag("--queue")) {
+        return usage_err("--encoder needs a single render output");
+    }
     if cmd != "render" && args.opt("--renderer").is_some() {
         return usage_err("--renderer is only supported by render");
     }
@@ -1106,6 +1111,7 @@ fn render(args: &Args, json_out: bool) -> Result<(), Failure> {
             }
         }
         for (flag, key) in [
+            ("--encoder", "encoder"),
             ("--profile", "profile"),
             ("--level", "level"),
             ("--rate-control", "rateControl"),

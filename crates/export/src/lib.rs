@@ -315,6 +315,9 @@ async fn export_with(cx: &Cx<'_>, progress: &mut dyn FnMut(&Progress) -> bool, t
     let mut st = State { t0, total, done: 0, progress };
     st.advance(0)?;
     let (w, h) = output_size(comp, cx.settings, cx.output);
+    if !cx.output.encoder.supports(cx.output.format) {
+        return Err(ExportError::Unsupported("The requested encoder does not support this output format.".into()));
+    }
     let mut report = match cx.output.format {
         OutputFormat::H264 | OutputFormat::Hevc | OutputFormat::Av1 | OutputFormat::ProRes | OutputFormat::Uncompressed => {
             encode::movie(cx, comp, w, h, &mut st).await?

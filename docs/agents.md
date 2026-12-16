@@ -423,6 +423,31 @@ build real projects through these interfaces; they are worked examples of everyt
   encoder. Eligible progressive 8-bit RGB H.264 exports report how many frames used GPU
   4:2:0 conversion. A GPU compositor can still use CPU effects and software encoding.
   Renderer selection grants no additional plugin permissions.
+* **MP4 encoding**. Choose the format and Encoder in Render Queue → Output Module.
+  The CLI and `renderQueue.add` / `renderQueue.setOutputModule` accept the same combinations.
+  Existing projects keep `builtin` software encoding. Host opt-in applies to the current process.
+  After opt-in, a saved queue can request that encoder when the user renders it.
+  Switching formats clears an incompatible encoder. A missing explicitly chosen encoder fails
+  the item. Choose Built-in to retry. The renderer setting remains independent.
+
+  - **AV1**. With a local SvtAv1EncApp in /opt/homebrew/bin or /usr/local/bin on macOS,
+    or /usr/bin or /usr/local/bin on Linux, launch with `CRAFT_SVT_AV1=1`. Choose
+    `--format av1 --encoder svt-av1`. Preset 9 favors speed. Set `CRAFT_SVT_PRESET=8`
+    for screen graphics. Use even dimensions from 64×64 through 8192×4320, up to 240 fps.
+    Use one-pass VBR up to 100000 kbps or `--rate-control quality --video-quality 80`.
+    Main uses limited 8-bit 4:2:0. Main 10 expands the editor's 8-bit RGBA movie output
+    to 10-bit planes, so it cannot recover lost source precision.
+  - **H.264**. On macOS with /opt/homebrew/bin/ffmpeg supporting h264_videotoolbox and
+    h264_metadata, launch with `CRAFT_VIDEOTOOLBOX=1`. Choose
+    `--format h264 --encoder videotoolbox --bitrate 10000`. This requires hardware,
+    uses limited 8-bit 4:2:0, a two-second GOP and no B-frames. Bitrate is a target.
+    The host pipes video planes to the local tool. Neither encoder receives the project
+    or any output path. EffectCraft writes the MP4, including any AAC audio.
+  - Example on a host with both adapters enabled
+    `effectcraft-cli --project shot.ecproj render --renderer gpu --format av1 --encoder svt-av1 --out shot.mp4`.
+    Inspect `last_timing` for the encoder, compositor and number of GPU-converted frames.
+    An individual effect can still run on CPU.
+
 * **Renders**: `renderQueue.add {comp, format: h264|prores|webm|png…, channels: rgba,
   proresProfile: 4444, output}` then `renderQueue.render {"wait": true}` (an item whose footage is
   missing or outside the read roots fails unless `allowMissing: true`, see [mcp.md](mcp.md)). For an asynchronous

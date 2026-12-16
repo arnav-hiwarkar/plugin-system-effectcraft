@@ -2,6 +2,10 @@
 //! → MP4 (+ AAC), ProRes and uncompressed `raw ` → MOV (+ PCM), muxed by
 //! craft-media's ISO BMFF / QuickTime writer.
 
+#[cfg(target_os = "macos")]
+mod hardware;
+mod svt;
+use effectcraft_project::render_queue::MovieEncoder;
 use std::io::Write;
 
 use craft_media::isobmff::{Brand, CodecConfig, ColorInfo, FieldInfo, FourCc, Mp4Writer, PcmConfig, SampleEntry, TrackConfig, WriteSample, WriterOptions};
@@ -374,12 +378,24 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
         c => c,
     };
     let codes = output_codes(&job.project.settings, channels);
-    let mut venc: Box<dyn VideoEncoder> = match fmt {
-        OutputFormat::H264 => Box::new(H264::new(w, h, rate, job.output.bitrate_kbps, codes)?),
-        OutputFormat::Hevc => Box::new(crate::hevc_av1::Hevc::new(w, h, rate, job.output, codes)?),
-        OutputFormat::Av1 => Box::new(crate::hevc_av1::Av1::new(w, h, rate, job.output, codes)?),
-        OutputFormat::Uncompressed => Box::new(crate::uncompressed::Raw::new(w, h, channels == Channels::Rgba)?),
-        _ => Box::new(ProRes::new(w, h, job.output.prores_profile, if channels == Channels::Alpha { Channels::Rgb } else { channels }, prores_colr(codes))),
+    let mut venc: Box<dyn VideoEncoder> = match job.output.encoder {
+        MovieEncoder::SvtAv1 => Box::new(svt::Software::new(w, h, rate, job.output, codes)?),
+        #[cfg(target_os = "macos")]
+        MovieEncoder::VideoToolbox if std::env::var_os("CRAFT_VIDEOTOOLBOX").as_deref() == Some(std::ffi::OsStr::new("1")) => {
+            hardware::new(w, h, rate, job.output.bitrate_kbps, codes)?
+        }
+        MovieEncoder::VideoToolbox => {
+            return Err(ExportError::Unsupported(
+                "H.264 hardware encoding needs macOS, local FFmpeg and CRAFT_VIDEOTOOLBOX=1. Choose Built-in to encode in software.".into(),
+            ));
+        }
+        MovieEncoder::BuiltIn => match fmt {
+            OutputFormat::H264 => Box::new(H264::new(w, h, rate, job.output.bitrate_kbps, codes)?),
+            OutputFormat::Hevc => Box::new(crate::hevc_av1::Hevc::new(w, h, rate, job.output, codes)?),
+            OutputFormat::Av1 => Box::new(crate::hevc_av1::Av1::new(w, h, rate, job.output, codes)?),
+            OutputFormat::Uncompressed => Box::new(crate::uncompressed::Raw::new(w, h, channels == Channels::Rgba)?),
+            _ => Box::new(ProRes::new(w, h, job.output.prores_profile, if channels == Channels::Alpha { Channels::Rgb } else { channels }, prores_colr(codes))),
+        },
     };
     let brand = if matches!(fmt, OutputFormat::ProRes | OutputFormat::Uncompressed) { Brand::Mov } else { Brand::Mp4 };
     let batch = batch_size();
@@ -534,6 +550,9 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
         i = end;
     }
     let tail = job.timed(Stage::Encode, || venc.flush())?;
+    if job.output.encoder != MovieEncoder::BuiltIn {
+        mux.set_sample_entry(vt, venc.sample_entry()).map_err(mux_err)?;
+    }
     job.timed(Stage::Write, || write_video(&mut mux, tail))?;
     audio_until(&mut mux, span_end, &mut cursor)?;
     // Each write is timed before its error is passed on: a failed export's line keeps the time.

@@ -10,6 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+craft-encode = { git = "https://github.com/arnav-hiwarkar/plugins-craft-extensions", rev = "3e97a118e198099fd117f1e93e23e89adf912688" }
 effectcraft-time = { workspace = true }
 effectcraft-project = { workspace = true }
 effectcraft-raster = { workspace = true }

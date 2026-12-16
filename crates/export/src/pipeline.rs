@@ -1167,8 +1167,6 @@ impl<'a> Cx<'a> {
     }
 }
 
-/// The render log's account of the encoder: every encoder here is built in and runs on the
-/// CPU (no hardware encoder is used), with the codec settings of the Output Module.
 pub(crate) fn describe_encoder(om: &OutputModule) -> String {
     use effectcraft_project::render_queue::{ProResProfile, WebmVideoCodec};
     let rate = |om: &OutputModule| match om.codec.rate_control {
@@ -1192,7 +1190,13 @@ pub(crate) fn describe_encoder(om: &OutputModule) -> String {
         OutputFormat::WebM => format!(", {:?}{}", om.webm_codec, if om.webm_bitrate { format!(", {} kbps", om.bitrate_kbps) } else { String::new() }),
         _ => String::new(),
     };
-    format!("{label}{settings}, built-in software encoder (not a hardware encoder)")
+    use effectcraft_project::render_queue::MovieEncoder;
+    let backend = match om.encoder {
+        MovieEncoder::BuiltIn => "built-in software encoder (not a hardware encoder)",
+        MovieEncoder::SvtAv1 => return format!("{label}{settings}, SVT-AV1 software encoder, preset {}", craft_encode::preset().unwrap_or("invalid")),
+        MovieEncoder::VideoToolbox => "VideoToolbox hardware encoder",
+    };
+    format!("{label}{settings}, {backend}")
 }
 
 /// The render log's account of a job's compositor: which, why, and what was measured.

@@ -1211,6 +1211,8 @@ impl OpusApplication {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OutputModule {
+    #[serde(skip_serializing_if = "MovieEncoder::built_in")]
+    pub encoder: MovieEncoder,
     /// The template this module came from ("" or "Custom" once edited).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub name: String,
@@ -1254,11 +1256,34 @@ pub struct OutputModule {
     pub include_project_link: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MovieEncoder {
+    #[default]
+    BuiltIn,
+    SvtAv1,
+    VideoToolbox,
+}
+
+impl MovieEncoder {
+    fn built_in(&self) -> bool {
+        *self == Self::BuiltIn
+    }
+    pub fn supports(self, format: OutputFormat) -> bool {
+        match self {
+            Self::BuiltIn => true,
+            Self::SvtAv1 => format == OutputFormat::Av1,
+            Self::VideoToolbox => format == OutputFormat::H264,
+        }
+    }
+}
+
 impl Default for OutputModule {
     fn default() -> Self {
         OutputModule {
             name: String::new(),
             format: OutputFormat::H264,
+            encoder: MovieEncoder::BuiltIn,
             channels: Channels::Rgb,
             alpha_mode: AlphaMode::Straight,
             output: DEFAULT_TEMPLATE.into(),
@@ -1370,6 +1395,9 @@ impl OutputModule {
     pub fn set_format(&mut self, format: OutputFormat) {
         let old = self.format;
         self.format = format;
+        if !self.encoder.supports(format) {
+            self.encoder = MovieEncoder::BuiltIn;
+        }
         if !self.supports_alpha() && self.channels == Channels::Rgba {
             self.channels = Channels::Rgb;
         }
