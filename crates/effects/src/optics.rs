@@ -89,7 +89,7 @@ fn render(ctx: &EffectCtx, mut b: Buf) -> Buf {
             plane.try_reserve_exact(input.len()).map_err(|_| "Insufficient optical frame memory.")?;
             plane.extend_from_slice(input);
             convert(&mut plane, w, stopped, |p| crate::beacon::decode(space, p))?;
-            stack.render_decoded_checked(size, scale, primaries, plane, decode, stopped, comparison)?
+            stack.render_decoded_indexed_checked(size, scale, primaries, plane, decode, stopped, comparison)?
         } else {
             stack.render_checked(size, scale, primaries, decode, stopped, comparison)?
         };
