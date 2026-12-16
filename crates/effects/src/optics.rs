@@ -92,6 +92,15 @@ fn parse(params: &Params) -> Result<Stack, &'static str> {
     Ok(stack)
 }
 
+/// Only full-strength linear screen passes with independent samples can be fused.
+/// Keep preview comparisons and every unrecognized recipe on the checked reference path.
+pub fn screen_patterns(ctx: &EffectCtx, size: [usize; 2], scale: f32) -> Option<Vec<craft_plugin_lab::optics::ScanPattern>> {
+    if !ctx.env.working_linear || ctx.adjustment || ctx.env.host.is_some_and(|h| h.render_stopped() || h.optical_comparison().is_some()) {
+        return None;
+    }
+    parse(ctx.params).ok()?.screen_patterns(size, scale).ok().flatten()
+}
+
 pub(crate) fn warning(params: &Params) -> Option<String> {
     parse(params).err().map(str::to_owned)
 }

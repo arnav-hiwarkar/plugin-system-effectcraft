@@ -167,6 +167,11 @@ pub trait FxTarget {
     /// Run a chain of accelerator-supported effects (quantising after each to the bit depth).
     /// `false` = not handled: the effects then run one by one through [`FxTarget::cpu`].
     fn gpu(&mut self, steps: &[FxStep]) -> bool;
+    /// Optionally consume a screen stack after the ordinary optical admission checks.
+    /// A decline leaves the input available for the CPU renderer.
+    fn optical_screen(&mut self, _ctx: &EffectCtx) -> bool {
+        false
+    }
     /// Run one CPU effect: `f` maps the buffer.
     fn cpu(&mut self, f: &mut dyn FnMut(Buf) -> Buf);
     /// Grow the buffer to cover its whole layer rectangle (`size` layer pixels from its own

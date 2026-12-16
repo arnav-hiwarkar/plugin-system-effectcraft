@@ -988,6 +988,12 @@ impl<'a> Renderer<'a> {
             let env = EffectEnv { host: Some(&host), effect_index: i, ..env };
             let ectx = EffectCtx { params: &params, time: lt.seconds(), layer_size, seed: g.uid as u32, adjustment, env };
             let t0 = web_time::Instant::now();
+            if accel.is_some() && spec.id == effectcraft_effects::optics::ID && target.optical_screen(&ectx) {
+                if let Some(v) = timing.as_deref_mut() {
+                    v.push((format!("{} (gpu)", spec.id), t0.elapsed().as_secs_f64() * 1e3));
+                }
+                continue;
+            }
             target.cpu(&mut |buf| {
                 let mut buf = effectcraft_effects::apply(spec, &ectx, buf);
                 // 8/16 bpc effects write integer pixels.

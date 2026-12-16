@@ -16,7 +16,7 @@ use crate::context::{Enc, Params};
 use crate::effects::{GBuf, gaussian_blur, op, rgb};
 
 /// Compute entry points in `fx_tone.wgsl`.
-pub(crate) const KERNELS: &[&str] = &["fxt_point"];
+pub(crate) const KERNELS: &[&str] = &["fxt_point", "fxt_screen"];
 
 /// Effect ids implemented here.
 pub(crate) const IDS: &[&str] = effectcraft_effects::gpu_ids::TONE;

@@ -358,7 +358,7 @@ Desktop builds with `plugin-gpu` offer **Compare GPU with CPU on this preview** 
 
 ### Exporting a saved stack
 
-The GPU compositor still evaluates saved Optical Stack passes on the CPU. On a plain animated layer with Optical Stack first, it can use the source pixels directly when the layer already covers the required area. Consecutive CPU effects share one buffer until a GPU step or placement needs the result. A GPU effect before the stack still requires a readback. The preview comparison remains separate from export.
+In a linear working space the GPU compositor can run a saved stack of Raster and unsplit CRT passes in one dispatch. Set Strength to 100% and keep contrast and saturation neutral. Screen patterns are calculated at the render scale. Other stacks, unsupported inputs and private CPU comparisons keep the CPU path. On a plain animated layer with Optical Stack first, it can use the source pixels directly when the layer already covers the required area. Consecutive CPU effects share one buffer until a GPU step or placement needs the result. A GPU effect before the stack still requires a readback. The preview comparison remains separate from export.
 
 For dense opaque gradients and footage, the renderer can decode exact 8-bit values while preparing the linear image. It checks each channel against the working space’s table and uses the usual transfer function for any other pixel, including partial alpha. This does not reduce the project bit depth.
 

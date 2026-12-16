@@ -225,6 +225,59 @@ impl effectcraft_render::FxTarget for GpuFx<'_, '_> {
         true
     }
 
+    fn optical_screen(&mut self, ctx: &EffectCtx) -> bool {
+        let (w, h, scale) = match &self.b {
+            Some(Surface::Host(b)) => (b.img.width, b.img.height, b.scale),
+            // An unbounded float texture would need a readback to check its input range.
+            Some(Surface::Device(b)) if b.img.levels.is_some() => (b.img.width, b.img.height, b.scale),
+            _ => return false,
+        };
+        let size = [w as usize, h as usize];
+        let Some(patterns) = effectcraft_effects::optics::screen_patterns(ctx, size, scale as f32) else { return false };
+        if !self.e.g.has_kernel("fxt_screen") {
+            return false;
+        }
+        if let Some(Surface::Host(b)) = &self.b {
+            if b.img.data.len() != size[0] * size[1] {
+                return false;
+            }
+            for rows in b.img.data.chunks(65536) {
+                if ctx.env.host.is_some_and(|h| h.render_stopped())
+                    || rows.iter().any(|p| !(0.0..=1.0).contains(&p[3]) || p[..3].iter().any(|v| !(-65504.0..=65504.0).contains(v)))
+                {
+                    return false;
+                }
+            }
+        }
+        let mut params = Params::default();
+        params.u[0][0] = patterns.len() as u32;
+        let mut words = Vec::with_capacity(patterns.len() * (size[1] + 3 * size[0]));
+        for pattern in patterns {
+            words.extend_from_slice(&pattern.rows);
+            words.extend_from_slice(pattern.columns.as_flattened());
+        }
+        let input = match &self.b {
+            Some(Surface::Host(b)) => {
+                let Some(img) = self.e.g.upload_image(&b.img) else { return false };
+                GBuf { img, offset: b.offset, scale: b.scale }
+            }
+            Some(Surface::Device(b)) => GBuf { img: b.img.clone(), offset: b.offset, scale: b.scale },
+            None => return false,
+        };
+        let data = self.e.data(&words);
+        let mut out = self.e.scratch(w, h);
+        self.e.pixels("fxt_screen", &params, &input.img, None, &out, Some(&data));
+        if let Some(levels) = self.levels {
+            out = ops::quantize(self.e, &out, levels);
+        }
+        if self.e.take_missing() {
+            return false;
+        }
+        self.e.mem_gate();
+        self.b = Some(Surface::Device(GBuf { img: out, ..input }));
+        true
+    }
+
     fn cpu(&mut self, f: &mut dyn FnMut(Buf) -> Buf) {
         let Some(b) = self.b.take() else { return };
         if self.require_resident {

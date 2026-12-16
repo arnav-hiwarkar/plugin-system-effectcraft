@@ -749,3 +749,25 @@ fn fxt_smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     let t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
     return t * t * (3.0 - 2.0 * t);
 }
+
+// The kit computes the same filtered gains used by its CPU reference at this scale.
+// Each pass is a row table followed by packed RGB column triples. No image intermediate.
+@compute @workgroup_size(16, 16)
+fn fxt_screen(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let dims = vec2<u32>(out_dims());
+    if (any(gid.xy >= dims)) { return; }
+    let pos = vec2<i32>(gid.xy);
+    let px = textureLoad(src, pos, 0);
+    var rgb = select(vec3<f32>(0.0), px.rgb, px.a > 0.0);
+    for (var i = 0u; i < P.u[0].x; i++) {
+        let base = i * (dims.y + 3u * dims.x);
+        let col = base + dims.y + 3u * gid.x;
+        let gains = vec3<f32>(data[col], data[col+1u], data[col+2u]);
+        // Observe each product with a host-supplied zero mask. Metal can otherwise
+        // reassociate the three factors, changing the last bit of a linear sample.
+        let mask = vec3<u32>(P.u[0].y);
+        let coeff = bitcast<vec3<f32>>(bitcast<vec3<u32>>(data[base + gid.y] * gains) ^ mask);
+        rgb = bitcast<vec3<f32>>(bitcast<vec3<u32>>(rgb * coeff) ^ mask);
+    }
+    textureStore(out, pos, vec4<f32>(rgb, px.a));
+}

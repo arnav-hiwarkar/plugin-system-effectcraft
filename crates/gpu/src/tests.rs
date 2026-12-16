@@ -2631,3 +2631,62 @@ fn mem_gate_reclaims_over_cap_and_tolerates_timeout() {
 
 mod shape_effect_motion;
 mod shape_effect_off_comp;
+
+#[test]
+fn optical_screen_chain_stays_resident_and_matches_linear_reference() {
+    use effectcraft_effects::{Buf, EffectCtx, EffectEnv, Params, optics};
+    use effectcraft_render::FxTarget;
+    let Some(g) = gpu() else { return };
+    let recipe = r#"{"plan":{"version":3,"passes":[{"Raster":{"lines":7,"depth":0.67,"phase":0.125,"gain":1.3}},{"Crt":{"pitch":3,"scan":0.45,"grille":0.22,"split":0}}]},"contrast":1.0,"saturation":1.0,"strength":1.0}"#;
+    let mut params = Params::default();
+    params.values.insert("mix".into(), n(100.0));
+    params.values.insert("stack".into(), Value::Str(recipe.into()));
+    let mut ctx = EffectCtx { params: &params, time: 0.0, layer_size: [63.0, 35.0], seed: 1, adjustment: false, env: EffectEnv::default() };
+    let mut img = Image::new(63, 35);
+    for (i, p) in img.data.iter_mut().enumerate() {
+        *p = [i as f32 * 0.00071, -0.02, 1.5, (i % 9) as f32 / 8.0];
+    }
+    for scale in [1.0, 0.375] {
+        let source = Buf { img: img.clone(), offset: [3., 2.], scale };
+        let mut e = crate::context::Enc::new(&g.ctx);
+        let before = g.ctx.transfer_stats();
+        let mut fx = crate::effects::GpuFx::from_host(&mut e, source.clone(), None);
+        ctx.env.working_linear = false;
+        assert!(!fx.optical_screen(&ctx));
+        ctx.env.working_linear = true;
+        let reference = effectcraft_effects::apply(effectcraft_effects::find(optics::ID).unwrap(), &ctx, source);
+        assert!(fx.optical_screen(&ctx));
+        let (out, offset, actual_scale) = fx.finish().unwrap();
+        assert_eq!((offset, actual_scale), ([3., 2.], scale));
+        let after = g.ctx.transfer_stats();
+        assert_eq!(after.uploads - before.uploads, 1);
+        assert_eq!(after.readbacks, before.readbacks);
+        let got = e.download(&out).unwrap();
+        for (i, (left, right)) in reference.img.data.iter().zip(&got.data).enumerate() {
+            assert_eq!(left, right, "linear pixel {i} at scale {scale}");
+        }
+    }
+}
+
+#[test]
+fn optical_linear_layers_keep_device_input_between_stacks() {
+    let Some(g) = gpu() else { return };
+    let stack =
+        r#"{"plan":{"version":3,"passes":[{"Raster":{"lines":17,"depth":0.4,"phase":0.2,"gain":1.3}}]},"contrast":1.0,"saturation":1.0,"strength":1.0}"#;
+    for depth in [BitDepth::Bpc8, BitDepth::Bpc16] {
+        let mut s = Scene::new(depth);
+        s.p.settings.working_space = Some(ColorSpace::Srgb);
+        s.p.settings.linearize = true;
+        let mut layer = s.footage(70, 44);
+        s.effect(&mut layer, "ec.color.levels", &[("gamma", n(1.2))]);
+        for _ in 0..2 {
+            s.effect(&mut layer, effectcraft_effects::optics::ID, &[("mix", n(100.)), ("stack", Value::Str(stack.into()))]);
+        }
+        s.push(layer);
+        let before = g.ctx.transfer_stats();
+        check("linear optical stack after levels", compare_at(&s, opts(), Tick::ZERO), 0.);
+        let after = g.ctx.transfer_stats();
+        assert_eq!(after.readbacks - before.readbacks, 1, "only the final frame is read back");
+        assert_eq!(after.uploads - before.uploads, 1, "only the footage is uploaded");
+    }
+}
