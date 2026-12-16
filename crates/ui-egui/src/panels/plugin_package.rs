@@ -15,7 +15,7 @@
 //!    private copy of the project. One render runs at a time: a change of controls or frame
 //!    stops the render it makes obsolete, its result is never shown, and only the newest controls
 //!    render next. An edit, undo, redo, selection change or re-import makes the grant stale:
-//!    Apply is then refused and the dialog says why.
+//!    Apply is then refused and the workspace says why.
 //! 5. **Apply** adds a native effect, Formation layers or Motion keys in one undo step (saved
 //!    with the project like any edit) and spends the grant. **Cancel** drops the grant and
 //!    leaves the project as it was.
@@ -53,7 +53,7 @@ pub(crate) const CHOOSE: &str = "plugin.package.choose";
 /// The long side of the preview, in pixels.
 const PREVIEW_SIDE: u32 = 360;
 
-/// Where the dialog is.
+/// The review dialog or its enabled workspace.
 pub(crate) enum Flow {
     /// Nothing reviewed, or the last import failed (`error`).
     Choose {
@@ -69,6 +69,7 @@ pub(crate) enum Flow {
     },
     /// Enabled for one layer.
     Enabled(Box<Enabled>),
+    Stale(String),
 }
 
 /// A held grant with its controls and preview.
@@ -246,15 +247,241 @@ enum Act {
     Cancel,
 }
 
+const WORKSPACE: crate::dock::PanelKind = crate::dock::PanelKind::PluginWorkspace;
+
+fn blocked(app: &EffectcraftApp) -> bool {
+    app.synthetic_in_flight || app.agent_in_flight || app.session.command_gate.is_some()
+}
+
+fn check_selection(app: &mut EffectcraftApp) {
+    if let Some(Flow::Enabled(on)) = &app.plugin_package
+        && let Err(error) = app.session.plugin_layer_check(&on.grant)
+    {
+        app.plugin_package = Some(Flow::Stale(error));
+    }
+}
+
+pub(crate) fn sync(app: &mut EffectcraftApp) {
+    if matches!(app.plugin_package, Some(Flow::Enabled(_) | Flow::Stale(_))) {
+        if !app.ui.dock.is_open(WORKSPACE) {
+            app.plugin_package = None;
+        } else if !crate::menus::panel_shown(app, WORKSPACE) {
+            check_selection(app);
+        }
+    } else if app.dialog != Some(Dialog::PluginPackage) {
+        app.plugin_package = None;
+    }
+}
+
+pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(8.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+    let disabled = blocked(app) || app.dialog.is_some();
+    if disabled {
+        ui.disable();
+    }
+    check_selection(app);
+    if let Some(Flow::Stale(error)) = &app.plugin_package {
+        ui.colored_label(app.tokens.danger, error.as_str());
+        let review = ui.button(tr("Review Again"));
+        app.auto.add("dialog.pluginPackage.enable", review.rect, "Review Again");
+        let cancel = ui.button(tr("Cancel"));
+        app.auto.add("dialog.pluginPackage.cancel", cancel.rect, "Cancel");
+        if !disabled && review.clicked() {
+            open(app);
+        } else if !disabled && cancel.clicked() {
+            app.plugin_package = None;
+        }
+        return;
+    }
+    if !matches!(app.plugin_package, Some(Flow::Enabled(_))) {
+        ui.label(tr("Select layers or keys, then review a package to start a private preview."));
+        let r = ui.button(tr("Review Plugin Package..."));
+        app.auto.add("pluginWorkspace.review", r.rect, "Review Plugin Package");
+        if r.clicked() && !disabled {
+            open(app);
+        }
+        return;
+    }
+    let Some(Flow::Enabled(mut on)) = app.plugin_package.take() else { return };
+    let ctx = ui.ctx().clone();
+    let t = app.tokens;
+    refresh(app, &ctx, &mut on);
+    let mut act = None;
+    ui.horizontal_wrapped(|ui| {
+        let ready = on.error.is_none() && on.paint.as_ref().is_none_or(paint::Paint::ready) && !on.dirty && on.pending.is_none() && on.preview.is_some();
+        let mut button = |id: &str, label: &str, enabled: bool, action: Act| {
+            let r = ui.add_enabled(enabled, egui::Button::new(tr(label)));
+            app.auto.add(&format!("dialog.pluginPackage.{id}"), r.rect, label);
+            if r.clicked() {
+                act = Some(action);
+            }
+        };
+        button("apply", "Apply", ready, Act::Apply);
+        button("reset", "Reset Controls", true, Act::Reset);
+        button("cancel", "Cancel", true, Act::Cancel);
+        button("review", "Review Again", true, Act::ReviewAgain);
+    });
+    ui.separator();
+    let id = egui::Id::unique(("effectcraft.plugin", &on.offer.status.digest));
+    ui.spacing_mut().slider_width = (ui.available_width() * 0.34).clamp(65.0, 140.0);
+    if ui.available_width() >= 700.0 {
+        ui.columns(2, |columns| {
+            let [left, right] = columns else { return };
+            egui::ScrollArea::vertical().id_salt((id, "preview")).show(left, |ui| preview(app, ui, &t, &mut on));
+            egui::ScrollArea::vertical().id_salt((id, "settings")).show(right, |ui| settings(app, ui, &t, &mut on));
+        });
+    } else {
+        egui::ScrollArea::both().id_salt((id, "stack")).show(&mut ui, |ui| {
+            preview(app, ui, &t, &mut on);
+            settings(app, ui, &t, &mut on);
+        });
+    }
+    if matches!(act, Some(Act::Apply)) && (on.dirty || on.paint.as_ref().is_some_and(|p| !p.ready())) {
+        act = None;
+    }
+    app.plugin_package = Some(Flow::Enabled(on));
+    if !disabled {
+        dispatch(app, act);
+    }
+}
+
+fn preview(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut Enabled) {
+    let ctx = ui.ctx().clone();
+    let mut layer = app.session.active_comp().and_then(|c| c.layer(on.layer)).map(|l| l.name.clone()).unwrap_or_default();
+    if let more @ 1.. = on.offer.selected_layers().len().saturating_sub(1) {
+        layer = format!("{layer} + {more} {}", tr("more, in selection order"));
+    }
+    ui.strong(format!("{} · {layer}", on.offer.status.id));
+    if let Some(error) = &on.error {
+        ui.colored_label(t.danger, error.as_str());
+    }
+    if on.pending.is_some() {
+        ui.spinner();
+        ui.label(tr("Rendering private preview…"));
+    }
+    ui.add_space(8.0);
+    if on.preview.is_some() || on.error.is_none() {
+        on.stage.tools(ui, app, &on.look, &on.offer.controls, t);
+    }
+    if on.offer.required.optics && LayerLook::GPU_COMPARISON {
+        if ui.checkbox(&mut on.look.compare_gpu, tr("Compare GPU with CPU on this preview")).changed() {
+            on.dirty = true;
+            ctx.request_repaint();
+        }
+        if on.look.compare_gpu
+            && !on.dirty
+            && on.pending.is_none()
+            && let Some(report) = on.preview.as_ref().and_then(|p| p.gpu_report.as_deref())
+        {
+            ui.weak(report);
+        }
+    }
+    if let Some(shown) = &on.preview {
+        if !shown.report.is_empty() && !on.dirty && on.pending.is_none() && on.error.is_none() {
+            egui::ScrollArea::vertical().id_salt("timing_change_list").max_height(128.0).show(ui, |ui| {
+                for row in &shown.report {
+                    ui.label(row);
+                }
+            });
+        }
+        let live = on.error.is_none();
+        if on.stage.canvas(ui, app, &mut on.look, shown, live, t) {
+            on.dirty = true;
+            ctx.request_repaint();
+        }
+    }
+    if let Some(note) = &on.stage.note {
+        ui.label(egui::RichText::new(note.as_str()).color(t.text_dim));
+    }
+    ui.add_space(8.0);
+    if on.stage.frames(ui, app, &mut on.look, t) {
+        on.dirty = true;
+        ctx.request_repaint();
+    }
+    let motion = matches!(on.look.settings, Settings::Motion(_));
+    if on.offer.required.object_time || motion {
+        let previous = on.look.preview_pose;
+        let mut scrub = previous.is_some();
+        if ui.checkbox(&mut scrub, tr("Inspect motion poses")).changed() {
+            on.look.preview_pose = scrub.then_some(0);
+            if scrub {
+                on.look.preview_frame = None;
+            }
+        }
+        if let Some(i) = &mut on.look.preview_pose {
+            ui.add(egui::Slider::new(i, 0..=LayerLook::POSES - 1).text(tr("Pose")));
+            ui.label(tr(if motion {
+                "Only the selected layers move in this preview. The playhead stays fixed. Apply writes the full motion."
+            } else {
+                "Only the solids move in this preview. The playhead stays fixed. Apply writes the full motion."
+            }));
+        }
+        if on.look.preview_pose != previous {
+            on.dirty = true;
+            on.preview = None;
+            ctx.request_repaint();
+        }
+    }
+}
+
+fn settings(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut Enabled) {
+    let ctx = ui.ctx().clone();
+    if matches!(on.look.settings, Settings::Motion(_)) && motion_keys(app, ui, t, &mut on.look) {
+        on.dirty = true;
+        ctx.request_repaint();
+    }
+    if let Some(paint) = &mut on.paint {
+        on.dirty |= paint.show(ui, &mut on.look);
+    }
+
+    if !on.look.custom.is_empty() {
+        ui.label(tr("Package controls"));
+        if !on.offer.variations.is_empty() {
+            ui.menu_button(tr("Variations"), |ui| {
+                for choice in &on.offer.variations {
+                    if ui.add_enabled(choice.values() != on.look.custom.as_slice(), egui::Button::new(choice.name.as_str())).clicked() {
+                        on.dirty |= choice.select(&mut on.look.custom);
+                        on.preview = None;
+                        ctx.request_repaint();
+                        ui.close();
+                    }
+                }
+            });
+        }
+        if on.offer.edit_colors(&mut on.look.custom, |name, rgb| {
+            ui.horizontal(|ui| {
+                let changed = crate::color_picker::srgb_color_button(ui, rgb).changed();
+                ui.label(name);
+                changed
+            })
+            .inner
+        }) {
+            on.dirty = true;
+            ctx.request_repaint();
+        }
+        let stable_id = ("effectcraft.plugin.controls", &on.offer.status.id, &on.offer.status.digest);
+        let controls = on.offer.controls.as_slice();
+        let values = on.look.custom.as_mut_slice();
+        if effectcraft_engine::commands::plugin_review::control_panel!(ui, stable_id, controls, values) {
+            on.dirty = true;
+            ctx.request_repaint();
+        }
+        ui.separator();
+    }
+    if controls(app, ui, &mut on.look) | placement(app, ui, t, on) {
+        on.dirty = true;
+        ctx.request_repaint();
+    }
+
+    ui.collapsing(tr("Package details"), |ui| package_rows(ui, t, &on.offer, on.offer.layer_name().ok()));
+}
+
 pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
     let Some(mut flow) = app.plugin_package.take() else {
         app.dialog = None;
         return;
     };
-    if let Flow::Enabled(on) = &mut flow {
-        refresh(app, ctx, on);
-    }
-    let automated = app.synthetic_in_flight || app.agent_in_flight || app.session.command_gate.is_some();
+    let automated = blocked(app);
     let mut act: Option<Act> = None;
     super::dialogs::modal_vertical(ctx, "Plugin Package", vec2(560.0, 640.0), t, |ui| {
         if automated {
@@ -379,131 +606,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 }
                 error.clone()
             }
-            Flow::Enabled(on) => {
-                let mut layer = app.session.active_comp().and_then(|c| c.layer(on.layer)).map(|l| l.name.clone()).unwrap_or_default();
-                if let more @ 1.. = on.offer.selected_layers().len().saturating_sub(1) {
-                    layer = format!("{layer} + {more} {}", tr("more, in selection order"));
-                }
-                package_rows(ui, t, &on.offer, Some(&layer));
-                ui.add_space(8.0);
-                if on.preview.is_some() || on.error.is_none() {
-                    on.stage.tools(ui, app, &on.look, &on.offer.controls, t);
-                }
-                if on.offer.required.optics && LayerLook::GPU_COMPARISON {
-                    if ui.checkbox(&mut on.look.compare_gpu, tr("Compare GPU with CPU on this preview")).changed() {
-                        on.dirty = true;
-                        ctx.request_repaint();
-                    }
-                    if on.look.compare_gpu
-                        && !on.dirty
-                        && on.pending.is_none()
-                        && let Some(report) = on.preview.as_ref().and_then(|p| p.gpu_report.as_deref())
-                    {
-                        ui.weak(report);
-                    }
-                }
-                if let Some(shown) = &on.preview {
-                    if !shown.report.is_empty() && !on.dirty && on.pending.is_none() && on.error.is_none() {
-                        egui::ScrollArea::vertical().id_salt("timing_change_list").max_height(128.0).show(ui, |ui| {
-                            for row in &shown.report {
-                                ui.label(row);
-                            }
-                        });
-                    }
-                    let live = on.error.is_none();
-                    if on.stage.canvas(ui, app, &mut on.look, shown, live, t) {
-                        on.dirty = true;
-                        ctx.request_repaint();
-                    }
-                }
-                if let Some(note) = &on.stage.note {
-                    ui.label(egui::RichText::new(note.as_str()).color(t.text_dim));
-                }
-                ui.add_space(8.0);
-                if on.stage.frames(ui, app, &mut on.look, t) {
-                    on.dirty = true;
-                    ctx.request_repaint();
-                }
-                let motion = matches!(on.look.settings, Settings::Motion(_));
-                if on.offer.required.object_time || motion {
-                    let previous = on.look.preview_pose;
-                    let mut scrub = previous.is_some();
-                    if ui.checkbox(&mut scrub, tr("Inspect motion poses")).changed() {
-                        on.look.preview_pose = scrub.then_some(0);
-                        if scrub {
-                            on.look.preview_frame = None;
-                        }
-                    }
-                    if let Some(i) = &mut on.look.preview_pose {
-                        ui.add(egui::Slider::new(i, 0..=LayerLook::POSES - 1).text(tr("Pose")));
-                        ui.label(tr(if motion {
-                            "Only the selected layers move in this preview. The playhead stays fixed. Apply writes the full motion."
-                        } else {
-                            "Only the solids move in this preview. The playhead stays fixed. Apply writes the full motion."
-                        }));
-                    }
-                    if on.look.preview_pose != previous {
-                        on.dirty = true;
-                        on.preview = None;
-                        ctx.request_repaint();
-                    }
-                }
-                if motion && motion_keys(app, ui, t, &mut on.look) {
-                    on.dirty = true;
-                    ctx.request_repaint();
-                }
-                if let Some(paint) = &mut on.paint {
-                    on.dirty |= paint.show(ui, &mut on.look);
-                }
-                if on.pending.is_some() {
-                    ui.spinner();
-                    ui.label(tr("Rendering private preview…"));
-                }
-                if !on.look.custom.is_empty() {
-                    ui.label(tr("Package controls"));
-                    if !on.offer.variations.is_empty() {
-                        ui.menu_button(tr("Variations"), |ui| {
-                            for choice in &on.offer.variations {
-                                if ui.add_enabled(choice.values() != on.look.custom.as_slice(), egui::Button::new(choice.name.as_str())).clicked() {
-                                    on.dirty |= choice.select(&mut on.look.custom);
-                                    on.preview = None;
-                                    ctx.request_repaint();
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
-                    if on.offer.edit_colors(&mut on.look.custom, |name, rgb| {
-                        ui.horizontal(|ui| {
-                            let changed = crate::color_picker::srgb_color_button(ui, rgb).changed();
-                            ui.label(name);
-                            changed
-                        })
-                        .inner
-                    }) {
-                        on.dirty = true;
-                        ctx.request_repaint();
-                    }
-                    for (index, control) in on.offer.controls.iter().enumerate() {
-                        if !on.offer.control_visible(index, &on.look.custom) {
-                            continue;
-                        }
-                        let Some(value) = on.look.custom.get_mut(index) else {
-                            continue;
-                        };
-                        if effectcraft_engine::commands::plugin_review::control_widget!(ui, control, value) {
-                            on.dirty = true;
-                            ctx.request_repaint();
-                        }
-                    }
-                    ui.separator();
-                }
-                if controls(app, ui, &mut on.look) | placement(app, ui, t, on) {
-                    on.dirty = true;
-                    ctx.request_repaint();
-                }
-                on.error.clone()
-            }
+            Flow::Enabled(_) | Flow::Stale(_) => None,
         };
         if let Some(e) = error {
             ui.add_space(6.0);
@@ -535,20 +638,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                         button(ui, "dialog.pluginPackage.enable", "Enable for Selected Layer", true, true, Act::Enable);
                     }
                 }
-                Flow::Enabled(on) => {
-                    button(
-                        ui,
-                        "dialog.pluginPackage.apply",
-                        "Apply",
-                        true,
-                        on.error.is_none() && on.paint.as_ref().is_none_or(paint::Paint::ready) && !on.dirty && on.pending.is_none() && on.preview.is_some(),
-                        Act::Apply,
-                    );
-                    button(ui, "dialog.pluginPackage.reset", "Reset Controls", false, true, Act::Reset);
-                    if on.error.is_some() {
-                        button(ui, "dialog.pluginPackage.enable", "Review Again", false, true, Act::ReviewAgain);
-                    }
-                }
+                Flow::Enabled(_) | Flow::Stale(_) => {}
             }
             button(ui, "dialog.pluginPackage.cancel", "Cancel", false, true, Act::Cancel);
             button(ui, "dialog.pluginPackage.bundled", "Use Bundled Beacon", false, true, Act::Bundled);
@@ -560,11 +650,14 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
     });
     if automated {
         act = None;
-    }
-    if act.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    } else if act.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         act = Some(Act::Cancel);
     }
     app.plugin_package = Some(flow);
+    dispatch(app, act);
+}
+
+fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
     match act {
         None => {}
         Some(Act::Cancel) => {
@@ -589,7 +682,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             imported(app, result);
         }
         Some(Act::Enable) => enable(app),
-        Some(Act::ReviewAgain) => app.plugin_package = Some(offered(app)),
+        Some(Act::ReviewAgain) => open(app),
         Some(Act::Reset) => {
             if let Some(Flow::Enabled(on)) = &mut app.plugin_package {
                 on.look = LayerLook::from_grant(&on.offer, &on.grant);
@@ -597,6 +690,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     paint.reset(&mut on.look);
                 }
                 on.stage.stale();
+                on.preview = None;
                 on.dirty = true;
             }
         }
@@ -614,23 +708,31 @@ fn enable(app: &mut EffectcraftApp) {
         }
     };
     let layer = offer.selected_layers().first().copied().unwrap_or_default();
+    app.show_panel(WORKSPACE);
+    if !app.ui.dock.is_open(WORKSPACE) {
+        app.plugin_package = Some(Flow::Offered { offer, error: Some(app.ui.status.clone()), camera });
+        return;
+    }
     let granted = app.session.plugin_layer_enable(&offer, camera).and_then(|grant| {
         let paint = app.session.plugin_layer_brushes(&grant)?.map(paint::Paint::new);
         Ok((grant, paint))
     });
     app.plugin_package = Some(match granted {
-        Ok((grant, paint)) => Flow::Enabled(Box::new(Enabled {
-            layer,
-            paint,
-            stage: view::Stage::new(offer.settings, &offer.controls, offer.field.is_some(), app.session.plugin_layer_frames(&grant).ok()),
-            look: LayerLook::from_grant(&offer, &grant),
-            offer,
-            grant,
-            preview: None,
-            pending: None,
-            dirty: true,
-            error: None,
-        })),
+        Ok((grant, paint)) => {
+            app.dialog = None;
+            Flow::Enabled(Box::new(Enabled {
+                layer,
+                paint,
+                stage: view::Stage::new(offer.settings, &offer.controls, offer.field.is_some(), app.session.plugin_layer_frames(&grant).ok()),
+                look: LayerLook::from_grant(&offer, &grant),
+                offer,
+                grant,
+                preview: None,
+                pending: None,
+                dirty: true,
+                error: None,
+            }))
+        }
         Err(e) => Flow::Offered { offer, error: Some(e), camera },
     });
 }
@@ -661,25 +763,14 @@ fn apply(app: &mut EffectcraftApp) {
             app.dialog = None;
         }
         Err(e) => {
+            app.dialog = Some(Dialog::PluginPackage);
             app.ui.status = e.clone();
             app.plugin_package = Some(Flow::Offered { offer, error: Some(format!("{e} {}", tr("Enable again to retry."))), camera });
         }
     }
 }
 
-/// Check the grant every frame (a stale one disables Apply) and re-render the preview when the
-/// controls changed.
 fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
-    if let Err(e) = app.session.plugin_layer_check(&on.grant) {
-        on.pending = None;
-        on.preview = None;
-        on.stage.stale();
-        if on.paint.take().is_some() {
-            on.look = LayerLook::from_grant(&on.offer, &on.grant);
-        }
-        on.error = Some(format!("{e} {}", tr("Review the current selection again.")));
-        return;
-    }
     if let Some(job) = &on.pending {
         if job.obsolete(on.dirty, &on.look) {
             job.stop();
@@ -1025,4 +1116,42 @@ fn motion_keys(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, look: &m
         .color(t.text_dim),
     );
     look.keys != before
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_behavior::dock::Action;
+    use effectcraft_engine::Session;
+    use serde_json::json;
+
+    #[test]
+    fn workspace_tabs_keep_consent_but_reselection_and_closing_end_it() {
+        let mut app = EffectcraftApp::new(Session::default());
+        app.set_workspace("Default");
+        app.session.execute("comp.new", json!({"name":"Main","width":64,"height":64,"duration":1,"frameRate":30})).unwrap();
+        let id = app.session.execute("layer.newSolid", json!({"width":64,"height":64,"color":"#808080"})).unwrap()["layer"].as_u64().unwrap();
+        app.session.state.selected_layers = vec![LayerId(id)];
+        app.session.plugin_review_import_bundled_beacon().unwrap();
+        open(&mut app);
+        enable(&mut app);
+        assert!(app.dialog.is_none());
+        assert!(crate::menus::panel_shown(&app, WORKSPACE));
+        app.show_panel(crate::dock::PanelKind::EffectsPresets);
+        assert!(!crate::menus::panel_shown(&app, WORKSPACE));
+        sync(&mut app);
+        assert!(matches!(app.plugin_package, Some(Flow::Enabled(_))));
+        app.session.state.selected_layers.clear();
+        sync(&mut app);
+        assert!(matches!(app.plugin_package, Some(Flow::Stale(_))));
+        app.session.state.selected_layers = vec![LayerId(id)];
+        open(&mut app);
+        enable(&mut app);
+        app.apply_dock(Action::float(WORKSPACE, crate::dock_command::rect_of([50.0, 60.0, 720.0, 480.0]))).unwrap();
+        assert!(matches!(app.plugin_package, Some(Flow::Enabled(_))));
+        app.close_panel(WORKSPACE);
+        app.show_panel(WORKSPACE);
+        assert!(app.ui.dock.is_open(WORKSPACE));
+        assert!(app.plugin_package.is_none());
+    }
 }

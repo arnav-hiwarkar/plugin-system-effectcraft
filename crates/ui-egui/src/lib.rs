@@ -170,7 +170,7 @@ pub enum Dialog {
     GradientEditor,
     /// Delete a user template from Home? (`panels::templates`).
     DeleteTemplate,
-    /// Effect ▸ Plugin Package…: review, enable for one layer, preview and apply
+    /// Effect ▸ Plugin Package…: review and enable for the selected target
     /// (`panels::plugin_package`).
     PluginPackage,
 }
@@ -501,7 +501,7 @@ pub struct EffectcraftApp {
     /// Pointer position in comp pixels (Info panel).
     pub(crate) pointer_comp: Option<[f32; 2]>,
     pub(crate) dialog_state: panels::dialogs::DialogState,
-    /// The plugin package dialog's flow, with the grant while one is held (dropped on Cancel).
+    /// Shared review and workspace state. Only the dock layout is persisted.
     pub(crate) plugin_package: Option<panels::plugin_package::Flow>,
     pub integrated_titlebar: bool,
     /// Audio preview while playing (audio clock drives playback).

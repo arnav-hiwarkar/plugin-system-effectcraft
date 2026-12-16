@@ -1273,6 +1273,7 @@ Window
   Motion Sketch | window.panel {"panel":"motionSketch"}
   Paint | window.panel {"panel":"paint"} | Cmd+8
   Paragraph | window.panel {"panel":"paragraph"} | Cmd+7
+  Plugin Workspace | window.panel {"panel":"pluginWorkspace"}
   Preview | window.panel {"panel":"preview"} | Cmd+3
   Progress | window.panel {"panel":"progress"}
   Properties | window.panel {"panel":"properties"}

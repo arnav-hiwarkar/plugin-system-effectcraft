@@ -55,10 +55,11 @@ pub enum PanelKind {
     CreateNullsFromPaths,
     /// Window ▸ VR Comp Editor (our own panel).
     VrCompEditor,
+    PluginWorkspace,
 }
 
 impl PanelKind {
-    pub const ALL: [PanelKind; 34] = [
+    pub const ALL: [PanelKind; 35] = [
         PanelKind::Project,
         PanelKind::EffectControls,
         PanelKind::Composition,
@@ -93,6 +94,7 @@ impl PanelKind {
         PanelKind::ContentAwareFill,
         PanelKind::CreateNullsFromPaths,
         PanelKind::VrCompEditor,
+        PanelKind::PluginWorkspace,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -131,6 +133,7 @@ impl PanelKind {
             PanelKind::Progress => "Progress",
             PanelKind::ContentAwareFill => "Content-Aware Fill",
             PanelKind::CreateNullsFromPaths => "Create Nulls From Paths",
+            PanelKind::PluginWorkspace => "Plugin Workspace",
             PanelKind::VrCompEditor => "VR Comp Editor",
         }
     }
@@ -370,6 +373,7 @@ fn workspace_root(name: &str) -> Node<PanelKind> {
                             ContentAwareFill,
                             CreateNullsFromPaths,
                             VrCompEditor,
+                            PluginWorkspace,
                         ],
                     ),
                 ),

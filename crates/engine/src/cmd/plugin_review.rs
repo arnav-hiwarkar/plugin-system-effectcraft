@@ -57,7 +57,7 @@ use std::sync::Arc;
 use craft_plugin_review::glow::MAX_PACKAGE_BYTES;
 use craft_plugin_review::recipe::{Motion, Timing};
 use craft_plugin_review::{Adapter, BoundProgram, reference::Reference};
-pub use craft_plugin_review::{Control, ControlPoint, Grant, PreviewTask, Settings, Status, control_widget};
+pub use craft_plugin_review::{Control, ControlPoint, Grant, PreviewTask, Settings, Status, control_panel, control_widget};
 use effectcraft_keyframe::{Keyframe, Value as Param, set_key};
 use effectcraft_project::build::Ids;
 use effectcraft_project::{ItemId, LayerId, Project, Uid};
@@ -536,7 +536,7 @@ impl Session {
     /// ignore `units`.
     pub fn plugin_motion_offer(&self, units: MotionUnits) -> std::result::Result<Offer, String> {
         use effectcraft_project::{ColorEngine, ColorSpace, HdrMode};
-        let package = self.plugin_review.offer_for(Adapter::EffectLayerV15)?;
+        let package = self.plugin_review.offer_for(Adapter::EffectLayerV16)?;
         if matches!(package.settings, Settings::Formation(_))
             && self.active_comp().is_none_or(|comp| comp.renderer != effectcraft_project::Renderer::Advanced3D)
         {

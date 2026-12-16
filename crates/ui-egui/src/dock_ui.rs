@@ -168,6 +168,9 @@ impl EffectcraftApp {
             {
                 self.ui.status = e.to_string();
             }
+            if p == PanelKind::PluginWorkspace {
+                panels::plugin_package::sync(self);
+            }
             panels::viewers::on_close(self, p);
         }
         if relocating || self.ui.maximized.is_some_and(|m| !self.ui.dock.is_docked(m)) {
