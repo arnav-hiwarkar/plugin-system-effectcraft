@@ -44,6 +44,7 @@ pub(super) struct Stage {
     scrub: Option<u32>,
     pub span: Option<FrameSpan>,
     points: Vec<ControlPoint>,
+    has_unplaced_points: bool,
     /// The package moves the light over time.
     animated: bool,
     /// Original frames rendered for this grant, by [`LayerLook::preview_frame`], oldest first
@@ -56,26 +57,29 @@ pub(super) struct Stage {
 impl Stage {
     pub fn new(settings: Settings, controls: &[Control], animated: bool, span: Option<FrameSpan>) -> Self {
         let beacon = matches!(settings, Settings::Beacon { .. });
-        let points = if beacon { Control::points(controls) } else { Vec::new() };
+        let points = Control::points(controls);
         Stage {
             tool: if beacon { Tool::Light } else { Tool::View },
             split: 0.5,
             drag: None,
             scrub: None,
             span,
-            points,
+            has_unplaced_points: !beacon && !points.is_empty(),
+            points: if beacon { points } else { Vec::new() },
             animated,
             originals: Vec::new(),
             note: None,
         }
     }
 
-    /// Forget everything tied to the granted frame.
-    pub fn stale(&mut self) {
+    pub fn reset_controls(&mut self) {
         self.drag = None;
         self.scrub = None;
-        self.originals.clear();
         self.note = None;
+    }
+
+    pub fn frame_key(&self, frame: Option<u32>) -> Option<u32> {
+        frame.or_else(|| self.span.and_then(|span| span.enabled_at))
     }
 
     const ORIGINALS: usize = 8;
@@ -86,11 +90,13 @@ impl Stage {
     }
 
     fn original(&self, key: Option<u32>) -> Option<&TextureHandle> {
+        let key = self.frame_key(key);
         self.originals.iter().find(|(kept, _)| *kept == key).map(|(_, texture)| texture)
     }
 
     /// Keep the original frame rendered for `key`, letting go of the oldest beyond the limit.
     pub fn keep_original(&mut self, key: Option<u32>, texture: TextureHandle) {
+        let key = self.frame_key(key);
         self.originals.retain(|(kept, _)| *kept != key);
         if self.originals.len() >= Self::ORIGINALS {
             drop(self.originals.remove(0));
@@ -125,15 +131,14 @@ impl Stage {
             if beacon {
                 tool(ui, app, "lightHandle", Tool::Light, tr("Light Position"));
             }
-            let points = self.points.clone();
-            for (i, point) in points.iter().enumerate() {
+            for (i, point) in self.points.iter().enumerate() {
                 if !visible(point) {
                     continue;
                 }
                 tool(ui, app, &format!("point{i}"), Tool::Point(i), point.label.as_str());
             }
         });
-        if !beacon && !Control::points(controls).is_empty() {
+        if self.has_unplaced_points {
             ui.label(egui::RichText::new(tr("This operation does not place its X/Y controls on the frame. Use the sliders below.")).color(t.text_dim));
         }
     }
@@ -143,6 +148,7 @@ impl Stage {
     pub fn frames(&mut self, ui: &mut Ui, app: &mut EffectcraftApp, look: &mut LayerLook, t: &Tokens) -> bool {
         let Some(span) = self.span.filter(|s| s.count > 1) else { return false };
         let before = look.preview_frame;
+        let pose = look.preview_pose;
         let mut on = before.is_some();
         let r = ui.checkbox(&mut on, tr("Inspect another frame"));
         app.auto.add("dialog.pluginPackage.inspectFrame", r.rect, "Inspect another frame");
@@ -188,7 +194,7 @@ impl Stage {
         if look.preview_frame != before {
             self.note = None;
         }
-        look.preview_frame != before
+        self.frame_key(look.preview_frame) != self.frame_key(before) || look.preview_pose != pose
     }
 
     /// Draw the preview and its handles. Returns whether `look` changed (on release only).
@@ -196,13 +202,13 @@ impl Stage {
         let [w, h] = shown.texture.size().map(|v| v.max(1) as f32);
         let width = ui.available_width().min(PREVIEW_SIDE as f32 * w / h);
         let size = vec2(width, width * h / w);
-        let current = shown.key == look.preview_frame;
+        let current = self.frame_key(shown.key) == self.frame_key(look.preview_frame);
         let handle = match self.tool {
             Tool::Light => Some(look.light),
             Tool::Point(i) => self.points.get(i).and_then(|p| Some([f64::from(*look.custom.get(p.x)?), f64::from(*look.custom.get(p.y)?)])),
             Tool::View | Tool::Compare => None,
         };
-        let interactive = live && (self.tool == Tool::Compare || (handle.is_some() && current && shown.light.is_some()));
+        let interactive = live && current && (self.tool == Tool::Compare || (handle.is_some() && shown.light.is_some()));
         let (rect, response) = ui.allocate_exact_size(size, if interactive { Sense::click_and_drag() } else { Sense::hover() });
         let name = match (self.tool, handle) {
             (Tool::Compare, _) => tr("Preview, comparison divider").to_string(),
@@ -215,7 +221,7 @@ impl Stage {
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         painter.image(shown.texture.id(), rect, uv, Color32::WHITE);
         let mut changed = false;
-        if self.tool == Tool::Compare {
+        if self.tool == Tool::Compare && current {
             self.compare(ui, rect, &response, interactive, look, t);
         } else if let (Some(value), Some(view)) = (handle, shown.light.filter(|_| current)) {
             let to_screen = |f: [f64; 2]| -> Option<Pos2> {
@@ -333,5 +339,25 @@ impl Stage {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resetting_controls_keeps_originals_and_only_aliases_exact_frame_times() {
+        let ctx = egui::Context::default();
+        let texture = ctx.load_texture("original", egui::ColorImage::filled([1, 1], Color32::WHITE), egui::TextureOptions::LINEAR);
+        let settings = Settings::Grade { contrast: 1.0, saturation: 1.0, strength: 1.0 };
+        for enabled_at in [None, Some(3)] {
+            let mut stage = Stage::new(settings, &[], false, Some(FrameSpan { first: 8, count: 10, enabled_at }));
+            stage.keep_original(None, texture.clone());
+            stage.reset_controls();
+            assert_eq!(stage.original(None).map(TextureHandle::id), Some(texture.id()));
+            assert_eq!(stage.original(Some(3)).is_some(), enabled_at.is_some());
+            assert!(stage.original(Some(4)).is_none());
+        }
     }
 }

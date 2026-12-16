@@ -145,8 +145,8 @@ impl Job {
 
     /// Whether the dialog no longer wants this frame: the controls changed after a package
     /// frame started, or another frame is inspected.
-    fn obsolete(&self, dirty: bool, look: &LayerLook) -> bool {
-        self.key != look.preview_frame || (dirty && !self.original)
+    fn obsolete(&self, on: &Enabled) -> bool {
+        on.stage.frame_key(self.key) != on.stage.frame_key(on.look.preview_frame) || if self.original { on.stage.tool != view::Tool::Compare } else { on.dirty }
     }
 
     fn stop(&self) {
@@ -166,6 +166,15 @@ impl Drop for Job {
 
 /// Open the dialog: on the package already under review, or on Choose.
 pub(crate) fn open(app: &mut EffectcraftApp) {
+    check_selection(app);
+    if matches!(app.plugin_package, Some(Flow::Enabled(_))) && app.ui.dock.is_open(WORKSPACE) {
+        app.show_panel(WORKSPACE);
+        return;
+    }
+    review(app);
+}
+
+fn review(app: &mut EffectcraftApp) {
     let flow = match app.session.plugin_review_status() {
         Some(_) => offered(app),
         None => Flow::Choose { error: None },
@@ -295,18 +304,32 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
         return;
     }
     if !matches!(app.plugin_package, Some(Flow::Enabled(_))) {
+        let status = app.session.plugin_review_status();
+        if let Some(status) = &status {
+            let [major, minor, patch] = status.version;
+            ui.strong(format!("{} · {major}.{minor}.{patch} · {}", status.id, tr("Off")));
+        }
         ui.label(tr("Select layers or keys, then review a package to start a private preview."));
         let r = ui.button(tr("Review Plugin Package..."));
         app.auto.add("pluginWorkspace.review", r.rect, "Review Plugin Package");
         if r.clicked() && !disabled {
             open(app);
         }
+        if status.is_some() {
+            let clear = ui.button(tr("Clear Plugin Review"));
+            app.auto.add("pluginWorkspace.clear", clear.rect, "Clear Plugin Review");
+            if clear.clicked()
+                && !disabled
+                && let Err(error) = crate::menus::invoke(app, ui.ctx(), "plugin.review.clear", serde_json::json!({}))
+            {
+                app.ui.status = error;
+            }
+        }
         return;
     }
     let Some(Flow::Enabled(mut on)) = app.plugin_package.take() else { return };
     let ctx = ui.ctx().clone();
     let t = app.tokens;
-    refresh(app, &ctx, &mut on);
     let mut act = None;
     ui.horizontal_wrapped(|ui| {
         let ready = on.error.is_none() && on.paint.as_ref().is_none_or(paint::Paint::ready) && !on.dirty && on.pending.is_none() && on.preview.is_some();
@@ -322,6 +345,15 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
         button("cancel", "Cancel", true, Act::Cancel);
         button("review", "Review Again", true, Act::ReviewAgain);
     });
+    if !disabled && matches!(act, Some(Act::Cancel | Act::ReviewAgain | Act::Reset)) {
+        app.plugin_package = Some(Flow::Enabled(on));
+        dispatch(app, act);
+        ctx.request_repaint();
+        return;
+    }
+    if act.is_none() {
+        refresh(app, &ctx, &mut on);
+    }
     ui.separator();
     let id = egui::Id::unique(("effectcraft.plugin", &on.offer.status.digest));
     ui.spacing_mut().slider_width = (ui.available_width() * 0.34).clamp(65.0, 140.0);
@@ -693,14 +725,14 @@ fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
             imported(app, result);
         }
         Some(Act::Enable) => enable(app),
-        Some(Act::ReviewAgain) => open(app),
+        Some(Act::ReviewAgain) => review(app),
         Some(Act::Reset) => {
             if let Some(Flow::Enabled(on)) = &mut app.plugin_package {
                 on.look = LayerLook::from_grant(&on.offer, &on.grant);
                 if let Some(paint) = &mut on.paint {
                     paint.reset(&mut on.look);
                 }
-                on.stage.stale();
+                on.stage.reset_controls();
                 on.preview = None;
                 on.dirty = true;
             }
@@ -783,12 +815,13 @@ fn apply(app: &mut EffectcraftApp) {
 
 fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
     if let Some(job) = &on.pending {
-        if job.obsolete(on.dirty, &on.look) {
+        if job.obsolete(on) {
             job.stop();
         }
         let Some(result) = job.task.poll() else { return };
         let (key, original, stopped) = (job.key, job.original, job.stopped());
         on.pending = None;
+        ctx.request_repaint();
         let texture = |name: &str, pixels: egui::ColorImage, previous: Option<egui::TextureHandle>| {
             if let Some(mut handle) = previous {
                 handle.set(pixels, egui::TextureOptions::LINEAR);
@@ -1137,8 +1170,7 @@ mod tests {
     use effectcraft_engine::Session;
     use serde_json::json;
 
-    #[test]
-    fn workspace_tabs_keep_consent_but_reselection_and_closing_end_it() {
+    fn enabled_beacon() -> (EffectcraftApp, u64) {
         let mut app = EffectcraftApp::new(Session::default());
         app.set_workspace("Default");
         app.session.execute("comp.new", json!({"name":"Main","width":64,"height":64,"duration":1,"frameRate":30})).unwrap();
@@ -1147,6 +1179,28 @@ mod tests {
         app.session.plugin_review_import_bundled_beacon().unwrap();
         open(&mut app);
         enable(&mut app);
+        (app, id)
+    }
+
+    #[test]
+    fn opening_the_package_resumes_controls_and_cancel_revokes_queued_work() {
+        let (mut app, _) = enabled_beacon();
+        let Some(Flow::Enabled(on)) = &mut app.plugin_package else { panic!() };
+        on.look.light = [0.25, 0.75];
+        let queued = app.session.plugin_layer_job(&on.grant, &on.look, 32).unwrap();
+        app.show_panel(crate::dock::PanelKind::EffectsPresets);
+        open(&mut app);
+        assert!(crate::menus::panel_shown(&app, WORKSPACE));
+        assert!(matches!(&app.plugin_package, Some(Flow::Enabled(on)) if on.look.light == [0.25, 0.75]));
+        dispatch(&mut app, Some(Act::Cancel));
+        assert!(queued(Default::default()).is_err());
+        open(&mut app);
+        assert!(matches!(app.plugin_package, Some(Flow::Offered { camera: false, .. })));
+    }
+
+    #[test]
+    fn workspace_tabs_keep_consent_but_reselection_and_closing_end_it() {
+        let (mut app, id) = enabled_beacon();
         assert!(app.dialog.is_none());
         assert!(crate::menus::panel_shown(&app, WORKSPACE));
         app.show_panel(crate::dock::PanelKind::EffectsPresets);

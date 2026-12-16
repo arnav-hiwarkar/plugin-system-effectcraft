@@ -553,6 +553,7 @@ fn contents_menu(app: &mut EffectcraftApp, ui: &mut egui::Ui, ctx: &egui::Contex
     let view = app.ui.effects_view.clone();
     let mark = |on: bool, l: &str| if on { format!("✓ {l}") } else { format!("    {l}") };
     let copy_label = format!("    {}", tr("Copy Presets Folder Path"));
+    let plugin_label = format!("    {}", tr("Plugin Package..."));
     let menu = vec![
         mark(view.depth == "all", "Show Effects for All Color Depths"),
         mark(view.depth == "32", "Show 32 bpc Effects Only"),
@@ -567,6 +568,8 @@ fn contents_menu(app: &mut EffectcraftApp, ui: &mut egui::Ui, ctx: &egui::Contex
         "    Clear Recently Used".into(),
         "-".into(),
         copy_label.clone(),
+        "-".into(),
+        plugin_label.clone(),
     ];
     let mut force_scan = false;
     let separators = menu.iter().filter(|label| *label == "-").count();
@@ -587,6 +590,8 @@ fn contents_menu(app: &mut EffectcraftApp, ui: &mut egui::Ui, ctx: &egui::Contex
                     }
                     if label == &copy_label {
                         app.auto.add("effects.copyPresetsFolderPath", resp.rect, "Copy Presets Folder Path");
+                    } else if label == &plugin_label {
+                        app.auto.add("effects.pluginPackage", resp.rect, "Plugin Package...");
                     }
                     if resp.clicked() {
                         chosen = Some(i);
@@ -604,6 +609,11 @@ fn contents_menu(app: &mut EffectcraftApp, ui: &mut egui::Ui, ctx: &egui::Contex
         }
         let v = &mut app.ui.effects_view;
         match i {
+            i if menu.get(i) == Some(&plugin_label) => {
+                if let Err(e) = crate::menus::invoke(app, ctx, "plugin.package.open", json!({})) {
+                    app.ui.status = e;
+                }
+            }
             i if menu.get(i) == Some(&copy_label) => {
                 if let Err(e) = crate::menus::invoke(app, ctx, "effects.copyPresetsFolderPath", json!({})) {
                     app.ui.status = e;

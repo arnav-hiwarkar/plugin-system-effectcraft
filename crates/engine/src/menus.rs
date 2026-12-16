@@ -1035,6 +1035,7 @@ Effect
   ---
   Manage Effects... | effect.manage
   Plugin Package... | plugin.package.open
+  Plugin Workspace | window.panel {"panel":"pluginWorkspace"}
   ---
   @effects
 Animation

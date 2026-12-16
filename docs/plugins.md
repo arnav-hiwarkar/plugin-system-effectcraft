@@ -27,7 +27,7 @@ package needs an explicit Enable click.
 5. Apply adds one effect to that layer as one undo step. From then on it is an ordinary
    effect: it keyframes, saves with the project and renders without the package.
 
-A recipe can provide up to eight sliders under **Package controls**. For example, Pendulum changes swing count and reach. Reset Controls restores the package defaults. The resulting animation stays editable as native keys.
+A v16 recipe can provide up to 32 controls, including up to eight colors. For example, Pendulum changes swing count and reach. Reset Controls restores the package defaults. The resulting animation stays editable as native keys.
 
 For an animated recipe such as Orbit, choose a layer at least two frames long. The kit
 samples 65 positions and brightness multipliers. The dialog offsets the path with Light
@@ -53,7 +53,11 @@ Choose **Use Bundled Grade** or open a Grade file such as Harbor from **Effect �
 
 ## Plugin Workspace
 
-**Effect → Plugin Package…** handles import and consent. After Enable, use **Window → Plugin Workspace** to show the active panel. Dock it beside another panel or float it. Switching tabs retains the grant while the target remains current. Closing the panel discards the private preview and grant. Reopening it requires a new review.
+Choose **Plugin Package…** from **Effect** or the **Effects & Presets** options menu. If you already enabled a package for the current selection, this returns to its controls. Choose **Review Again** to end that preview and review another package or change permissions.
+
+Open **Plugin Workspace** from **Effect** or **Window**. Dock it beside another panel or float it. Switching tabs retains the grant while the target remains current. **Cancel** or closing the panel discards the private preview and grant. The idle panel identifies the reviewed package as **Off**. Choose **Clear Plugin Review** to forget it. Starting another preview requires an explicit Enable.
+
+The private CPU preview can reuse the masked input when only effect controls change. It still renders the effect stack. Original comparison images survive **Reset Controls** within the same grant. Inspecting the exact frame where you enabled the package reuses that image. A playhead between frames keeps its own comparison.
 
 Try **Chromapath** on one layer. Drag the curve handles on **Path**, position the point on **Tint**, then adjust the **Finish** dial. The corresponding numeric controls are also available. Search across tabs, clear the search to return, or reset the listed values. A package can request controls through the v16 adapter. It cannot create its own window, invoke commands or approve itself.
 
