@@ -40,6 +40,7 @@ pub struct ExportJob<'a> {
     /// start warm, and the run trims the accelerator's pooled textures once at its end. `None`:
     /// a one-off export (its own caches, trimmed when it ends).
     pub caches: Option<&'a RunCaches>,
+    pub requested_renderer: Option<effectcraft_render::Backend>,
     /// The compositor the queue item's output modules render on (#3335): the first module
     /// chooses (measuring a GPU project's first frames) and stores it here, the others follow.
     pub renderer: Option<&'a Mutex<Option<effectcraft_render::Backend>>>,
@@ -310,6 +311,7 @@ impl RenderJob {
 
 /// Everything the worker needs, detached from the session.
 struct Work {
+    requested_renderer: Option<effectcraft_render::Backend>,
     project: Arc<Project>,
     footage: Arc<dyn FootageSource>,
     expr: Option<Arc<dyn ExprHost>>,
@@ -412,6 +414,7 @@ pub(crate) async fn run_items(
     notify: &mut dyn FnMut(&JobShared),
 ) {
     let work = Work {
+        requested_renderer: None,
         project: s.project.clone(),
         footage: s.footage.clone(),
         expr: s.expr.clone(),
@@ -489,6 +492,7 @@ async fn run_work(w: Work, shared: &JobShared, notify: &mut dyn FnMut(&JobShared
                 nested_switches: w.nested_switches,
                 caches: Some(&caches),
                 renderer: Some(&renderer),
+                requested_renderer: w.requested_renderer,
                 gpu_frames: w.gpu_frames,
                 cache_budget: Some(w.cache_budget),
             };
@@ -703,7 +707,19 @@ impl Session {
     /// that cannot be read (a file that is not there, or one outside the automation read roots)
     /// is refused too, as it would render without that footage (#4365).
     pub fn start_render_with(&mut self, wait: bool, allow_missing: bool) -> Result<Vec<u64>, String> {
+        self.start_render_on(wait, allow_missing, None)
+    }
+
+    pub(crate) fn start_render_on(
+        &mut self,
+        wait: bool,
+        allow_missing: bool,
+        requested_renderer: Option<effectcraft_render::Backend>,
+    ) -> Result<Vec<u64>, String> {
         let offload = self.offload.clone().filter(|_| !wait);
+        if offload.is_some() && requested_renderer.is_some() {
+            return Err("renderer selection is unavailable on the remote render worker".into());
+        }
         let wait = wait || (cfg!(target_arch = "wasm32") && offload.is_none());
         if self.is_rendering() {
             return Err("a render is already in progress".into());
@@ -765,6 +781,7 @@ impl Session {
             return Ok(ids);
         }
         let work = Work {
+            requested_renderer,
             project: self.project.clone(),
             footage: self.footage.clone(),
             expr: self.expr.clone(),

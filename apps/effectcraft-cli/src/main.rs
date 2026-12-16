@@ -130,6 +130,8 @@ const USAGE: &str = "usage: effectcraft-cli <info|commands|exec|run|props|get|se
                                            a relative --out is relative to the working directory
                                            --allow-missing: render an item whose footage is missing or unreadable
                                            anyway (it fails with exit 1 otherwise)
+                                           --renderer auto|gpu|cpu: measure, prefer GPU or use CPU for compositing
+                                           GPU needs project acceleration and an adapter, otherwise CPU is used
                                            --progress: progress lines on stderr when it is not a terminal
                                            (progress <frames done> <total> <seconds elapsed> <seconds left|->)
   render/render-frame --template T.ectemplate [--values V.json]   render one template instance
@@ -192,6 +194,7 @@ const VALUED: &[&str] = &[
     "--args-file",
     "--commands",
     // render
+    "--renderer",
     "--template",
     "--values",
     "--format",
@@ -675,6 +678,9 @@ fn run(cmd: &str, args: &Args, json_out: bool) -> Result<(), Failure> {
     if args.flag("--autosave") && cmd != "mcp" {
         return usage_err("--autosave is only supported by mcp");
     }
+    if cmd != "render" && args.opt("--renderer").is_some() {
+        return usage_err("--renderer is only supported by render");
+    }
     template::validate(cmd, args)?;
     match cmd {
         "render" => render(args, json_out)?,
@@ -1011,6 +1017,17 @@ fn from_cwd(path: &str) -> Result<String, Failure> {
     std::path::absolute(path).map(|p| p.to_string_lossy().into_owned()).map_err(|e| Failure::Error(format!("render: cannot resolve --out {path}: {e}")))
 }
 
+fn queue_renderer(args: &Args) -> Result<Option<effectcraft_render::Backend>, Failure> {
+    let Some(value) = args.opt("--renderer") else { return Ok(None) };
+    let Some(renderer) = effectcraft_render::Backend::parse(value) else {
+        return usage_err("--renderer expects auto, gpu or cpu");
+    };
+    if args.flag("--gpu") && renderer == effectcraft_render::Backend::Cpu {
+        return usage_err("--gpu conflicts with --renderer cpu");
+    }
+    Ok(Some(renderer))
+}
+
 /// `render`: queue `--comp` (or the active comp) with the given settings unless `--queue`, then
 /// render the queue with a progress line on stderr. Fails if any item fails.
 fn render(args: &Args, json_out: bool) -> Result<(), Failure> {
@@ -1018,10 +1035,8 @@ fn render(args: &Args, json_out: bool) -> Result<(), Failure> {
     if args.opt("--bridge").is_some() {
         return usage_err("render runs headless; use `exec renderQueue.add` / `renderQueue.render` with --bridge");
     }
+    let renderer = queue_renderer(args)?;
     let mut s = session(args)?;
-    if let Some(gpu) = &s.accel {
-        note!("GPU adapter: {}", gpu.name());
-    }
     if args.opt("--template").is_some() {
         template::prepare(&mut s, args)?;
     } else if let Some(p) = &args.project {
@@ -1030,6 +1045,24 @@ fn render(args: &Args, json_out: bool) -> Result<(), Failure> {
         s.execute("file.openDemoProject", json!({})).map_err(|e| Failure::Error(e.to_string()))?;
     }
     let err = |e: effectcraft_engine::EngineError| Failure::Error(e.to_string());
+    if s.project.settings.gpu_acceleration
+        && matches!(renderer, Some(effectcraft_render::Backend::Gpu | effectcraft_render::Backend::Auto))
+        && s.accel.is_none()
+    {
+        match effectcraft_gpu::Gpu::try_headless() {
+            Ok(gpu) => {
+                s.accel = Some(std::sync::Arc::new(gpu));
+                s.accel_note = None;
+            }
+            Err(reason) => {
+                note!("GPU compositor unavailable ({reason}), using CPU");
+                s.accel_note = Some(reason);
+            }
+        }
+    }
+    if let Some(gpu) = &s.accel {
+        note!("GPU adapter: {}", gpu.name());
+    }
     if !args.flag("--queue") {
         let Some(out) = args.opt("--out") else { return usage_err("render: --out FILE is required (or --queue)") };
         let out = &from_cwd(out)?;
@@ -1106,7 +1139,11 @@ fn render(args: &Args, json_out: bool) -> Result<(), Failure> {
         );
     }
     let attempted: std::collections::HashSet<u64> = s.project.render_queue.iter().filter(|i| i.is_queued()).map(|i| i.id).collect();
-    s.execute("renderQueue.render", json!({"wait": false, "allowMissing": args.flag("--allow-missing")})).map_err(err)?;
+    let mut params = json!({"wait": false, "allowMissing": args.flag("--allow-missing")});
+    if let Some(renderer) = renderer {
+        params["renderer"] = json!(renderer);
+    }
+    s.execute("renderQueue.render", params).map_err(err)?;
     let tty = std::io::IsTerminal::is_terminal(&std::io::stderr());
     // `--progress`: one line per update for a program reading stderr (a terminal gets the live line).
     let lines = args.flag("--progress") && !tty;
@@ -1762,6 +1799,18 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Args, String> {
         Args::parse(args.iter().map(|a| a.to_string()).collect())
+    }
+
+    #[test]
+    fn queue_renderer_is_explicit_and_validated() {
+        use effectcraft_render::Backend;
+        let choice = |args: &[&str]| queue_renderer(&parse(args).unwrap());
+        assert!(matches!(choice(&["render"]), Ok(None)));
+        assert!(matches!(choice(&["render", "--renderer=gpu"]), Ok(Some(Backend::Gpu))));
+        assert!(matches!(choice(&["render", "--renderer", "auto"]), Ok(Some(Backend::Auto))));
+        assert!(matches!(choice(&["render", "--renderer", "cpu"]), Ok(Some(Backend::Cpu))));
+        assert!(choice(&["render", "--renderer", "cpu", "--gpu"]).is_err());
+        assert!(choice(&["render", "--renderer", "unknown"]).is_err());
     }
 
     /// Unknown options are usage errors naming them, not ignored (#168).

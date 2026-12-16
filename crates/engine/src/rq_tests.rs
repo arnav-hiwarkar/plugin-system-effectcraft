@@ -369,6 +369,34 @@ fn render_queue_runs_and_one_off_exports_follow_the_memory_budget() {
 }
 
 #[test]
+fn queue_renderer_is_validated_and_scoped_to_one_run() {
+    struct Seen(Mutex<Vec<Option<effectcraft_render::Backend>>>);
+    impl Exporter for Seen {
+        fn formats(&self) -> Vec<OutputFormat> {
+            OutputFormat::ALL.to_vec()
+        }
+        fn export(&self, job: &ExportJob, _: &mut dyn FnMut(u64, u64) -> bool) -> Result<ExportResult, String> {
+            self.0.lock().unwrap().push(job.requested_renderer);
+            Ok(ExportResult { path: job.path.to_string(), ..Default::default() })
+        }
+    }
+    let mut s = demo();
+    let ex = Arc::new(Seen(Mutex::new(vec![])));
+    s.exporter = Some(ex.clone());
+    for i in 0..2 {
+        s.execute("renderQueue.add", json!({"output": crate::tests::stubs::tmp_out(&format!("rq/movie_{i}.mp4"))})).unwrap();
+        if i == 0 {
+            assert!(s.execute("renderQueue.render", json!({"renderer":"invalid"})).is_err());
+            assert!(ex.0.lock().unwrap().is_empty());
+            s.execute("renderQueue.render", json!({"renderer":"gpu"})).unwrap();
+        } else {
+            s.execute("renderQueue.render", json!({})).unwrap();
+        }
+    }
+    assert_eq!(*ex.0.lock().unwrap(), vec![Some(effectcraft_render::Backend::Gpu), None]);
+}
+
+#[test]
 fn the_gpu_frames_setting_reaches_every_render_queue_job() {
     struct Seen(Mutex<Vec<Option<usize>>>);
     impl Exporter for Seen {

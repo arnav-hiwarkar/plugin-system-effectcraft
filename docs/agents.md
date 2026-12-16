@@ -409,6 +409,20 @@ build real projects through these interfaces; they are worked examples of everyt
   `layer.mask.set {field: feather|expansion|opacity, value}`. A Rounded Rectangle mask's corner
   radius (`roundness`, layer pixels) is set when it's added and changed later with
   `mask.setRoundness {layer, mask, roundness}` (0 = square corners); it only reshapes a rectangular mask.
+* **Movie compositing**. In the desktop Render Queue choose **Renderer** before pressing
+  **Render**. For a single native queue run use `renderQueue.render {"renderer":"gpu"}`.
+  The CLI equivalent is `effectcraft-cli render --project scene.ecproj --out movie.mp4 --renderer gpu --json`.
+  Choose `cpu` for software rendering, `gpu` to prefer the GPU, or `auto` to compare the
+  compositors when enough frames are available. The choice applies to all queued outputs
+  without changing project settings. Default leaves the existing `EFFECTCRAFT_RQ_RENDERER`
+  preference in effect. The CLI starts without an adapter unless you request `gpu`, `auto`
+  or the existing strict `--gpu` flag. That flag still fails if device setup fails.
+  Headless command servers need `--gpu` at startup. Software-only projects and sessions
+  without a working compositor use the CPU.
+  Hover over **Done** or inspect CLI timing for the initial compositor, device loss and
+  encoder. Eligible progressive 8-bit RGB H.264 exports report how many frames used GPU
+  4:2:0 conversion. A GPU compositor can still use CPU effects and software encoding.
+  Renderer selection grants no additional plugin permissions.
 * **Renders**: `renderQueue.add {comp, format: h264|prores|webm|png…, channels: rgba,
   proresProfile: 4444, output}` then `renderQueue.render {"wait": true}` (an item whose footage is
   missing or outside the read roots fails unless `allowMissing: true`, see [mcp.md](mcp.md)). For an asynchronous

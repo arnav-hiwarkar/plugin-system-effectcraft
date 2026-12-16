@@ -1179,6 +1179,38 @@ solid.property("ADBE Transform Group").property("ADBE Opacity").addToMotionGraph
 mod gpu_adapter {
     use super::*;
 
+    #[test]
+    fn movie_gpu_preference_falls_back_when_the_adapter_is_missing() {
+        let path = tmp("missing-adapter.mp4");
+        let out = bin()
+            .args([
+                "render",
+                "--demo",
+                "--renderer",
+                "gpu",
+                "--format",
+                "h264",
+                "--end",
+                "0.1",
+                "--resolution",
+                "quarter",
+                "--out",
+                path.to_str().unwrap(),
+                "--json",
+            ])
+            .env("WGPU_ADAPTER_NAME", "NoSuchAdapter-xyz")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        assert!(stderr.contains("NoSuchAdapter-xyz"), "{stderr}");
+        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let timing = &reply["rendered"][0]["timing"];
+        assert!(timing["renderer"].as_str().unwrap().starts_with("Software Rendering"), "{reply}");
+        assert!(path.metadata().unwrap().len() > 0);
+        std::fs::remove_file(path).unwrap();
+    }
+
     /// `WGPU_ADAPTER_NAME` that matches nothing is a clean `--gpu` error listing the adapters
     /// found (wgpu's own helper panics). Read once per process, hence a subprocess.
     #[test]

@@ -132,6 +132,7 @@ pub struct JobOptions<'a> {
     /// [`effectcraft_render::Accelerator::render_end`] after the last one). `None`: the job
     /// starts cold and trims the pool when it ends, as a one-off export does.
     pub caches: Option<JobCaches<'a>>,
+    pub requested_renderer: Option<effectcraft_render::Backend>,
     /// The compositor of the job's frames (`Backend::Gpu` or `Backend::Cpu`; `Auto` counts as unset), shared by the output modules of
     /// one queue item: when it holds a choice the job renders on it; otherwise the job stores
     /// the compositor it chose there, so the item's other output modules encode the same

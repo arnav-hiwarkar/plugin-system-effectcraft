@@ -576,13 +576,59 @@ fn live_times(ctx: &egui::Context, pr: &effectcraft_engine::render_queue::JobSta
     (pr.item_elapsed + dt, pr.remaining.map(|r| (r - dt).max(0.0)))
 }
 
+fn renderer_menu(app: &mut EffectcraftApp, ui: &mut egui::Ui, top: Rect) -> Option<effectcraft_engine::render::Backend> {
+    use effectcraft_engine::render::Backend;
+    let id = egui::Id::unique("rq-renderer");
+    let selected = ui.data(|d| d.get_temp::<Backend>(id));
+    let choices = [(None, tr("Default")), (Some(Backend::Auto), tr("Auto")), (Some(Backend::Gpu), tr("GPU")), (Some(Backend::Cpu), tr("CPU"))];
+    let value = choices.iter().find(|(key, _)| *key == selected).map_or(tr("Default"), |(_, label)| *label);
+    let label = tr_args("Renderer: {}", &[&value]);
+    let rect = Rect::from_min_size(pos2(top.left() + 12.0, top.top() + 4.0), vec2(154.0, 24.0));
+    let tip = if selected == Some(Backend::Cpu) {
+        tr("Software Rendering").to_owned()
+    } else if !app.session.project.settings.gpu_acceleration {
+        tr("Project settings disable GPU rendering. Frames will render on the CPU.").to_owned()
+    } else if let Some(gpu) = app.session.accel.as_ref().filter(|gpu| gpu.available()) {
+        tr_args("GPU available for compositing ({})", &[&gpu.name()])
+    } else {
+        tr("GPU unavailable. Frames will render on the CPU.").to_owned()
+    };
+    let response = widgets::dropdown_tip(ui, rect, &label, Some(&tip), &app.tokens, id);
+    a11y::combo_box(&response, tr("Renderer"), value, true);
+    app.auto.add("renderQueue.renderer", rect, &label);
+    if response.clicked() {
+        widgets::open_popup(ui, id);
+    }
+    let labels: Vec<_> = choices.iter().map(|(key, label)| mark(*key == selected, label)).collect();
+    if let Some(index) = widgets::popup_menu(ui, id, rect.left_bottom(), &labels, None) {
+        if widgets::by_keyboard(ui) {
+            response.request_focus();
+        }
+        let next = choices[index].0;
+        ui.data_mut(|d| {
+            if let Some(backend) = next {
+                d.insert_temp(id, backend);
+            } else {
+                d.remove::<Backend>(id);
+            }
+        });
+        return next;
+    }
+    selected
+}
+
 /// The Current Render strip inside `top`: title, elapsed / remaining time, Render, Stop, Notify
 /// and the progress bar.
 fn current_render_strip(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter, top: Rect, rq: &RqView, actions: &mut Vec<Action>) {
     let t = app.tokens;
     let RqView { queue, progress, rendering, available } = *rq;
     let x0 = top.min.x + 12.0;
-    p.text(pos2(x0, top.min.y + 16.0), Align2::LEFT_CENTER, tr("Current Render"), Tokens::semibold(12.5), t.text);
+    let renderer = if rendering || cfg!(target_arch = "wasm32") {
+        p.text(pos2(x0, top.min.y + 16.0), Align2::LEFT_CENTER, tr("Current Render"), Tokens::semibold(12.5), t.text);
+        None
+    } else {
+        renderer_menu(app, ui, top)
+    };
     let cur_item = progress.as_ref().and_then(|p| p.current).and_then(|id| queue.iter().find(|i| i.id == id));
     let cur_name = cur_item.and_then(|i| app.session.project.item(i.comp)).map(|i| i.name.clone());
     if let Some(pr) = &progress {
@@ -607,7 +653,11 @@ fn current_render_strip(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::P
     let render_resp = widgets::text_button(ui, render_b, render_label, can_render, &t, egui::Id::unique("rq-render"));
     a11y::button(&render_resp, render_label, can_render);
     if render_resp.clicked() && can_render {
-        actions.push(("renderQueue.render", json!({"wait": false})));
+        let mut params = json!({"wait": false});
+        if let Some(renderer) = renderer {
+            params["renderer"] = json!(renderer);
+        }
+        actions.push(("renderQueue.render", params));
     }
     app.auto.add("renderQueue.render", render_b, "Render");
     // Notify (sound + notification when the queue finishes).
@@ -1115,6 +1165,10 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
         lp.text(pos2(cx_status + 2.0, row.center().y), Align2::LEFT_CENTER, &status, Tokens::ui(12.0), status_color(&t, &it.status));
         if let RenderStatus::Failed(e) = &it.status {
             ui.interact(st_rect, egui::Id::unique(("rq-st", it.id)), Sense::hover()).on_hover_text(e);
+        } else if matches!(it.status, RenderStatus::Done)
+            && let Some(timing) = &it.last_timing
+        {
+            ui.interact(st_rect, egui::Id::unique(("rq-st", it.id)), Sense::hover()).on_hover_text(timing.summary());
         }
         app.auto.add(&aid("status"), st_rect, &status);
         a11y::tree_item(&row_resp, &format!("{n}. {name}, {status}"), is_sel, 1, Some(is_open));

@@ -836,6 +836,10 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn render(s: &mut Session, p: &Value) -> Result<Value> {
     let wait = b_p(p, "wait").unwrap_or(true);
+    let renderer = p
+        .get("renderer")
+        .map(|value| value.as_str().and_then(effectcraft_render::Backend::parse).ok_or_else(|| bad("renderQueue.render", "renderer must be auto, gpu or cpu")))
+        .transpose()?;
     // Absent: the engine renders anyway. A value that is not true or false is refused: it must
     // not read as "allowed".
     let allow_missing = match p.get("allowMissing") {
@@ -852,7 +856,7 @@ fn render(s: &mut Session, p: &Value) -> Result<Value> {
         log::warn!("{e}");
     }
     let queued: std::collections::HashSet<u64> = s.project.render_queue.iter().filter(|i| i.is_queued()).map(|i| i.id).collect();
-    let ids = s.start_render_with(wait, allow_missing).map_err(EngineError::Other)?;
+    let ids = s.start_render_on(wait, allow_missing, renderer).map_err(EngineError::Other)?;
     // Source refusals fail before the exporter starts. Report them just like encoding
     // failures, so CLI/MCP callers do not mistake a partly refused queue for full success.
     let items: Vec<Value> = s
@@ -1033,6 +1037,7 @@ fn save_current_preview(s: &mut Session, p: &Value) -> Result<Value> {
 
         caches: None,
         renderer: None,
+        requested_renderer: None,
         gpu_frames: s.prefs.memory.gpu_frames(),
         cache_budget: Some(s.export_cache_budget()),
     };
@@ -1305,7 +1310,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Render",
             [],
             None,
-            "{wait?: bool (default true; the UI renders in the background), allowMissing?: bool (default true; false refuses an item whose footage is missing or unreadable; MCP and the CLI default to false)}",
+            "{renderer?: auto|gpu|cpu (native compositor, subject to project GPU settings), wait?: bool (default true; the UI renders in the background), allowMissing?: bool (default true; false refuses an item whose footage is missing or unreadable; MCP and the CLI default to false)}",
             has_queued,
             render
         ),

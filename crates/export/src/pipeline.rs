@@ -272,6 +272,7 @@ pub(crate) struct Cx<'a> {
     /// Frames asked of the GPU compositor that ended with the GPU unavailable: they fell back
     /// to the CPU after the job started.
     gpu_fallback_frames: std::sync::atomic::AtomicU64,
+    gpu_planes: std::sync::atomic::AtomicU64,
     /// Auto's CPU frames in flight once settled ([`Cx::auto_cpu_frames`]; `Some(None)`: not
     /// capped).
     cpu_frames: Mutex<Option<Option<usize>>>,
@@ -411,6 +412,7 @@ impl<'a> Cx<'a> {
             gpu_frames: Mutex::new(None),
             gpu_rendered: Default::default(),
             gpu_fallback_frames: Default::default(),
+            gpu_planes: Default::default(),
             cpu_frames: Mutex::new(None),
             frame_times,
             overflowed: Mutex::new(vec![]),
@@ -470,11 +472,28 @@ impl<'a> Cx<'a> {
     /// no accelerator, deferred readbacks), or `env` ([`RENDERER_ENV`]). `None`: measure.
     fn fixed_choice(&self, env: Option<&str>) -> Option<Choice> {
         let fixed = |renderer, why| Some(Choice { renderer, gpu_ms: None, cpu_ms: None, why });
+        let requested = self.job.options.requested_renderer;
+        if requested == Some(Backend::Cpu) {
+            return fixed(crate::JobRenderer::Cpu, "requested for this render");
+        }
         if self.project_renderer() == crate::JobRenderer::Cpu {
+            if requested == Some(Backend::Gpu) {
+                return fixed(
+                    crate::JobRenderer::Cpu,
+                    if self.project.settings.gpu_acceleration {
+                        "GPU requested but no GPU compositor is attached to this session"
+                    } else {
+                        "GPU requested but disabled by project settings"
+                    },
+                );
+            }
             // A project that asks for the GPU but has no accelerator in this session (the headless
             // CLI without `--gpu`) renders on the CPU: say so, not "the project's renderer".
             let why = if self.project.settings.gpu_acceleration { "no GPU compositor is attached to this session" } else { "the project's renderer" };
             return fixed(crate::JobRenderer::Cpu, why);
+        }
+        if self.job.accel.is_some_and(|a| !a.available()) {
+            return fixed(crate::JobRenderer::Cpu, "GPU compositor unavailable at the start of rendering");
         }
         if self.deferred() {
             return fixed(crate::JobRenderer::Gpu, "the project's renderer");
@@ -487,6 +506,11 @@ impl<'a> Cx<'a> {
         };
         if let Some(r) = shared {
             return Some(Choice { renderer: r, gpu_ms: None, cpu_ms: None, why: "as the queue item's first output module" });
+        }
+        match requested {
+            Some(Backend::Gpu) => return fixed(crate::JobRenderer::Gpu, "requested for this render"),
+            Some(Backend::Auto) => return None,
+            _ => {}
         }
         match env.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
             Some("gpu") => fixed(crate::JobRenderer::Gpu, "set by EFFECTCRAFT_RQ_RENDERER"),
@@ -523,7 +547,11 @@ impl<'a> Cx<'a> {
     /// which device was measured. It describes the choice made at the start: a later fallback to
     /// the CPU is counted apart ([`Cx::timing`]).
     fn describe(&self, c: &Choice) -> String {
-        let d = describe_choice(c);
+        let mut d = describe_choice(c);
+        let planes = self.gpu_planes.load(std::sync::atomic::Ordering::Relaxed);
+        if planes > 0 {
+            d.push_str(&format!("; GPU 4:2:0 conversion on {planes} frames"));
+        }
         match self.job.accel {
             Some(a) if self.project.settings.gpu_acceleration => format!("{d}; attached GPU adapter: {}", a.name()),
             _ => d,
@@ -951,10 +979,15 @@ impl<'a> Cx<'a> {
         let out = self.render_frames(
             ks,
             |k, on| match self.yuv420_frame(comp, k, w, h, on) {
-                Some(p) => planes(p),
-                None => fallback(k, self.frame_on(comp, k, on)),
+                Some(p) => (planes(p), true),
+                None => (fallback(k, self.frame_on(comp, k, on)), false),
             },
-            |_, frame| frame,
+            |_, (frame, converted)| {
+                if converted {
+                    self.gpu_planes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                frame
+            },
         );
         self.phases.add(Stage::Render, t);
         out
@@ -1718,6 +1751,43 @@ mod tests {
         fn effects(&self, _chain: &[effectcraft_render::FxStep], _buf: &effectcraft_effects::Buf, _levels: Option<f32>) -> Option<effectcraft_effects::Buf> {
             None
         }
+    }
+
+    #[test]
+    fn movie_renderer_selects_planes_only_for_a_live_permitted_gpu() {
+        use effectcraft_project::render_queue::{OutputFormat, OutputModule, RenderSettings};
+        let (settings, output) = (RenderSettings::default(), OutputModule::for_format(OutputFormat::H264));
+        let accel = QuickPlanes { wait: std::time::Duration::ZERO, len: 16 * 8 + 2 * 8 * 4 };
+        let dead = LostWhileRendering { lost: AtomicBool::new(true), gpu_until: Tick(0) };
+        let run = |enabled, device: Option<&dyn effectcraft_render::Accelerator>, requested| {
+            let mut p = Project::default();
+            p.settings.gpu_acceleration = enabled;
+            let comp = Comp::new(16, 8, effectcraft_time::FrameRate::FPS_25, Tick::from_seconds_f64(1.0));
+            let cid = p.add_item("Comp", effectcraft_color::Label::Sandstone, None, effectcraft_project::ItemKind::Comp(comp.into()));
+            let job = Job {
+                project: &p,
+                footage: &effectcraft_render::NoFootage,
+                expr: None,
+                accel: device,
+                comp: cid,
+                settings: &settings,
+                output: &output,
+                path: "/h/f.mp4",
+                sink: None,
+                nested_switches: true,
+                options: crate::JobOptions { requested_renderer: Some(requested), ..Default::default() },
+            };
+            let cx = Cx::new(&job);
+            let frames = cx.h264_frames(cx.comp().unwrap(), vec![0, 1], 16, 8, |_| true, |_, _| false);
+            let report = cx.timing(1.0, 2);
+            assert_eq!(frames, vec![report.renderer.contains("GPU 4:2:0 conversion on 2 frames"); 2]);
+            report.renderer
+        };
+        assert!(run(true, Some(&accel), Backend::Gpu).contains("GPU 4:2:0 conversion on 2 frames"));
+        assert!(run(true, Some(&accel), Backend::Cpu).starts_with("Software Rendering"));
+        assert!(run(false, Some(&accel), Backend::Gpu).contains("disabled by project settings"));
+        assert!(run(true, None, Backend::Gpu).contains("no GPU compositor"));
+        assert!(run(true, Some(&dead), Backend::Gpu).contains("unavailable at the start"));
     }
 
     /// #3725: the GPU's H.264 frames come back converted to 4:2:0, so the CPU's frames are timed
