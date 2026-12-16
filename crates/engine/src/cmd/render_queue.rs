@@ -387,7 +387,7 @@ fn apply_output(om: &mut OutputModule, templates: &RenderTemplates, roi: Option<
             _ => return Err(bad(cmd, "encoder: builtin|svt-av1|videotoolbox")),
         };
         if !om.encoder.supports(om.format) {
-            return Err(bad(cmd, "Use SVT-AV1 with AV1 MP4 or VideoToolbox with H.264 MP4."));
+            return Err(bad(cmd, "Use SVT-AV1 with AV1 MP4 or VideoToolbox with H.264 or HEVC MP4."));
         }
     }
     // Before Channels: the WebM codec decides whether alpha can be written, so an explicit

@@ -283,7 +283,9 @@ fn movie_encoder_roundtrips_and_cannot_follow_an_incompatible_format() {
         assert!(s.execute("renderQueue.add", bad).is_err());
         assert!(s.project.render_queue.is_empty());
     }
-    for (format, choice, kind) in [("av1", "svt-av1", MovieEncoder::SvtAv1), ("h264", "videotoolbox", MovieEncoder::VideoToolbox)] {
+    for (format, choice, kind) in
+        [("av1", "svt-av1", MovieEncoder::SvtAv1), ("h264", "videotoolbox", MovieEncoder::VideoToolbox), ("hevc", "videotoolbox", MovieEncoder::VideoToolbox)]
+    {
         s.execute("renderQueue.add", add(format, choice)).unwrap();
         let it = s.project.render_queue.last().unwrap();
         let mut saved: OutputModule = serde_json::from_value(serde_json::to_value(&it.output).unwrap()).unwrap();

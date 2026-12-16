@@ -4,6 +4,8 @@
 
 #[cfg(target_os = "macos")]
 mod hardware;
+#[cfg(target_os = "macos")]
+mod native;
 mod svt;
 use effectcraft_project::render_queue::MovieEncoder;
 use std::io::Write;
@@ -110,6 +112,9 @@ fn pipe_error(e: std::io::Error) -> ExportError {
 pub(crate) trait VideoEncoder: Send {
     fn set_cancel(&mut self, _cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
     fn sample_entry(&self) -> SampleEntry;
+    fn input_description(&self) -> Option<&'static str> {
+        None
+    }
     fn encode(&mut self, rgba: &[u8], index: u64) -> Result<Vec<Packet>>;
     /// Whether frames should come as [`Pixels::Yuv420`] (converted while other frames render).
     fn takes_yuv420(&self) -> bool {
@@ -386,14 +391,9 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
     let mut venc: Box<dyn VideoEncoder> = match job.output.encoder {
         MovieEncoder::SvtAv1 => Box::new(svt::Software::new(w, h, rate, job.output, codes)?),
         #[cfg(target_os = "macos")]
-        MovieEncoder::VideoToolbox if std::env::var_os("CRAFT_VIDEOTOOLBOX").as_deref() == Some(std::ffi::OsStr::new("1")) => {
-            hardware::new(w, h, rate, job.output.bitrate_kbps, codes)?
-        }
-        MovieEncoder::VideoToolbox => {
-            return Err(ExportError::Unsupported(
-                "H.264 hardware encoding needs macOS, local FFmpeg and CRAFT_VIDEOTOOLBOX=1. Choose Built-in to encode in software.".into(),
-            ));
-        }
+        MovieEncoder::VideoToolbox => native::new(w, h, rate, job.output, codes, job.backend() == crate::JobRenderer::Gpu)?,
+        #[cfg(not(target_os = "macos"))]
+        MovieEncoder::VideoToolbox => return Err(ExportError::Unsupported("VideoToolbox requires macOS. Choose Built-in to encode in software.".into())),
         MovieEncoder::BuiltIn => match fmt {
             OutputFormat::H264 => Box::new(H264::new(w, h, rate, job.output.bitrate_kbps, codes)?),
             OutputFormat::Hevc => Box::new(crate::hevc_av1::Hevc::new(w, h, rate, job.output, codes)?),
@@ -558,6 +558,9 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
         i = end;
     }
     let tail = job.timed(Stage::Encode, || venc.flush())?;
+    if let Some(input) = venc.input_description() {
+        let _ = job.encoder_input.set(input);
+    }
     if job.output.encoder != MovieEncoder::BuiltIn {
         mux.set_sample_entry(vt, venc.sample_entry()).map_err(mux_err)?;
     }

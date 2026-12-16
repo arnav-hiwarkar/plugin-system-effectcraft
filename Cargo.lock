@@ -1395,7 +1395,7 @@ dependencies = [
 [[package]]
 name = "craft-brush-pack"
 version = "0.1.0"
-source = "git+https://github.com/arnav-hiwarkar/plugins-craft-extensions?rev=2e220bc03b710b60faf82da664ef66a8fe22d762#2e220bc03b710b60faf82da664ef66a8fe22d762"
+source = "git+https://github.com/arnav-hiwarkar/plugins-craft-extensions?rev=03d69442e54158dae9ed73bbd01bdccf5d85ffd7#03d69442e54158dae9ed73bbd01bdccf5d85ffd7"
 dependencies = [
  "serde",
  "serde_json",
@@ -1494,14 +1494,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-encode"
+version = "0.1.0"
+source = "git+https://github.com/arnav-hiwarkar/plugins-craft-extensions?rev=03d69442e54158dae9ed73bbd01bdccf5d85ffd7#03d69442e54158dae9ed73bbd01bdccf5d85ffd7"
+
+[[package]]
 name = "craft-eps"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=842aedc3b7fdd1500d095ba4fd62a7b60e8b04da#842aedc3b7fdd1500d095ba4fd62a7b60e8b04da"
-
-[[package]]
-name = "craft-encode"
-version = "0.1.0"
-source = "git+https://github.com/arnav-hiwarkar/plugins-craft-extensions?rev=2e220bc03b710b60faf82da664ef66a8fe22d762#2e220bc03b710b60faf82da664ef66a8fe22d762"
 
 [[package]]
 name = "craft-exr"
@@ -1528,7 +1528,7 @@ dependencies = [
 [[package]]
 name = "craft-ext-core"
 version = "0.1.0"
-source = "git+https://github.com/arnav-hiwarkar/plugins-craft-extensions?rev=2e220bc03b710b60faf82da664ef66a8fe22d762#2e220bc03b710b60faf82da664ef66a8fe22d762"
+source = "git+https://github.com/arnav-hiwarkar/plugins-craft-extensions?rev=03d69442e54158dae9ed73bbd01bdccf5d85ffd7#03d69442e54158dae9ed73bbd01bdccf5d85ffd7"
 dependencies = [
  "serde",
  "serde_json",
@@ -1537,7 +1537,7 @@ dependencies = [
 [[package]]
 name = "craft-field"
 version = "0.1.0"
-source = "git+https://github.com/arnav-hiwarkar/plugins-craft-extensions?rev=2e220bc03b710b60faf82da664ef66a8fe22d762#2e220bc03b710b60faf82da664ef66a8fe22d762"
+source = "git+https://github.com/arnav-hiwarkar/plugins-craft-extensions?rev=03d69442e54158dae9ed73bbd01bdccf5d85ffd7#03d69442e54158dae9ed73bbd01bdccf5d85ffd7"
 dependencies = [
  "rayon",
  "serde",
@@ -1758,7 +1758,7 @@ dependencies = [
 [[package]]
 name = "craft-pixel-gpu"
 version = "0.1.0"
-source = "git+https://github.com/arnav-hiwarkar/plugins-craft-extensions?rev=2e220bc03b710b60faf82da664ef66a8fe22d762#2e220bc03b710b60faf82da664ef66a8fe22d762"
+source = "git+https://github.com/arnav-hiwarkar/plugins-craft-extensions?rev=03d69442e54158dae9ed73bbd01bdccf5d85ffd7#03d69442e54158dae9ed73bbd01bdccf5d85ffd7"
 dependencies = [
  "craft-field",
  "pollster 1.0.1",
@@ -1799,7 +1799,7 @@ dependencies = [
 [[package]]
 name = "craft-plugin-lab"
 version = "0.1.0"
-source = "git+https://github.com/arnav-hiwarkar/plugins-craft-extensions?rev=2e220bc03b710b60faf82da664ef66a8fe22d762#2e220bc03b710b60faf82da664ef66a8fe22d762"
+source = "git+https://github.com/arnav-hiwarkar/plugins-craft-extensions?rev=03d69442e54158dae9ed73bbd01bdccf5d85ffd7#03d69442e54158dae9ed73bbd01bdccf5d85ffd7"
 dependencies = [
  "craft-brush-pack",
  "craft-field",
@@ -1808,7 +1808,7 @@ dependencies = [
 [[package]]
 name = "craft-plugin-review"
 version = "0.1.0"
-source = "git+https://github.com/arnav-hiwarkar/plugins-craft-extensions?rev=2e220bc03b710b60faf82da664ef66a8fe22d762#2e220bc03b710b60faf82da664ef66a8fe22d762"
+source = "git+https://github.com/arnav-hiwarkar/plugins-craft-extensions?rev=03d69442e54158dae9ed73bbd01bdccf5d85ffd7#03d69442e54158dae9ed73bbd01bdccf5d85ffd7"
 dependencies = [
  "craft-brush-pack",
  "craft-ext-core",
@@ -2181,6 +2181,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-videotoolbox"
+version = "0.1.0"
+source = "git+https://github.com/arnav-hiwarkar/plugins-craft-extensions?rev=03d69442e54158dae9ed73bbd01bdccf5d85ffd7#03d69442e54158dae9ed73bbd01bdccf5d85ffd7"
+dependencies = [
+ "objc2-core-foundation",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-video-toolbox",
+]
+
+[[package]]
 name = "craft-webp"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=842aedc3b7fdd1500d095ba4fd62a7b60e8b04da#842aedc3b7fdd1500d095ba4fd62a7b60e8b04da"
@@ -2405,7 +2416,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2749,6 +2760,7 @@ dependencies = [
  "craft-media",
  "craft-tga",
  "craft-video",
+ "craft-videotoolbox",
  "effectcraft-color",
  "effectcraft-effects",
  "effectcraft-keyframe",
@@ -3527,7 +3539,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4369,7 +4381,7 @@ dependencies = [
  "log",
  "presser",
  "thiserror 2.0.21",
- "windows 0.62.2",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -4557,7 +4569,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.61.2",
 ]
 
 [[package]]
@@ -5562,7 +5574,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -6199,6 +6211,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-video-toolbox"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "05bf9a3c14831a7d9641b0d81d87dd913ee238a012b2fde27db5a84b56f5df3e"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2 0.6.2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6264,7 +6293,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7181,7 +7210,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -7238,7 +7267,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8230,7 +8259,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -9318,7 +9347,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

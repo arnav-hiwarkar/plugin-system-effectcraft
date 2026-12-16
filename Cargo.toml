@@ -268,3 +268,6 @@ eframe = { git = "https://github.com/storytold/egui.git", rev = "b9770908e0f3048
 # Patch a crate only together with the dependency that needs it: an unused patch makes the Nix
 # build, which uses vendored sources, fail (`cargo xtask lock-patches`).
 winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
+
+[profile.dev.package.craft-videotoolbox]
+opt-level = 3

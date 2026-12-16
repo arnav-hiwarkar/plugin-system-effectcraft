@@ -311,6 +311,7 @@ pub(crate) struct Cx<'a> {
     /// to the CPU after the job started.
     gpu_fallback_frames: std::sync::atomic::AtomicU64,
     gpu_planes: std::sync::atomic::AtomicU64,
+    pub(crate) encoder_input: std::sync::OnceLock<&'static str>,
     /// Auto's CPU frames in flight once settled ([`Cx::auto_cpu_frames`]; `Some(None)`: not
     /// capped).
     cpu_frames: Mutex<Option<Option<usize>>>,
@@ -451,6 +452,7 @@ impl<'a> Cx<'a> {
             gpu_rendered: Default::default(),
             gpu_fallback_frames: Default::default(),
             gpu_planes: Default::default(),
+            encoder_input: Default::default(),
             cpu_frames: Mutex::new(None),
             frame_times,
             overflowed: Mutex::new(vec![]),
@@ -496,7 +498,14 @@ impl<'a> Cx<'a> {
             frames_per_second: if wall > 0.0 { frames as f64 / wall } else { 0.0 },
             renderer: self.choice().map_or_else(|| "none was needed".to_string(), |c| self.describe(&c)),
             gpu_fallback_frames: self.gpu_fallback_frames.load(std::sync::atomic::Ordering::Relaxed),
-            encoder: describe_encoder(self.job.output),
+            encoder: {
+                let mut description = describe_encoder(self.job.output);
+                if let Some(input) = self.encoder_input.get() {
+                    description.push_str(", ");
+                    description.push_str(input);
+                }
+                description
+            },
         }
     }
 
@@ -602,7 +611,7 @@ impl<'a> Cx<'a> {
     }
 
     /// The compositor frames render on: the choice, or the project's until it is made.
-    fn backend(&self) -> crate::JobRenderer {
+    pub(crate) fn backend(&self) -> crate::JobRenderer {
         self.choice().map_or_else(|| self.project_renderer(), |c| c.renderer)
     }
 

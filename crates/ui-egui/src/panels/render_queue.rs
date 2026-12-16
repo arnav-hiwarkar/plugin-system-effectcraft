@@ -247,13 +247,13 @@ fn output_menu(it: &RenderQueueItem, available: &[OutputFormat], templates: &Ren
     if o.supports_alpha() {
         v.push((mark(o.channels == Channels::Rgba, "Channels: RGB + Alpha"), json!({"channels": "rgba"})));
     }
-    if matches!(o.format, OutputFormat::Av1 | OutputFormat::H264) {
+    if matches!(o.format, OutputFormat::Av1 | OutputFormat::H264 | OutputFormat::Hevc) {
         use effectcraft_engine::project::render_queue::MovieEncoder;
         v.push((mark(o.encoder == MovieEncoder::BuiltIn, &tr("Encoder: Built-in software")), json!({"encoder":"builtin"})));
         if o.format == OutputFormat::Av1 {
             v.push((mark(o.encoder == MovieEncoder::SvtAv1, &tr("Encoder: SVT-AV1 (host opt-in)")), json!({"encoder":"svt-av1"})));
         } else if cfg!(target_os = "macos") || o.encoder == MovieEncoder::VideoToolbox {
-            v.push((mark(o.encoder == MovieEncoder::VideoToolbox, &tr("Encoder: VideoToolbox (host opt-in)")), json!({"encoder":"videotoolbox"})));
+            v.push((mark(o.encoder == MovieEncoder::VideoToolbox, &tr("Encoder: VideoToolbox (Mac hardware)")), json!({"encoder":"videotoolbox"})));
         }
     }
     if !o.format.is_audio_only() {

@@ -1273,7 +1273,7 @@ impl MovieEncoder {
         match self {
             Self::BuiltIn => true,
             Self::SvtAv1 => format == OutputFormat::Av1,
-            Self::VideoToolbox => format == OutputFormat::H264,
+            Self::VideoToolbox => matches!(format, OutputFormat::H264 | OutputFormat::Hevc),
         }
     }
 }

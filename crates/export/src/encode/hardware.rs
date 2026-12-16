@@ -144,6 +144,9 @@ impl VideoEncoder for Hardware {
     fn set_cancel(&mut self, cancel: Arc<std::sync::atomic::AtomicBool>) {
         self.pipe.set_cancel(cancel)
     }
+    fn input_description(&self) -> Option<&'static str> {
+        Some("FFmpeg helper, planar 4:2:0 input")
+    }
     fn sample_entry(&self) -> SampleEntry {
         let config = match &self.sets {
             Some(s) => AvcConfig::new(vec![s.sps.clone()], vec![s.pps.clone()], 4),
