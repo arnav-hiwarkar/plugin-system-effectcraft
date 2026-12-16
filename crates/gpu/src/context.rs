@@ -1438,7 +1438,11 @@ impl GpuContext {
             max_buffer_size: limits.max_buffer_size,
             ..wgpu::Limits::default()
         };
-        let (device, queue) = adapter.request_device(&device_descriptor(required_limits)).await.map_err(|e| match by_name {
+        let mut descriptor = device_descriptor(required_limits);
+        if adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu {
+            descriptor.required_features |= adapter.features() & wgpu::Features::MAPPABLE_PRIMARY_BUFFERS;
+        }
+        let (device, queue) = adapter.request_device(&descriptor).await.map_err(|e| match by_name {
             true => format!("no device on {} (picked by WGPU_ADAPTER_NAME): {e}", adapter.get_info().name),
             false => format!("no device: {e}"),
         })?;

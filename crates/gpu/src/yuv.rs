@@ -1,4 +1,4 @@
-//! Export frames converted on the device to the H.264 encoder's input (8-bit BT.709 limited
+//! Export frames converted on the device to the movie encoder's input (8-bit BT.709 limited
 //! range 4:2:0, see `shaders/yuv.wgsl`): a 4K frame reads back 12 MB of planes instead of
 //! 133 MB of RGBA f32, and the CPU skips `to_rgba8_over` + `rgba_to_yuv420`.
 
@@ -93,18 +93,21 @@ pub(crate) fn record(e: &mut Enc, yp: &YuvPipe, img: &GpuImage, bg: [f32; 3]) ->
     for (i, v) in [bg[0], bg[1], bg[2], 1.0].into_iter().enumerate() {
         params[16 + i * 4..16 + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
+    let direct = g.device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
     let (out, stg, ub) = match crate::context::init_resource(&g.device, "yuv420 buffers", || {
         let out = g.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("yuv420 out"),
             size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            usage: wgpu::BufferUsages::STORAGE | if direct { wgpu::BufferUsages::MAP_READ } else { wgpu::BufferUsages::COPY_SRC },
             mapped_at_creation: false,
         });
-        let stg = g.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("yuv420 staging"),
-            size,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
+        let stg = (!direct).then(|| {
+            g.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("yuv420 staging"),
+                size,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
         });
         let ub = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("yuv420 params"),
@@ -137,10 +140,12 @@ pub(crate) fn record(e: &mut Enc, yp: &YuvPipe, img: &GpuImage, bg: [f32; 3]) ->
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups((w / 8).div_ceil(8), (h / 2).div_ceil(8), 1);
         }
-        enc.copy_buffer_to_buffer(&out, 0, &stg, 0, size);
+        if let Some(staging) = &stg {
+            enc.copy_buffer_to_buffer(&out, 0, staging, 0, size);
+        }
     }
     e.submit();
-    Some(stg)
+    Some(stg.unwrap_or(out))
 }
 
 /// Convert `img` over `bg` and read the planes back, waiting for the device.

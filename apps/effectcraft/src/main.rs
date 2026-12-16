@@ -707,7 +707,13 @@ fn wgpu_options(backends: Option<eframe::wgpu::Backends>) -> eframe::WgpuConfigu
         // Iris Pro: the device is lost and the window never opens.
         // `WGPU_VALIDATION_INDIRECT_CALL=1` turns the check back on.
         setup.instance_descriptor.flags = setup.instance_descriptor.flags.difference(eframe::wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL).with_env();
-        setup.device_descriptor = std::sync::Arc::new(|adapter| device_descriptor(adapter.limits()));
+        setup.device_descriptor = std::sync::Arc::new(|adapter| {
+            let mut descriptor = device_descriptor(adapter.limits());
+            if adapter.get_info().device_type == eframe::wgpu::DeviceType::IntegratedGpu {
+                descriptor.required_features |= adapter.features() & eframe::wgpu::Features::MAPPABLE_PRIMARY_BUFFERS;
+            }
+            descriptor
+        });
     }
     config
 }
