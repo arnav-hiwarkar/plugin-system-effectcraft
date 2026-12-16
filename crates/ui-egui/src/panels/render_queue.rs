@@ -253,7 +253,14 @@ fn output_menu(it: &RenderQueueItem, available: &[OutputFormat], templates: &Ren
         if o.format == OutputFormat::Av1 {
             v.push((mark(o.encoder == MovieEncoder::SvtAv1, &tr("Encoder: SVT-AV1 (host opt-in)")), json!({"encoder":"svt-av1"})));
         } else if cfg!(target_os = "macos") || o.encoder == MovieEncoder::VideoToolbox {
-            v.push((mark(o.encoder == MovieEncoder::VideoToolbox, &tr("Encoder: VideoToolbox (Mac hardware)")), json!({"encoder":"videotoolbox"})));
+            if o.videotoolbox_profile_supported() {
+                v.push((mark(o.encoder == MovieEncoder::VideoToolbox, &tr("Encoder: VideoToolbox (Mac hardware)")), json!({"encoder":"videotoolbox"})));
+            } else {
+                v.push((
+                    mark(false, &tr("Use VideoToolbox and switch to Main, Level Auto")),
+                    json!({"encoder":"videotoolbox","profile":"main","level":"auto"}),
+                ));
+            }
         }
     }
     if !o.format.is_audio_only() {
@@ -391,16 +398,20 @@ fn codec_menu(o: &effectcraft_engine::project::render_queue::OutputModule, v: &m
     use effectcraft_engine::project::render_queue::{CodecProfile, RateControlMode, VideoCodecOptions};
     let c = &o.codec;
     v.push(("-".into(), Value::Null));
-    for p in CodecProfile::ALL {
-        v.push((mark(c.profile == p, &tr_args("Profile: {}", &[&(p.label())])), json!({"profile": format!("{p:?}").to_ascii_lowercase()})));
-    }
-    v.push(("-".into(), Value::Null));
-    v.push((mark(c.level.is_none(), "Level: Auto"), json!({"level": "auto"})));
-    // The common HEVC / AV1 levels (every level is reachable over the control channel).
-    for l in [30u8, 31, 40, 41, 50, 51, 52] {
-        debug_assert!(VideoCodecOptions::HEVC_LEVELS.contains(&l) && VideoCodecOptions::AV1_LEVELS.contains(&l));
-        let name = format!("{}.{}", l / 10, l % 10);
-        v.push((mark(c.level == Some(l), &format!("Level: {name}")), json!({"level": name})));
+    if o.format == OutputFormat::Hevc && o.encoder == effectcraft_engine::project::render_queue::MovieEncoder::VideoToolbox {
+        v.push((mark(o.videotoolbox_profile_supported(), &tr("VideoToolbox requires Main, Level Auto")), json!({"profile":"main","level":"auto"})));
+    } else {
+        for p in CodecProfile::ALL {
+            v.push((mark(c.profile == p, &tr_args("Profile: {}", &[&(p.label())])), json!({"profile": format!("{p:?}").to_ascii_lowercase()})));
+        }
+        v.push(("-".into(), Value::Null));
+        v.push((mark(c.level.is_none(), "Level: Auto"), json!({"level": "auto"})));
+        // The common HEVC / AV1 levels (every level is reachable over the control channel).
+        for l in [30u8, 31, 40, 41, 50, 51, 52] {
+            debug_assert!(VideoCodecOptions::HEVC_LEVELS.contains(&l) && VideoCodecOptions::AV1_LEVELS.contains(&l));
+            let name = format!("{}.{}", l / 10, l % 10);
+            v.push((mark(c.level == Some(l), &format!("Level: {name}")), json!({"level": name})));
+        }
     }
     v.push(("-".into(), Value::Null));
     for r in [RateControlMode::Bitrate, RateControlMode::Quality] {
@@ -1379,6 +1390,27 @@ mod tests {
         assert_eq!(super::live_times(&ctx, &pr, 301.0), (31.0, Some(72.0)));
         pr.finished = true;
         assert_eq!(super::live_times(&ctx, &pr, 400.0), (31.0, Some(72.0)), "a finished job stands still");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn videotoolbox_menu_only_offers_compatible_hevc_settings() {
+        use effectcraft_engine::project::render_queue::{CodecProfile, MovieEncoder, OutputFormat, OutputModule, RenderQueueItem};
+        use effectcraft_engine::project::{ItemId, render_templates::RenderTemplates};
+        let mut it = RenderQueueItem::new(1, ItemId(1));
+        it.output = OutputModule::for_format(OutputFormat::Hevc);
+        it.output.codec.profile = CodecProfile::Main10;
+        it.output.codec.level = Some(41);
+        let menu = |it: &RenderQueueItem| super::output_menu(it, &OutputFormat::ALL, &RenderTemplates::default());
+        let options = menu(&it);
+        let (_, switch) = options.iter().find(|(_, v)| v["encoder"] == "videotoolbox").unwrap();
+        assert_eq!(switch, &serde_json::json!({"encoder":"videotoolbox","profile":"main","level":"auto"}));
+        it.output.encoder = MovieEncoder::VideoToolbox;
+        it.output.codec.profile = CodecProfile::Main;
+        it.output.codec.level = None;
+        let options = menu(&it);
+        assert!(options.iter().all(|(_, v)| (v.get("level").is_none() || v["level"] == "auto") && (v.get("profile").is_none() || v["profile"] == "main")));
+        assert!(options.iter().any(|(_, v)| v["encoder"] == "builtin"));
     }
 
     /// #2911: an OpenEXR module's menu offers every compression and both bit depths, ticks the

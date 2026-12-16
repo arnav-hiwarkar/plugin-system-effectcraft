@@ -1391,11 +1391,16 @@ impl OutputModule {
         }
         m
     }
+    /// Our native HEVC session negotiates its own level and encodes 8-bit Main.
+    /// H.264 ignores the HEVC/AV1 options retained when switching formats.
+    pub fn videotoolbox_profile_supported(&self) -> bool {
+        self.format != OutputFormat::Hevc || (self.codec.profile == CodecProfile::Main && self.codec.level.is_none())
+    }
     /// Change the format, keeping the output name but fixing its extension / frame-number token.
     pub fn set_format(&mut self, format: OutputFormat) {
         let old = self.format;
         self.format = format;
-        if !self.encoder.supports(format) {
+        if !self.encoder.supports(format) || (old != format && self.encoder == MovieEncoder::VideoToolbox && !self.videotoolbox_profile_supported()) {
             self.encoder = MovieEncoder::BuiltIn;
         }
         if !self.supports_alpha() && self.channels == Channels::Rgba {

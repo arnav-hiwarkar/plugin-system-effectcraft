@@ -4,7 +4,9 @@ use super::{Codes, FrameRate, Packet, Result, SampleEntry, VideoEncoder, Yuv420,
 use crate::ExportError;
 use craft_media::isobmff::{AvcConfig, HevcConfig};
 use craft_videotoolbox::{VtConfig, VtEncoder, VtInput, VtPacket, VtProfile, VtRate};
-use effectcraft_project::render_queue::{CodecProfile, OutputFormat, OutputModule, RateControlMode};
+#[cfg(test)]
+use effectcraft_project::render_queue::CodecProfile;
+use effectcraft_project::render_queue::{OutputFormat, OutputModule, RateControlMode};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -22,7 +24,7 @@ pub(super) fn new(w: u32, h: u32, rate: FrameRate, om: &OutputModule, codes: Cod
     }
     let profile = match om.format {
         OutputFormat::H264 => VtProfile::High,
-        OutputFormat::Hevc if om.codec.profile == CodecProfile::Main && om.codec.level.is_none() => VtProfile::HevcMain,
+        OutputFormat::Hevc if om.videotoolbox_profile_supported() => VtProfile::HevcMain,
         _ => {
             return Err(ExportError::Unsupported(
                 "Choose H.264 or HEVC Main with Level Auto for VideoToolbox. Use Built-in for Main 10 or a fixed level.".into(),

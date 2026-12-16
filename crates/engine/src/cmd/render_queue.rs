@@ -393,6 +393,9 @@ fn apply_output(om: &mut OutputModule, templates: &RenderTemplates, roi: Option<
     // Before Channels: the WebM codec decides whether alpha can be written, so an explicit
     // `channels: rgba` with `webmCodec: av1` is refused rather than dropped (#166).
     any |= apply_codec_options(om, p, cmd)?;
+    if om.encoder == effectcraft_project::render_queue::MovieEncoder::VideoToolbox && !om.videotoolbox_profile_supported() {
+        return Err(bad(cmd, "VideoToolbox requires HEVC Main with Level Auto. Choose Built-in for Main 10 or a fixed level."));
+    }
     apply_channels_and_alpha(om, p, cmd)?;
     if let Some(q) = f_p(p, "quality") {
         om.quality = q.clamp(1.0, 100.0) as u8;

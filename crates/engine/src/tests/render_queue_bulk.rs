@@ -279,7 +279,14 @@ fn movie_encoder_roundtrips_and_cannot_follow_an_incompatible_format() {
     use effectcraft_project::render_queue::{MovieEncoder, OutputModule};
     let (mut s, comps) = three_comps();
     let add = |format: &str, encoder: &str| json!({"comp":comps[0],"format":format,"encoder":encoder});
-    for bad in [add("webm", "svt-av1"), add("av1", "videotoolbox"), add("h264", "shell"), add("png", "videotoolbox")] {
+    for bad in [
+        add("webm", "svt-av1"),
+        add("av1", "videotoolbox"),
+        add("h264", "shell"),
+        add("png", "videotoolbox"),
+        json!({"comp":comps[0],"format":"hevc","encoder":"videotoolbox","profile":"main10"}),
+        json!({"comp":comps[0],"format":"hevc","encoder":"videotoolbox","level":"4.1"}),
+    ] {
         assert!(s.execute("renderQueue.add", bad).is_err());
         assert!(s.project.render_queue.is_empty());
     }
@@ -290,6 +297,12 @@ fn movie_encoder_roundtrips_and_cannot_follow_an_incompatible_format() {
         let it = s.project.render_queue.last().unwrap();
         let mut saved: OutputModule = serde_json::from_value(serde_json::to_value(&it.output).unwrap()).unwrap();
         assert_eq!(saved.encoder, kind);
+        if saved.format == OutputFormat::H264 {
+            saved.codec.level = Some(41);
+            saved.set_format(OutputFormat::Hevc);
+            assert_eq!(saved.encoder, MovieEncoder::BuiltIn);
+            assert_eq!(saved.codec.level, Some(41));
+        }
         saved.set_format(OutputFormat::ProRes);
         assert_eq!(saved.encoder, MovieEncoder::BuiltIn);
         assert!(serde_json::to_value(saved).unwrap().get("encoder").is_none());
