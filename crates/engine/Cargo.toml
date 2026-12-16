@@ -43,11 +43,11 @@ image = { workspace = true }
 web-time = { workspace = true }
 exr = { workspace = true }
 # The shared Craft plugin kit's package review (local development path; review only, no runtime).
-craft-plugin-review = { git = "https://github.com/arnav-hiwarkar/plugins-craft-extensions", rev = "6da6108a0b83fb5537c33d30193ecb41ac65f1a5" }
+craft-plugin-review = { git = "https://github.com/arnav-hiwarkar/plugins-craft-extensions", rev = "17a1548b0f6ce68cff54655cb5b0fbb548729e4d" }
 
 [dev-dependencies]
 # Only engine tests exercise the pinned SDK template corpus.
-craft-plugin-review = { git = "https://github.com/arnav-hiwarkar/plugins-craft-extensions", rev = "6da6108a0b83fb5537c33d30193ecb41ac65f1a5", features = ["author"] }
+craft-plugin-review = { git = "https://github.com/arnav-hiwarkar/plugins-craft-extensions", rev = "17a1548b0f6ce68cff54655cb5b0fbb548729e4d", features = ["author"] }
 effectcraft-media = { workspace = true }
 
 # Native file identity and SAM 2 inference; browsers keep the built-in engines.
@@ -56,7 +56,7 @@ memory-stats = { workspace = true }
 same-file = { workspace = true }
 tempfile = { workspace = true }
 effectcraft-sam2 = { workspace = true }
-craft-pixel-gpu = { git = "https://github.com/arnav-hiwarkar/plugins-craft-extensions", rev = "6da6108a0b83fb5537c33d30193ecb41ac65f1a5", default-features = false, optional = true }
+craft-pixel-gpu = { git = "https://github.com/arnav-hiwarkar/plugins-craft-extensions", rev = "17a1548b0f6ce68cff54655cb5b0fbb548729e4d", default-features = false, optional = true }
 
 [features]
 plugin-gpu = ["dep:craft-pixel-gpu"]
