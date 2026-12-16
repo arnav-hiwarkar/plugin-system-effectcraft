@@ -180,10 +180,11 @@ fn render(ctx: &EffectCtx, mut b: Buf) -> Buf {
         if ctx.env.working_linear {
             return stack.render_indexed_checked(size, scale, primaries, |i| input[i], stopped, comparison).map(Some);
         }
-        // Encoded frames benefit from contiguous row conversion. Keep indexed
-        // preparation for linear pixels that need no transfer function.
         let decode = |i: usize| crate::beacon::decode(space, input[i]);
-        let mut result = if input.len() >= PARALLEL_PIXELS {
+        let mut result = if let Some(table) = ByteDecode::for_plane(input, space) {
+            let read = |i: usize| table.get(input[i]).unwrap_or_else(|| decode(i));
+            stack.render_indexed_checked(size, scale, primaries, read, stopped, comparison)?
+        } else if input.len() >= PARALLEL_PIXELS {
             // The kit consumes this same private allocation. Leave the source untouched
             // for partial Strength and in case the render is interrupted or refused.
             let mut plane = Vec::new();
@@ -215,6 +216,39 @@ fn render(ctx: &EffectCtx, mut b: Buf) -> Buf {
 // bounds parallel work even when several layers are rendering concurrently.
 const PARALLEL_PIXELS: usize = 256 * 256;
 const BLOCK: usize = 16;
+
+struct ByteDecode([(u32, f32); 256]);
+
+impl ByteDecode {
+    fn for_plane(input: &[Px], space: ColorSpace) -> Option<Self> {
+        const SAMPLES: usize = 64;
+        if input.len() < 262_144 || rayon::current_num_threads() == 1 {
+            return None;
+        }
+        let table = Self(std::array::from_fn(|i| {
+            let encoded = i as f32 * (1.0 / 255.0);
+            (encoded.to_bits(), space.decode(encoded))
+        }));
+        let dense = input
+            .chunks_exact(BLOCK)
+            .step_by(input.len() / BLOCK / SAMPLES)
+            .take(SAMPLES)
+            .filter(|block| table.get(block[0]).is_some() && block[0] != block[BLOCK - 1])
+            .count();
+        (dense >= SAMPLES / 2).then_some(table)
+    }
+
+    fn get(&self, [r, g, b, a]: Px) -> Option<Px> {
+        if a != 1.0 {
+            return None;
+        }
+        let channel = |v: f32| {
+            let (bits, linear) = self.0[(v * 255.0 + 0.5) as u8 as usize];
+            (bits == v.to_bits()).then_some(linear)
+        };
+        Some([channel(r)?, channel(g)?, channel(b)?, a])
+    }
+}
 
 fn decode_plane(
     plane: &mut [Px],
@@ -288,6 +322,35 @@ fn convert_blocks(values: &mut [Px], transfer: impl Fn(Px) -> Px, mut flat: impl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optical_byte_decode_checks_every_channel_before_reuse() {
+        let byte = |i: usize| (i % 256) as f32 * (1.0 / 255.0);
+        let mut input: Vec<Px> = (0..513 * 513).map(|i| [byte(i), byte(i * 7), byte(i * 13), 1.]).collect();
+        for (i, p) in [[-0., 0., 0., 1.], [0., 1.5, 0., 1.], [0., 0., byte(9).next_up(), 1.], [0., 0., 0., 0.5]].into_iter().enumerate() {
+            input[4095 + i] = p;
+        }
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        pool.install(|| {
+            for space in ColorSpace::ALL {
+                let table = ByteDecode::for_plane(&input, space).unwrap();
+                for &p in &input[..256] {
+                    assert_eq!(table.get(p).unwrap().map(f32::to_bits), crate::beacon::decode(space, p).map(f32::to_bits));
+                }
+                assert!(input[4095..4099].iter().all(|&p| table.get(p).is_none()));
+            }
+            let stack = r#"{"plan":{"version":3,"passes":[{"Raster":{"lines":47,"depth":0.4,"phase":0.2,"gain":1.3}}]},"contrast":1.2,"saturation":0.7,"strength":1.0}"#;
+            let params = Params { values: [("mix".into(), num(37.5)), ("stack".into(), Value::Str(stack.into()))].into() };
+            let ctx = EffectCtx { params: &params, time: 0.0, layer_size: [513.0; 2], seed: 0, adjustment: false, env: Default::default() };
+            let img = effectcraft_raster::Image { width: 513, height: 513, data: input.clone() };
+            let actual = (spec().render)(&ctx, Buf { img, offset: [0.0; 2], scale: 1.0 });
+            let expected = parse(&params).unwrap().render(513, 513, 1.0, Primaries::Rec709, |i| crate::beacon::decode(ColorSpace::Srgb, input[i]), || false).unwrap();
+            assert_eq!(actual.img.data.len(), expected.len());
+            for (got, linear) in actual.img.data.iter().zip(expected) {
+                assert_eq!(got.map(f32::to_bits), crate::beacon::encode(ColorSpace::Srgb, linear).map(f32::to_bits));
+            }
+        });
+    }
 
     #[test]
     fn partial_strength_matches_decoding_each_original_even_across_rows_and_batches() {

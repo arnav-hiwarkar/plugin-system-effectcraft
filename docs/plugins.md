@@ -360,6 +360,8 @@ Desktop builds with `plugin-gpu` offer **Compare GPU with CPU on this preview** 
 
 The GPU compositor still evaluates saved Optical Stack passes on the CPU. On a plain animated layer with Optical Stack first, it can use the source pixels directly when the layer already covers the required area. Consecutive CPU effects share one buffer until a GPU step or placement needs the result. A GPU effect before the stack still requires a readback. The preview comparison remains separate from export.
 
+For dense opaque gradients and footage, the renderer can decode exact 8-bit values while preparing the linear image. It checks each channel against the working space’s table and uses the usual transfer function for any other pixel, including partial alpha. This does not reduce the project bit depth.
+
 If a saved optical effect refuses its input, the Render Queue fails the job and uses its normal partial-output cleanup. This includes failures in a nested composition or one field of an interlaced frame. The first reported reason appears in the export error. Frame commands for PNG, layered PSD, ProEXR and clipboard copies also refuse to publish a frame with a missing effect. These checks apply to effects the renderer evaluates. Skipped frames, disabled effects and existing sequence files are outside the check.
 
 To recover, restore a supported working space or reduce the source dimensions, then render the affected frame again. Disabling the effect is an explicit way to export without it. The interactive viewer can still show the input and log a warning when an effect refuses it.
