@@ -409,7 +409,7 @@ fn model_options(ctx: &EvalCtx, layer: &Layer, lin: bool) -> (Material, Option<m
         ..Material::default()
     };
     let prim = match (layer.source.clone(), g) {
-        (LayerSource::Primitive { .. }, Some(g)) => {
+        (LayerSource::Primitive { .. } | LayerSource::Mesh { .. }, Some(g)) => {
             let c = ctx.color(layer, g, "baseColor");
             let em = ctx.color(layer, g, "emissive");
             let l = |v: f32| if lin { v } else { srgb_to_linear(v) };
@@ -484,6 +484,20 @@ fn model_layer(r: &Renderer, ctx: &EvalCtx, layer: &Layer, b: &mut Builder) {
     let opacity = (ctx.opacity(layer) as f32 * r.opacity_mul()).clamp(0.0, 1.0);
     let geo = layer.props.sub("geometryOptions");
     let (mdl, unit, clip, t): (Arc<model::Model>, f64, Option<usize>, f64) = match &layer.source {
+        LayerSource::Mesh { geometry } => {
+            let [w, h, d] = ["width", "height", "depth"].map(|path| geo.map_or(300.0, |g| ctx.f(layer, g, path, 300.0)) as f32);
+            let mut p = Primitive {
+                positions: geometry.vertices().iter().map(|&[x, y, z]| [x * w, y * h, z * d]).collect(),
+                indices: geometry.triangles().iter().flatten().copied().map(u32::from).collect(),
+                material: Some(0),
+                ..Default::default()
+            };
+            p.flat_normals();
+            let mesh = model::Mesh { name: "Mesh".into(), primitives: vec![p] };
+            let mut mat = prim_mat.unwrap_or_default();
+            mat.double_sided = true;
+            (Arc::new(model::Model::single(mesh, vec![mat])), 1.0, None, 0.0)
+        }
         LayerSource::Primitive { kind } => (Arc::new(primitive_model(ctx, layer, *kind, prim_mat.unwrap_or_default())), 1.0, None, 0.0),
         LayerSource::Model { item } => {
             let Some(it) = r.project.item(*item) else { return };

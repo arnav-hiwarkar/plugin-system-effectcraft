@@ -832,7 +832,7 @@ pub fn default_label(src: &LayerSource, project: &Project) -> Label {
         LayerSource::Shape => Label::Blue,
         LayerSource::Null => Label::Red,
         LayerSource::Camera | LayerSource::Light { .. } => Label::Pink,
-        LayerSource::Model { .. } | LayerSource::Primitive { .. } => Label::Aqua,
+        LayerSource::Model { .. } | LayerSource::Primitive { .. } | LayerSource::Mesh { .. } => Label::Aqua,
     }
 }
 
@@ -849,7 +849,8 @@ pub fn layer(project: &mut Project, comp: &Comp, name: &str, source: LayerSource
         | LayerSource::Camera
         | LayerSource::Light { .. }
         | LayerSource::Model { .. }
-        | LayerSource::Primitive { .. } => [0.0, 0.0],
+        | LayerSource::Primitive { .. }
+        | LayerSource::Mesh { .. } => [0.0, 0.0],
         LayerSource::Null => [50.0, 50.0],
         _ => [w / 2.0, h / 2.0],
     };
@@ -906,6 +907,10 @@ pub fn layer(project: &mut Project, comp: &Comp, name: &str, source: LayerSource
         }
         root.children.push(std::mem::replace(&mut tr, PropGroup::new(0, "", "")).into());
         match source {
+            LayerSource::Mesh { .. } => {
+                root.children.push(primitive_geometry_options(&mut ids, crate::PrimitiveKind::Cube).into());
+                root.children.push(model_material_options(&mut ids, true).into());
+            }
             LayerSource::Primitive { kind } => {
                 root.children.push(primitive_geometry_options(&mut ids, kind).into());
                 root.children.push(model_material_options(&mut ids, true).into());

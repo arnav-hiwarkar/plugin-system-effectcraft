@@ -55,6 +55,41 @@ impl PrimitiveKind {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct EmbeddedMesh(#[serde(deserialize_with = "deserialize_geometry")] Geometry);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Geometry {
+    vertices: Vec<[f32; 3]>,
+    triangles: Vec<[u16; 3]>,
+}
+
+fn deserialize_geometry<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Geometry, D::Error> {
+    let Geometry { vertices, triangles } = Geometry::deserialize(d)?;
+    EmbeddedMesh::new(vertices, triangles).map(|mesh| mesh.0).map_err(serde::de::Error::custom)
+}
+
+impl EmbeddedMesh {
+    pub fn new(vertices: Vec<[f32; 3]>, triangles: Vec<[u16; 3]>) -> Result<Self, &'static str> {
+        if !(3..=4096).contains(&vertices.len())
+            || !(1..=8192).contains(&triangles.len())
+            || vertices.iter().flatten().any(|v| !(-1.0..=1.0).contains(v))
+            || triangles.iter().flatten().any(|&i| usize::from(i) >= vertices.len())
+        {
+            return Err("Invalid embedded mesh dimensions or triangle indices.");
+        }
+        Ok(Self(Geometry { vertices, triangles }))
+    }
+
+    pub fn vertices(&self) -> &[[f32; 3]] {
+        &self.0.vertices
+    }
+    pub fn triangles(&self) -> &[[u16; 3]] {
+        &self.0.triangles
+    }
+}
+
 /// What a layer shows.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -82,6 +117,9 @@ pub enum LayerSource {
     Model {
         item: ItemId,
     },
+    Mesh {
+        geometry: std::sync::Arc<EmbeddedMesh>,
+    },
     /// A parametric 3D primitive (Advanced 3D).
     Primitive {
         kind: PrimitiveKind,
@@ -107,6 +145,7 @@ impl LayerSource {
             LayerSource::Light { .. } => "Light",
             LayerSource::Model { .. } => "3D Model",
             LayerSource::Primitive { .. } => "3D Primitive",
+            LayerSource::Mesh { .. } => "Embedded mesh",
         }
     }
     /// Layers with pixels (cameras, lights and nulls have none).
@@ -115,7 +154,7 @@ impl LayerSource {
     }
     /// A 3D model or primitive layer (meshes; drawn by the Advanced 3D renderer).
     pub fn is_model(&self) -> bool {
-        matches!(self, LayerSource::Model { .. } | LayerSource::Primitive { .. })
+        matches!(self, LayerSource::Model { .. } | LayerSource::Primitive { .. } | LayerSource::Mesh { .. })
     }
 }
 

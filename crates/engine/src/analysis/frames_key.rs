@@ -248,6 +248,15 @@ impl Text {
                     LightKind::Environment => "environment",
                 },
             ),
+            LayerSource::Mesh { geometry } => {
+                self.field("mesh", geometry.vertices().len());
+                for v in geometry.vertices() {
+                    self.field("vertex", format_args!("{v:?}"));
+                }
+                for t in geometry.triangles() {
+                    self.field("triangle", format_args!("{t:?}"));
+                }
+            }
             LayerSource::Primitive { kind } => self.field(
                 "primitive",
                 match kind {

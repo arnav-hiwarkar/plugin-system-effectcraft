@@ -341,7 +341,7 @@ fn material_set(s: &mut Session, p: &Value) -> Result<Value> {
 fn default_material(next: &mut u64, l: &Layer) -> Option<PropGroup> {
     let ids = &mut Ids(next);
     match l.source {
-        LayerSource::Primitive { .. } => Some(build::model_material_options(ids, true)),
+        LayerSource::Primitive { .. } | LayerSource::Mesh { .. } => Some(build::model_material_options(ids, true)),
         LayerSource::Model { .. } => Some(build::model_material_options(ids, false)),
         _ if l.source.is_av() => Some(build::material_options(ids)),
         _ => None,
