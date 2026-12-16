@@ -88,8 +88,10 @@ fn render(ctx: &EffectCtx, mut b: Buf) -> Buf {
             let mut plane = Vec::new();
             plane.try_reserve_exact(input.len()).map_err(|_| "Insufficient optical frame memory.")?;
             plane.extend_from_slice(input);
-            convert(&mut plane, w, stopped, |p| crate::beacon::decode(space, p))?;
-            stack.render_decoded_indexed_checked(size, scale, primaries, plane, decode, stopped, comparison)?
+            let transfer = |p| crate::beacon::decode(space, p);
+            let flat = decode_plane(&mut plane, w, stack.strength() != 1.0, stopped, transfer)?;
+            let original = |i: usize| flat.get(i / BLOCK).copied().flatten().unwrap_or_else(|| decode(i));
+            stack.render_decoded_indexed_checked(size, scale, primaries, plane, original, stopped, comparison)?
         } else {
             stack.render_checked(size, scale, primaries, decode, stopped, comparison)?
         };
@@ -111,33 +113,42 @@ fn render(ctx: &EffectCtx, mut b: Buf) -> Buf {
 // Keep small preview tiles on the calling thread. The editor's existing pool
 // bounds parallel work even when several layers are rendering concurrently.
 const PARALLEL_PIXELS: usize = 256 * 256;
+const BLOCK: usize = 16;
+
+fn decode_plane(
+    plane: &mut [Px],
+    width: usize,
+    partial: bool,
+    stopped: impl Fn() -> bool + Sync,
+    transfer: impl Fn(Px) -> Px + Sync,
+) -> Result<Vec<Option<Px>>, &'static str> {
+    const BATCH: usize = 256;
+    let mut flat = Vec::new();
+    let count = plane.len().div_ceil(BLOCK);
+    if !partial || flat.try_reserve_exact(count).is_err() {
+        convert(plane, width, stopped, transfer)?;
+        return Ok(flat);
+    }
+    flat.resize(count, None);
+    plane.par_chunks_mut(BATCH * BLOCK).zip_eq(flat.par_chunks_mut(BATCH)).try_for_each(|(pixels, entries)| {
+        if stopped() {
+            return Err("Optical render cancelled.");
+        }
+        convert_blocks(pixels, &transfer, |i, pixel| entries[i] = Some(pixel));
+        Ok(())
+    })?;
+    if stopped() {
+        return Err("Optical render cancelled.");
+    }
+    Ok(flat)
+}
 
 fn convert(pixels: &mut [Px], width: usize, stopped: impl Fn() -> bool + Sync, transfer: impl Fn(Px) -> Px + Sync) -> Result<(), &'static str> {
     let row = |values: &mut [Px]| {
         if stopped() {
             return Err("Optical render cancelled.");
         }
-        // Titles and graphics often contain broad flat areas. A differing
-        // second pixel ends the probe immediately on textured footage.
-        // Compare bits, including signed zero, before reusing a transfer.
-        let mut previous = None;
-        for block in values.chunks_mut(16) {
-            let first = block[0];
-            let bits = first.map(f32::to_bits);
-            if block[1..].iter().all(|p| p.map(f32::to_bits) == bits) {
-                let converted = match previous {
-                    Some((key, value)) if key == bits => value,
-                    _ => transfer(first),
-                };
-                previous = Some((bits, converted));
-                block.fill(converted);
-            } else {
-                previous = None;
-                for p in block {
-                    *p = transfer(*p);
-                }
-            }
-        }
+        convert_blocks(values, &transfer, |_, _| {});
         Ok(())
     };
     if pixels.len() >= PARALLEL_PIXELS {
@@ -151,9 +162,69 @@ fn convert(pixels: &mut [Px], width: usize, stopped: impl Fn() -> bool + Sync, t
     Ok(())
 }
 
+fn convert_blocks(values: &mut [Px], transfer: impl Fn(Px) -> Px, mut flat: impl FnMut(usize, Px)) {
+    let mut previous = None;
+    for (i, block) in values.chunks_mut(BLOCK).enumerate() {
+        let first = block[0];
+        let bits = first.map(f32::to_bits);
+        if block[1..].iter().all(|p| p.map(f32::to_bits) == bits) {
+            let converted = match previous {
+                Some((key, value)) if key == bits => value,
+                _ => transfer(first),
+            };
+            previous = Some((bits, converted));
+            flat(i, converted);
+            block.fill(converted);
+        } else {
+            previous = None;
+            for p in block {
+                *p = transfer(*p);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn partial_strength_matches_decoding_each_original_even_across_rows_and_batches() {
+        let stack =
+            r#"{"plan":{"version":3,"passes":[{"Raster":{"lines":47,"depth":0.4,"phase":0.2,"gain":1.3}}]},"contrast":1.2,"saturation":0.7,"strength":1.0}"#;
+        let mut img = effectcraft_raster::Image::new(513, 513);
+        for (i, p) in img.data.iter_mut().enumerate() {
+            *p = match (i / 513 + i / 65) % 3 {
+                0 => [0.8, 0.3, 0.15, 0.5],
+                1 => [0.2, 0.1, -0.03, 1.0],
+                _ => [0.0; 4],
+            };
+        }
+        for mix in [17.5, 81.25] {
+            img.data[4096][1] += 0.01;
+            let params = Params { values: [("mix".into(), num(mix)), ("stack".into(), Value::Str(stack.into()))].into() };
+            let ctx = EffectCtx { params: &params, time: 0.0, layer_size: [513.0; 2], seed: 0, adjustment: false, env: Default::default() };
+            let actual = (spec().render)(&ctx, Buf { img: img.clone(), offset: [0.0; 2], scale: 1.0 });
+            let expected =
+                parse(&params).unwrap().render(513, 513, 1.0, Primaries::Rec709, |i| crate::beacon::decode(ColorSpace::Srgb, img.data[i]), || false).unwrap();
+            assert_ne!(actual.img.data, img.data);
+            assert_eq!(actual.img.data.len(), expected.len());
+            for (got, linear) in actual.img.data.iter().zip(expected) {
+                assert_eq!(got.map(f32::to_bits), crate::beacon::encode(ColorSpace::Srgb, linear).map(f32::to_bits));
+            }
+        }
+    }
+
+    #[test]
+    fn blend_reuses_only_exact_flat_blocks_and_discards_interrupted_work() {
+        let mut pixels = [[0., 0.125, 0.5, 1.]; 35];
+        pixels[31][0] = -0.;
+        let decode = |p| crate::beacon::decode(ColorSpace::Srgb, p);
+        let flat = decode_plane(&mut pixels, 35, true, || false, decode).unwrap();
+        assert_eq!(flat, [Some(pixels[0]), None, Some(pixels[34])]);
+        assert!(decode_plane(&mut pixels, 35, true, || true, |_| unreachable!()).is_err());
+        assert!(decode_plane(&mut pixels, 35, false, || false, decode).unwrap().is_empty());
+    }
 
     #[test]
     fn a_flat_run_shares_one_transfer_until_the_colour_changes() {
