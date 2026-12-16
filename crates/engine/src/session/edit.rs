@@ -116,6 +116,7 @@ impl Session {
 
     pub fn bump(&mut self) {
         self.revision += 1;
+        self.saved_png = None;
         // A Cryptomatte probe is keyed by the revision: an older one never answers again.
         self.drop_crypto_probe();
         // Back at the saved state (undo, redo, a history jump or a rolled-back batch).

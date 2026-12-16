@@ -1,7 +1,9 @@
 //! Composition menu, part two: crop to region of interest / layer bounds, Scale Composition, Save
 //! Frame As ▸ File, Copy Frame to Clipboard, Responsive Design — Time.
 
-use effectcraft_project::Marker;
+use std::sync::{Arc, Weak};
+
+use effectcraft_project::{ColorEngine, Comp, GroupKind, ItemId, ItemKind, LayerSource, Marker, Project};
 use effectcraft_time::Tick;
 use serde_json::{Value, json};
 
@@ -270,6 +272,51 @@ fn queue_frame(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"item": id, "queued": true, "output": path, "time": t.seconds()}))
 }
 
+#[derive(PartialEq)]
+struct PngRequest {
+    comp: ItemId,
+    time: Tick,
+    scale: f64,
+    transparent: bool,
+    nested_switches: bool,
+    draft_shadows: bool,
+}
+
+pub struct SavedPng {
+    project: Weak<Project>,
+    request: PngRequest,
+    width: u32,
+    height: u32,
+    bytes: Vec<u8>,
+}
+
+fn self_contained(project: &Project, cid: ItemId, comp: &Comp) -> bool {
+    if project.settings.color_engine == ColorEngine::Ocio || project.item(cid).is_some_and(|i| i.proxy.is_some()) {
+        return false;
+    }
+    comp.layers.iter().all(|layer| {
+        let LayerSource::Solid { item } = &layer.source else { return false };
+        if layer.switches.three_d || !project.item(*item).is_some_and(|i| i.proxy.is_none() && matches!(i.kind, ItemKind::Solid(_))) {
+            return false;
+        }
+        let mut expression = false;
+        layer.props.walk("", &mut |_, p| expression |= p.has_expression());
+        !expression
+            && layer.effects().into_iter().flat_map(|fx| fx.groups()).all(|g| {
+                let GroupKind::Effect { effect } = &g.kind else { return false };
+                matches!(
+                    effect.as_str(),
+                    "ec.generate.gradientramp"
+                        | "ec.generate.fourcolor"
+                        | "ec.generate.checkerboard"
+                        | "ec.generate.grid"
+                        | "ec.generate.circle"
+                        | effectcraft_effects::optics::ID
+                )
+            })
+    })
+}
+
 fn save_frame(s: &mut Session, p: &Value) -> Result<Value> {
     if b_p(p, "queue") == Some(true) {
         return queue_frame(s, p);
@@ -280,13 +327,39 @@ fn save_frame(s: &mut Session, p: &Value) -> Result<Value> {
     let comp = s.project.comp(cid).ok_or(EngineError::NoComp)?;
     let t = f_p(p, "time").map(Tick::from_seconds_f64).unwrap_or(s.time());
     let scale = f_p(p, "scale").unwrap_or(1.0).clamp(0.01, 4.0);
-    let bg = comp.background;
-    let img = s.render_checked(cid, t, effectcraft_render::RenderOpts { scale, backend: effectcraft_render::Backend::Auto, ..Default::default() })?;
-    let rgba = if b_p(p, "transparent") == Some(false) { img.to_rgba8_over(bg) } else { img.to_rgba8() };
-    let png = encode_png(&rgba, img.width, img.height).map_err(|e| EngineError::Other(format!("PNG encoding failed: {e}")))?;
-    s.write_output(&path, &png)?;
+    let request = PngRequest {
+        comp: cid,
+        time: t,
+        scale,
+        transparent: b_p(p, "transparent") != Some(false),
+        nested_switches: s.prefs.general.switches_affect_nested_comps,
+        draft_shadows: s.prefs.three_d.realtime_shadows,
+    };
+    let budget = (s.layer_cache.budget() / 16).min(16 << 20);
+    let project = Arc::downgrade(&s.project);
+    let (width, height) = if let Some(saved) = &s.saved_png
+        && s.accel.is_none()
+        && saved.bytes.capacity() <= budget
+        && saved.project.ptr_eq(&project)
+        && saved.request == request
+    {
+        s.write_output(&path, &saved.bytes)?;
+        (saved.width, saved.height)
+    } else {
+        s.saved_png = None;
+        let img = s.render_checked(cid, t, effectcraft_render::RenderOpts { scale, backend: effectcraft_render::Backend::Auto, ..Default::default() })?;
+        let (width, height) = (img.width, img.height);
+        let rgba = if request.transparent { img.to_rgba8() } else { img.to_rgba8_over(comp.background) };
+        drop(img);
+        let bytes = encode_png(&rgba, width, height).map_err(|e| EngineError::Other(format!("PNG encoding failed: {e}")))?;
+        s.write_output(&path, &bytes)?;
+        if s.accel.is_none() && bytes.capacity() <= budget && self_contained(&s.project, cid, comp) {
+            s.saved_png = Some(Box::new(SavedPng { project, request, width, height, bytes }));
+        }
+        (width, height)
+    };
     s.toast(format!("Saved frame to {path}"));
-    Ok(json!({"path": path, "width": img.width, "height": img.height, "time": t.seconds()}))
+    Ok(json!({"path": path, "width": width, "height": height, "time": t.seconds()}))
 }
 
 /// Composition ▸ Copy Frame to Clipboard (After Effects 26.3): render the frame as Save Frame As

@@ -369,3 +369,56 @@ fn proexr_writes_the_output_spaces_chromaticities() {
     s.execute("file.projectSettings", json!({"workingSpace": "none", "outputSpace": "p3"})).unwrap();
     assert_eq!(proexr_chromaticities(&mut s, "frame-exr-chroma-unmanaged"), Some([[0.64, 0.33], [0.30, 0.60], [0.15, 0.06], d65]));
 }
+
+#[test]
+fn repeated_png_save_skips_compositing_and_tracks_edits_and_purge() {
+    let mut s = frame();
+    let dir = tempfile::tempdir().unwrap();
+    let save = |s: &mut Session, name: &str| {
+        let path = dir.path().join(name);
+        s.execute_checked("comp.saveFrameAs", json!({"path": path, "transparent": false})).unwrap();
+        std::fs::read(path).unwrap()
+    };
+    let layer = s.execute("layer.newSolid", json!({"name": "Pattern", "color": "#00ff00"})).unwrap()["layer"].clone();
+    s.execute("effect.apply", json!({"layer": layer, "effect": "Checkerboard"})).unwrap();
+    let first = save(&mut s, "first.png");
+    let warm = s.layer_cache.stats();
+    assert!(warm.entries > 0);
+    assert_eq!(save(&mut s, "repeat.png"), first);
+    assert_eq!(s.layer_cache.stats(), warm);
+    let protected = dir.path().join("Project.ecproj");
+    std::fs::write(&protected, b"project").unwrap();
+    s.path = Some(protected.to_string_lossy().into_owned());
+    assert!(s.execute_checked("comp.saveFrameAs", json!({"path": protected, "transparent": false})).is_err());
+    assert_eq!(std::fs::read(protected).unwrap(), b"project");
+    s.execute("edit.purge", json!({"what": "memory"})).unwrap();
+    assert_eq!(save(&mut s, "purged.png"), first);
+    assert!(s.layer_cache.stats().entries > 0);
+    s.execute("prop.set", json!({"layer": layer, "path": "transform/opacity", "value": 0})).unwrap();
+    let changed = save(&mut s, "changed.png");
+    assert_ne!(changed, first);
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(save(&mut s, "undo.png"), first);
+}
+
+#[test]
+fn repeated_png_save_uses_current_time_scale_and_project_snapshot() {
+    let mut s = frame();
+    let dir = tempfile::tempdir().unwrap();
+    let save = |s: &mut Session, time: f64, scale: f64| {
+        let path = dir.path().join("frame.png");
+        s.execute_checked("comp.saveFrameAs", json!({"path": path, "time": time, "scale": scale, "transparent": false})).unwrap();
+        image::load_from_memory(&std::fs::read(path).unwrap()).unwrap().to_rgba8()
+    };
+    let layer = s.execute("layer.newSolid", json!({"name": "Fade", "color": "#00ff00"})).unwrap()["layer"].clone();
+    for (time, value) in [(0.0, 0), (0.5, 100)] {
+        s.execute("prop.addKey", json!({"layer": layer, "path": "transform/opacity", "time": time, "value": value})).unwrap();
+    }
+    let start = save(&mut s, 0.0, 1.0);
+    let end = save(&mut s, 0.5, 1.0);
+    assert_ne!(start, end);
+    let small = save(&mut s, 0.5, 0.5);
+    assert!(small.width() < end.width());
+    s.project = frame().project;
+    assert_ne!(save(&mut s, 0.5, 0.5), small);
+}

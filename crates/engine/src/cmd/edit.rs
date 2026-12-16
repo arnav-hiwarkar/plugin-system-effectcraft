@@ -866,6 +866,7 @@ fn purge_caches(s: &mut Session, p: &Value) -> Result<Value> {
     let memory = matches!(what.as_str(), "all" | "memoryAndDisk" | "memory" | "image");
     let disk = matches!(what.as_str(), "all" | "memoryAndDisk" | "disk");
     if memory {
+        s.saved_png = None;
         s.layer_cache.clear();
         s.footage.purge();
     }

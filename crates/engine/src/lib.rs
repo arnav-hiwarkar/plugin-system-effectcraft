@@ -176,6 +176,8 @@ pub struct Session {
     pub journal: Vec<(String, Value)>,
     /// Processed-layer pixels reused across frames and edits (content-keyed, never stale).
     pub layer_cache: Arc<LayerCache>,
+    #[doc(hidden)]
+    pub saved_png: Option<Box<commands::comp_more::SavedPng>>,
     /// Set when this project closes ([`Session::replace_project`]), then replaced by a fresh flag
     /// for the next one: work started for the project off the UI thread (Project panel
     /// thumbnails) stops reading its footage and lets go of what it read, so it can't fill the
@@ -379,6 +381,7 @@ impl Default for Session {
             events: vec![],
             journal: vec![],
             layer_cache: Arc::new(LayerCache::default()),
+            saved_png: None,
             project_closed: Default::default(),
             crypto_probe: Default::default(),
             disk_cache: None,

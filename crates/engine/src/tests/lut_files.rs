@@ -225,3 +225,21 @@ fn ocio_files_render_again_from_warm_caches() {
     assert_all(colours(&s, custom), 1.0);
     assert!(effectcraft_effects::lut_generation() > generation, "the viewer's frames made before are dropped");
 }
+
+#[test]
+fn repeated_png_save_observes_external_lut_edits_without_a_project_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let lut = dir.path().join("grade.cube");
+    write(&lut, BLACK, 1_000);
+    let mut s = session(None);
+    let (grade, _) = shot(&mut s, "Apply Color LUT", &[("lut", json!(lut.to_string_lossy()))]);
+    let save = |s: &mut Session| {
+        let path = dir.path().join("grade.png");
+        s.execute("comp.saveFrameAs", json!({"comp": grade.0, "path": path})).unwrap();
+        image::load_from_memory(&std::fs::read(path).unwrap()).unwrap().to_rgba8()
+    };
+    let before = save(&mut s);
+    write(&lut, WHITE, 2_000);
+    let after = save(&mut s);
+    assert!(before.get_pixel(4, 4)[0] < after.get_pixel(4, 4)[0]);
+}
