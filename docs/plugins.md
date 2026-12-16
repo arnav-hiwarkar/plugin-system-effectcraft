@@ -92,6 +92,25 @@ geometry dimensions get keys only where the property varies. Short spans
 can have subframe keys. The new solids share the anchor's in and out points.
 Their animation uses each new layer's local time. Undo removes the whole group.
 
+### Use your own mesh
+
+Before Enable, click **Choose OBJ…** and review the vertex and triangle counts per copy.
+EffectCraft reads the file once. The package receives neither the path nor the file.
+**Use package solid** removes the override. Cancelling the file picker keeps the previous
+choice. After Enable, changing the mesh requires a new review.
+
+Export ASCII OBJ with XYZ vertices and bare vertex indices for triangles or convex planar
+quads. Remove material libraries, UVs and normals. The limits are 512 KiB, 4,096 vertices
+and 4,096 faces. EffectCraft triangulates quads, drops unused vertices, centers the mesh
+and fits its longest side to the formation size. All copies together may use up to 98,304
+vertices and 49,152 triangles. Links share the triangle budget.
+
+Inspect the private preview with the composition camera or opt into camera placement.
+Simulation still moves the package's original bodies. The mesh changes their appearance
+and does not supply a collision surface. **Apply** embeds the flat-shaded geometry with
+editable dimensions, materials and transforms in native Advanced 3D layers. Undo removes
+the whole placement. Reopening the project needs neither the OBJ nor the package.
+
 ### Formation physics
 
 A Formation package can ask for physics (`required.simulation`, which also means object time).

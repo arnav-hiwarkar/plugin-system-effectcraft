@@ -60,7 +60,7 @@ pub(crate) enum Flow {
     Choose {
         error: Option<String>,
     },
-    Picking(u64),
+    Picking(u64, Option<Box<Flow>>),
     /// A package reviewed and offered as a layer effect, switched off. `camera`: the user
     /// chose to let a Formation read the active camera when they enable it.
     Offered {
@@ -202,17 +202,26 @@ fn imported(app: &mut EffectcraftApp, result: Result<Status, String>) {
 }
 
 /// Show the native chooser for a `.craftplugin` file.
-fn choose(app: &mut EffectcraftApp) {
+fn choose(app: &mut EffectcraftApp, mesh: bool) {
     use std::sync::atomic::AtomicU64;
     static PICK: AtomicU64 = AtomicU64::new(1);
     let serial = PICK.fetch_add(1, Ordering::Relaxed);
-    app.plugin_package = Some(Flow::Picking(serial));
-    app.session.plugin_review_clear();
+    let previous = if mesh {
+        if !matches!(&app.plugin_package, Some(Flow::Offered { offer, .. }) if matches!(offer.settings, Settings::Formation(_))) {
+            return;
+        }
+        app.plugin_package.take().map(Box::new)
+    } else {
+        app.session.plugin_review_clear();
+        None
+    };
+    let extension = if mesh { "obj" } else { "craftplugin" };
+    app.plugin_package = Some(Flow::Picking(serial, previous));
     if let Some(spawn) = app.hooks.file_dialog_async.as_ref() {
         let tx = app.dialog_answers.0.clone();
         app.file_dialogs.opened();
         spawn(
-            FileDialog::Open { exts: vec!["craftplugin".into()], many: false },
+            FileDialog::Open { exts: vec![extension.into()], many: false },
             Box::new(move |paths| {
                 let _ = tx.send(DialogAnswer { command: CHOOSE.into(), key: "path", params: serde_json::Value::from(serial), paths });
             }),
@@ -220,16 +229,28 @@ fn choose(app: &mut EffectcraftApp) {
         return;
     }
     let Some(pick) = app.hooks.pick_files.as_ref() else {
-        app.plugin_package = Some(Flow::Choose { error: Some(tr("No file chooser is available here.").to_string()) });
+        answered(app, Some(serial), Err(tr("No file chooser is available here.").to_string()));
         return;
     };
-    let paths = pick(&["craftplugin"]);
+    let paths = pick(&[extension]);
     answered(app, Some(serial), Ok(paths));
 }
 
 /// The native chooser answered: import the picked file (nothing when cancelled).
 pub(crate) fn answered(app: &mut EffectcraftApp, serial: Option<u64>, paths: Result<Vec<String>, String>) {
-    if app.dialog != Some(Dialog::PluginPackage) || !matches!(&app.plugin_package, Some(Flow::Picking(current)) if Some(*current) == serial) {
+    if app.dialog != Some(Dialog::PluginPackage) || !matches!(&app.plugin_package, Some(Flow::Picking(current, _)) if Some(*current) == serial) {
+        return;
+    }
+    if let Some(Flow::Picking(_, Some(previous))) = app.plugin_package.take() {
+        app.plugin_package = Some(*previous);
+        if let Some(Flow::Offered { offer, error, .. }) = &mut app.plugin_package {
+            match paths {
+                Ok(paths) if paths.is_empty() => {}
+                Ok(paths) if paths.len() == 1 => *error = offer.choose_mesh_file(std::path::Path::new(&paths[0])).err(),
+                Ok(_) => *error = Some(tr("Choose one OBJ file.").to_string()),
+                Err(reason) => *error = Some(reason),
+            }
+        }
         return;
     }
     app.plugin_package = Some(Flow::Choose { error: None });
@@ -246,6 +267,7 @@ pub(crate) fn answered(app: &mut EffectcraftApp, serial: Option<u64>, paths: Res
 /// What the user asked for this frame.
 enum Act {
     Choose,
+    ChooseMesh,
     Bundled,
     Grade,
     Formation,
@@ -517,7 +539,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
     let automated = blocked(app);
     let mut act: Option<Act> = None;
     let height = match &flow {
-        Flow::Choose { error: None } | Flow::Picking(_) => 205.0,
+        Flow::Choose { error: None } | Flow::Picking(..) => 205.0,
         Flow::Choose { .. } => 300.0,
         _ => 640.0,
     };
@@ -526,8 +548,8 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             ui.disable();
         }
         let error = match &mut flow {
-            Flow::Picking(_) => {
-                ui.label(tr("Waiting for a package…"));
+            Flow::Picking(_, previous) => {
+                ui.label(tr(if previous.is_some() { "Waiting for an OBJ…" } else { "Waiting for a package…" }));
                 None
             }
             Flow::Choose { error } => {
@@ -626,7 +648,26 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     ui.add_space(6.0);
                 }
                 if let Settings::Formation(layout) = offer.settings {
-                    ui.label(format!("{} {:?} · {}", layout.count, layout.shape, tr("new 3D layers above the selection")));
+                    ui.label(format!("{} · {}", layout.count, tr("new 3D layers above the selection")));
+                    ui.horizontal_wrapped(|ui| {
+                        let pick = ui.button(tr("Choose OBJ…"));
+                        app.auto.add("dialog.pluginPackage.chooseMesh", pick.rect, "Choose OBJ…");
+                        if pick.clicked() {
+                            act = Some(Act::ChooseMesh);
+                        }
+                        if let Some((vertices, triangles)) = offer.mesh_counts() {
+                            ui.label(format!("{vertices} {} · {triangles} {}", tr("vertices"), tr("triangles per copy")));
+                            let clear = ui.button(tr("Use package solid"));
+                            app.auto.add("dialog.pluginPackage.clearMesh", clear.rect, "Use package solid");
+                            if clear.clicked() {
+                                offer.clear_mesh();
+                                *error = None;
+                            }
+                        } else {
+                            ui.label(format!("{} · {:?}", tr("Package solid"), layout.shape));
+                        }
+                    });
+                    ui.weak(tr("EffectCraft reads one local OBJ up to 512 KiB. Apply embeds its geometry. The package receives no file access."));
                     if offer.required.simulation {
                         ui.label(tr("Physics runs once per preview over 33 samples. Each changing property gets 33 editable keys from the first frame to the last visible frame."));
                     } else if offer.required.object_time {
@@ -662,7 +703,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 }
             };
             match &flow {
-                Flow::Choose { .. } | Flow::Picking(_) => {}
+                Flow::Choose { .. } | Flow::Picking(..) => {}
                 Flow::Offered { offer, error, camera } => {
                     if error.is_some() || offer.layer_name().is_err() {
                         button(ui, "dialog.pluginPackage.review", "Review Again", false, true, Act::ReviewAgain);
@@ -678,11 +719,11 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 }
                 Flow::Enabled(_) | Flow::Stale(_) => {}
             }
-            if !matches!(flow, Flow::Picking(_)) {
+            if !matches!(flow, Flow::Picking(..)) {
                 button(ui, "dialog.pluginPackage.choose", "Choose Package...", matches!(flow, Flow::Choose { .. }), true, Act::Choose);
             }
             button(ui, "dialog.pluginPackage.cancel", "Cancel", false, true, Act::Cancel);
-            if matches!(flow, Flow::Picking(_)) {
+            if matches!(flow, Flow::Picking(..)) {
                 return;
             }
             button(ui, "dialog.pluginPackage.bundled", "Use Bundled Beacon", false, true, Act::Bundled);
@@ -707,7 +748,8 @@ fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
             app.plugin_package = None;
             app.dialog = None;
         }
-        Some(Act::Choose) => choose(app),
+        Some(Act::Choose) => choose(app, false),
+        Some(Act::ChooseMesh) => choose(app, true),
         Some(Act::Drift) => {
             let result = app.session.plugin_review_import_bundled_drift();
             imported(app, result);
@@ -980,18 +1022,22 @@ fn placement(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut E
     }
     ui.separator();
     let solids = &mut look.solids;
-    let geometry_label = |form: Form| {
-        if form == Form::Reviewed { format!("{} · {:?}", tr(form.label()), layout.shape) } else { tr(form.label()).to_string() }
-    };
-    let r = egui::ComboBox::from_label(tr("Geometry")).selected_text(geometry_label(solids.form)).show_ui(ui, |ui| {
-        let mut picked = false;
-        for form in Form::choices(layout.shape) {
-            picked |= ui.selectable_value(&mut solids.form, form, geometry_label(form)).changed();
-        }
-        picked
-    });
-    app.auto.add("dialog.pluginPackage.form", r.response.rect, "Geometry");
-    changed |= r.inner.unwrap_or(false);
+    if let Some((vertices, triangles)) = on.offer.mesh_counts() {
+        ui.label(format!("{} · {vertices} {} · {triangles} {}", tr("Embedded mesh"), tr("vertices"), tr("triangles per copy")));
+    } else {
+        let geometry_label = |form: Form| {
+            if form == Form::Reviewed { format!("{} · {:?}", tr(form.label()), layout.shape) } else { tr(form.label()).to_string() }
+        };
+        let r = egui::ComboBox::from_label(tr("Geometry")).selected_text(geometry_label(solids.form)).show_ui(ui, |ui| {
+            let mut picked = false;
+            for form in Form::choices(layout.shape) {
+                picked |= ui.selectable_value(&mut solids.form, form, geometry_label(form)).changed();
+            }
+            picked
+        });
+        app.auto.add("dialog.pluginPackage.form", r.response.rect, "Geometry");
+        changed |= r.inner.unwrap_or(false);
+    }
     if solids.form == Form::Ring {
         let r = ui.add(egui::Slider::new(&mut solids.tube, SolidLook::TUBE).text(tr("Ring thickness")));
         app.auto.add("dialog.pluginPackage.ringTube", r.rect, "Ring thickness");
@@ -1045,7 +1091,7 @@ fn placement(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut E
     }
     let follow = look.camera.follow && on.grant.uses_camera();
     let budget = look.solids.budget(layout.shape, layout.count, on.offer.required.object_time, follow);
-    let over = budget.keys > KEY_BUDGET;
+    let over = budget.keys > KEY_BUDGET || budget.facets > SolidLook::FACETS;
     ui.label(
         egui::RichText::new(format!(
             "{} {} · {} {} / {} · {} {} / {KEY_BUDGET}",
@@ -1059,7 +1105,10 @@ fn placement(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut E
         ))
         .color(if over { t.danger } else { t.text_dim }),
     );
-    if over {
+    if budget.facets > SolidLook::FACETS {
+        ui.label(egui::RichText::new(tr("Too many facets. Remove links or choose a simpler mesh.")).color(t.danger));
+    }
+    if budget.keys > KEY_BUDGET {
         ui.label(egui::RichText::new(tr("Too many keys for moving solids with links. Choose no links or review fewer solids.")).color(t.danger));
     }
     changed
@@ -1180,6 +1229,36 @@ mod tests {
         open(&mut app);
         enable(&mut app);
         (app, id)
+    }
+
+    #[test]
+    fn formation_mesh_picker_keeps_review_off_and_discards_late_answers() {
+        let mut app = EffectcraftApp::new(Session::default());
+        app.session.execute("comp.new", json!({"name":"Main","width":64,"height":64,"duration":1,"frameRate":30})).unwrap();
+        app.session.execute("comp.renderer", json!({"renderer":"advanced3d"})).unwrap();
+        let id = app.session.execute("layer.newSolid", json!({"width":64,"height":64,"color":"#808080"})).unwrap()["layer"].as_u64().unwrap();
+        app.session.state.selected_layers = vec![LayerId(id)];
+        open(&mut app);
+        dispatch(&mut app, Some(Act::Formation));
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("triangle.obj");
+        std::fs::write(&file, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        app.hooks.file_dialog_async = Some(Box::new(move |dialog, done| {
+            assert_eq!(dialog, FileDialog::Open { exts: vec!["obj".into()], many: false });
+            done(Ok(vec![file.display().to_string()]));
+        }));
+        dispatch(&mut app, Some(Act::ChooseMesh));
+        app.run_dialog_answers();
+        assert!(matches!(&app.plugin_package, Some(Flow::Offered {offer,error:None,..}) if offer.mesh_counts()==Some((3,1))));
+        app.hooks.file_dialog_async = Some(Box::new(|_, done| done(Ok(vec![]))));
+        dispatch(&mut app, Some(Act::ChooseMesh));
+        app.run_dialog_answers();
+        assert!(matches!(&app.plugin_package, Some(Flow::Offered {offer,..}) if offer.mesh_counts()==Some((3,1))));
+        dispatch(&mut app, Some(Act::ChooseMesh));
+        dispatch(&mut app, Some(Act::Cancel));
+        app.run_dialog_answers();
+        assert!(app.plugin_package.is_none());
+        assert!(!app.session.plugin_review_status().unwrap().enabled);
     }
 
     #[test]
