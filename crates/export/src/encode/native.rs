@@ -13,7 +13,8 @@ use std::sync::{
 };
 
 pub(super) fn new(w: u32, h: u32, rate: FrameRate, om: &OutputModule, codes: Codes, gpu: bool) -> Result<Box<dyn VideoEncoder>> {
-    if codes != (Codes { primaries: 1, transfer: 1, matrix: 1 }) {
+    let hdr = matches!(codes, Codes { primaries: 9, transfer: 16 | 18, matrix: 9 }) && om.format == OutputFormat::Hevc;
+    if !hdr && codes != (Codes { primaries: 1, transfer: 1, matrix: 1 }) {
         if om.format == OutputFormat::H264 && std::env::var_os("CRAFT_VIDEOTOOLBOX").as_deref() == Some(std::ffi::OsStr::new("1")) {
             return super::hardware::new(w, h, rate, om.bitrate_kbps, codes);
         }
@@ -24,15 +25,19 @@ pub(super) fn new(w: u32, h: u32, rate: FrameRate, om: &OutputModule, codes: Cod
     }
     let profile = match om.format {
         OutputFormat::H264 => VtProfile::High,
-        OutputFormat::Hevc if om.videotoolbox_profile_supported() => VtProfile::HevcMain,
+        OutputFormat::Hevc if om.videotoolbox_for_output(hdr) => {
+            if hdr {
+                VtProfile::HevcMain10
+            } else {
+                VtProfile::HevcMain
+            }
+        }
         _ => {
-            return Err(ExportError::Unsupported(
-                "Choose H.264 or HEVC Main with Level Auto for VideoToolbox. Use Built-in for Main 10 or a fixed level.".into(),
-            ));
+            return Err(ExportError::Unsupported("Use Level Auto and HEVC Main for SDR or Main 10 for Rec. 2100 PQ or HLG.".into()));
         }
     };
     let target_kbps = om.bitrate_kbps;
-    let control = if profile == VtProfile::HevcMain && om.codec.rate_control == RateControlMode::Quality {
+    let control = if om.format == OutputFormat::Hevc && om.codec.rate_control == RateControlMode::Quality {
         VtRate::Quality { percent: om.codec.quality }
     } else if (100..=1_000_000).contains(&target_kbps) {
         VtRate::Vbr { target_kbps, max_kbps: 2 * target_kbps }
@@ -48,7 +53,14 @@ pub(super) fn new(w: u32, h: u32, rate: FrameRate, om: &OutputModule, codes: Cod
         profile,
         rate: control,
     };
-    let session = if gpu { VtEncoder::new(config) } else { VtEncoder::with_rgba_input(config.clone()).or_else(|_| VtEncoder::new(config)) }.map_err(enc)?;
+    let session = if hdr {
+        VtEncoder::with_p010_input(config, codes.transfer)
+    } else if gpu {
+        VtEncoder::new(config)
+    } else {
+        VtEncoder::with_rgba_input(config.clone()).or_else(|_| VtEncoder::new(config))
+    }
+    .map_err(enc)?;
     let mut entry = SampleEntry::avc(AvcConfig::new(Vec::new(), Vec::new(), 4), w as u16, h as u16);
     tag_nclx_limited(&mut entry, codes);
     Ok(Box::new(Native { session, entry, codes, stop: None }))
@@ -74,7 +86,7 @@ impl Native {
             let p = self.session.parameter_sets().ok_or_else(|| enc("VideoToolbox returned no codec configuration"))?;
             let c = self.session.config();
             let (w, h) = (c.width as u16, c.height as u16);
-            self.entry = if c.profile == VtProfile::HevcMain {
+            self.entry = if matches!(c.profile, VtProfile::HevcMain | VtProfile::HevcMain10) {
                 let cfg = HevcConfig::parse(p.hvcc.as_deref().ok_or_else(|| enc("missing hvcC"))?).map_err(enc)?;
                 if cfg.vps().is_empty() || cfg.sps().is_empty() || cfg.pps().is_empty() || cfg.length_size != 4 {
                     return Err(enc("incomplete HEVC parameter sets"));
@@ -97,7 +109,13 @@ impl VideoEncoder for Native {
         self.stop = Some(stop);
     }
     fn input_description(&self) -> Option<&'static str> {
-        Some(if self.takes_yuv420() { "native NV12 input" } else { "native BGRA input" })
+        Some(if self.session.input() == VtInput::P010 {
+            "native P010 input"
+        } else if self.takes_yuv420() {
+            "native NV12 input"
+        } else {
+            "native BGRA input"
+        })
     }
     fn sample_entry(&self) -> SampleEntry {
         self.entry.clone()
@@ -105,7 +123,18 @@ impl VideoEncoder for Native {
     fn takes_yuv420(&self) -> bool {
         self.session.input() == VtInput::Nv12
     }
+    fn encode_main10(&mut self, planes: &super::main10::Planes, index: u64) -> Result<Vec<Packet>> {
+        self.check()?;
+        if self.session.submitted() != index {
+            return Err(enc("Main 10 frames must arrive in order"));
+        }
+        let p = self.session.encode_p010(&planes.y, &planes.u, &planes.v).map_err(enc)?;
+        self.packets(p)
+    }
     fn encode(&mut self, rgba: &[u8], index: u64) -> Result<Vec<Packet>> {
+        if self.session.input() == VtInput::P010 {
+            return Err(enc("Main 10 requires 10-bit planes"));
+        }
         self.check()?;
         let (w, h) = (self.session.config().width as usize, self.session.config().height as usize);
         if rgba.len() != w * h * 4 {

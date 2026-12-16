@@ -465,8 +465,12 @@ build real projects through these interfaces; they are worked examples of everyt
     VideoToolbox hardware session for Rec. 709 and sRGB, with 8-bit 4:2:0, even dimensions,
     automatic level and no B-frames. The default keyframe interval is two seconds.
     H.264 uses target bitrate. HEVC can also use `--rate-control quality --video-quality 80`.
-    Hardware quality is a separate scale from software QP. For HEVC Main 10, a fixed
-    level or other colour spaces choose Built-in. H.264 outside Rec. 709 and sRGB retains
+    Hardware quality is a separate scale from software QP. For managed Rec. 2100 PQ or HLG
+    output use `--format hevc --encoder videotoolbox --profile main10 --level auto`.
+    In the queue choose **VideoToolbox HDR (Main 10, Level Auto)**. Set the project to
+    16 or 32 bpc for high precision. The encoder consumes limited-range BT.2020 10-bit
+    samples from the float compositor with no 8-bit conversion. A missing Main 10
+    session stops export. For fixed levels or other colour spaces choose Built-in. H.264 outside Rec. 709 and sRGB retains
     the optional fixed-path FFmpeg helper only with `CRAFT_VIDEOTOOLBOX=1`.
     The native path needs no helper. EffectCraft writes the MP4 and any AAC audio.
   - Example on a host with both adapters enabled

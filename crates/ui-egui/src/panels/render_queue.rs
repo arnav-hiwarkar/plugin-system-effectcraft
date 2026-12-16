@@ -227,7 +227,7 @@ fn settings_menu(it: &RenderQueueItem, templates: &RenderTemplates) -> Vec<(Stri
 }
 
 /// Output Module menu: (label, params). `{"form": …}` entries open a form.
-fn output_menu(it: &RenderQueueItem, available: &[OutputFormat], templates: &RenderTemplates) -> Vec<(String, Value)> {
+fn output_menu(rec2100: bool, it: &RenderQueueItem, available: &[OutputFormat], templates: &RenderTemplates) -> Vec<(String, Value)> {
     let o = &it.output;
     let mut v = Vec::new();
     for t in templates.output_module_list() {
@@ -253,7 +253,14 @@ fn output_menu(it: &RenderQueueItem, available: &[OutputFormat], templates: &Ren
         if o.format == OutputFormat::Av1 {
             v.push((mark(o.encoder == MovieEncoder::SvtAv1, &tr("Encoder: SVT-AV1 (host opt-in)")), json!({"encoder":"svt-av1"})));
         } else if cfg!(target_os = "macos") || o.encoder == MovieEncoder::VideoToolbox {
-            if o.videotoolbox_profile_supported() {
+            if rec2100 {
+                if o.format == OutputFormat::Hevc {
+                    v.push((
+                        mark(o.encoder == MovieEncoder::VideoToolbox && o.videotoolbox_for_output(true), &tr("VideoToolbox HDR (Main 10, Level Auto)")),
+                        json!({"encoder":"videotoolbox","profile":"main10","level":"auto"}),
+                    ));
+                }
+            } else if o.videotoolbox_profile_supported() {
                 v.push((mark(o.encoder == MovieEncoder::VideoToolbox, &tr("Encoder: VideoToolbox (Mac hardware)")), json!({"encoder":"videotoolbox"})));
             } else {
                 v.push((
@@ -284,14 +291,14 @@ fn output_menu(it: &RenderQueueItem, available: &[OutputFormat], templates: &Ren
                 v.push((mark(o.bitrate_kbps == kbps, &format!("Bitrate: {} Mbps", kbps / 1000)), json!({"bitrate": kbps})));
             }
         }
-        OutputFormat::Hevc | OutputFormat::Av1 => codec_menu(o, &mut v),
+        OutputFormat::Hevc | OutputFormat::Av1 => codec_menu(o, &mut v, rec2100),
         OutputFormat::WebM => {
             v.push(("-".into(), Value::Null));
             for c in [WebmVideoCodec::Vp9, WebmVideoCodec::Av1] {
                 v.push((mark(o.webm_codec == c, &tr_args("Video Codec: {}", &[&(c.label())])), json!({"webmCodec": c.label().to_ascii_lowercase()})));
             }
             if o.webm_codec == WebmVideoCodec::Av1 {
-                codec_menu(o, &mut v);
+                codec_menu(o, &mut v, rec2100);
             } else {
                 v.push(("-".into(), Value::Null));
                 for q in [60u8, 80, 90, 100] {
@@ -394,12 +401,14 @@ fn exr_menu(o: &effectcraft_engine::project::render_queue::OutputModule, v: &mut
 }
 
 /// HEVC / AV1 options: profile, level, rate control (bitrate or constant quality), key frames.
-fn codec_menu(o: &effectcraft_engine::project::render_queue::OutputModule, v: &mut Vec<(String, Value)>) {
+fn codec_menu(o: &effectcraft_engine::project::render_queue::OutputModule, v: &mut Vec<(String, Value)>, rec2100: bool) {
     use effectcraft_engine::project::render_queue::{CodecProfile, RateControlMode, VideoCodecOptions};
     let c = &o.codec;
     v.push(("-".into(), Value::Null));
     if o.format == OutputFormat::Hevc && o.encoder == effectcraft_engine::project::render_queue::MovieEncoder::VideoToolbox {
-        v.push((mark(o.videotoolbox_profile_supported(), &tr("VideoToolbox requires Main, Level Auto")), json!({"profile":"main","level":"auto"})));
+        let (label, profile) =
+            if rec2100 { ("VideoToolbox requires Main 10, Level Auto", "main10") } else { ("VideoToolbox requires Main, Level Auto", "main") };
+        v.push((mark(o.videotoolbox_for_output(rec2100), &tr(label)), json!({"profile":profile,"level":"auto"})));
     } else {
         for p in CodecProfile::ALL {
             v.push((mark(c.profile == p, &tr_args("Profile: {}", &[&(p.label())])), json!({"profile": format!("{p:?}").to_ascii_lowercase()})));
@@ -1210,7 +1219,7 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
             let (label, summary, key, menu): (&str, String, &str, Vec<(String, Value)>) = if sub == 0 {
                 ("Render Settings:", it.settings.summary(), "renderSettings", settings_menu(it, templates))
             } else {
-                ("Output Module:", it.output.summary(), "outputModule", output_menu(it, &available, templates))
+                ("Output Module:", it.output.summary(), "outputModule", output_menu(app.session.project.settings.rec2100_output(), it, &available, templates))
             };
             lp.text(pos2(cx_num - 6.0, r.center().y), Align2::LEFT_CENTER, label, Tokens::ui(11.5), t.text_dim);
             let dd = Rect::from_min_size(pos2(ix + 70.0, r.min.y + 3.0), vec2(220.0, ROW_H - 6.0));
@@ -1401,7 +1410,7 @@ mod tests {
         it.output = OutputModule::for_format(OutputFormat::Hevc);
         it.output.codec.profile = CodecProfile::Main10;
         it.output.codec.level = Some(41);
-        let menu = |it: &RenderQueueItem| super::output_menu(it, &OutputFormat::ALL, &RenderTemplates::default());
+        let menu = |it: &RenderQueueItem| super::output_menu(false, it, &OutputFormat::ALL, &RenderTemplates::default());
         let options = menu(&it);
         let (_, switch) = options.iter().find(|(_, v)| v["encoder"] == "videotoolbox").unwrap();
         assert_eq!(switch, &serde_json::json!({"encoder":"videotoolbox","profile":"main","level":"auto"}));
@@ -1411,6 +1420,9 @@ mod tests {
         let options = menu(&it);
         assert!(options.iter().all(|(_, v)| (v.get("level").is_none() || v["level"] == "auto") && (v.get("profile").is_none() || v["profile"] == "main")));
         assert!(options.iter().any(|(_, v)| v["encoder"] == "builtin"));
+        let hdr = super::output_menu(true, &it, &OutputFormat::ALL, &RenderTemplates::default());
+        assert!(hdr.iter().any(|(_, v)| v["profile"] == "main10" && v["encoder"] == "videotoolbox" && v["level"] == "auto"));
+        assert!(hdr.iter().all(|(_, v)| v["profile"] != "main"));
     }
 
     /// #2911: an OpenEXR module's menu offers every compression and both bit depths, ticks the
@@ -1423,7 +1435,7 @@ mod tests {
         crate::i18n::ui::set_current("en");
         let mut it = RenderQueueItem::new(1, ItemId(1));
         it.output = OutputModule::for_format(OutputFormat::ExrSequence);
-        let menu = |it: &RenderQueueItem| super::output_menu(it, &OutputFormat::ALL, &RenderTemplates::default());
+        let menu = |it: &RenderQueueItem| super::output_menu(false, it, &OutputFormat::ALL, &RenderTemplates::default());
         let find = |m: &[(String, serde_json::Value)], label: &str| m.iter().find(|(l, _)| l.trim_start_matches('✓').trim() == label).cloned();
         let m = menu(&it);
         assert_eq!(find(&m, "EXR Compression: ZIP (16 scan lines)").unwrap().0, "✓ EXR Compression: ZIP (16 scan lines)");

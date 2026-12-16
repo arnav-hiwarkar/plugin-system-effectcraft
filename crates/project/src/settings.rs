@@ -245,6 +245,12 @@ fn gamma_22() -> f64 {
 }
 
 impl ProjectSettings {
+    /// The compositor emits encoded Rec. 2100 samples at its output boundary.
+    /// An unmanaged project ignores its saved output-space preference.
+    pub fn rec2100_output(&self) -> bool {
+        self.working_space.is_some() && matches!(self.output_space, Some(ColorSpace::Rec2100Pq | ColorSpace::Rec2100Hlg))
+    }
+
     /// Working Gamma is 2.4 (anything else reads as 2.2).
     pub fn working_gamma_24(&self) -> bool {
         (self.working_gamma - 2.4).abs() < 0.05

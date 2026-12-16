@@ -366,7 +366,7 @@ fn apply_exr(om: &mut OutputModule, p: &Value, cmd: &str) -> Result<()> {
 
 /// Apply Output Module parameters (`template` first). `roi`: the viewer's region of interest
 /// (captured by `crop.useRoi`).
-fn apply_output(om: &mut OutputModule, templates: &RenderTemplates, roi: Option<[f64; 4]>, p: &Value, cmd: &str) -> Result<bool> {
+fn apply_output(rec2100: bool, om: &mut OutputModule, templates: &RenderTemplates, roi: Option<[f64; 4]>, p: &Value, cmd: &str) -> Result<bool> {
     let mut any = false;
     if let Some(t) = str_p(p, "template") {
         let t = templates.output_module(t).ok_or_else(|| bad(cmd, format!("no Output Module template “{t}”")))?;
@@ -455,7 +455,7 @@ fn apply_output(om: &mut OutputModule, templates: &RenderTemplates, roi: Option<
         // The format's extension exactly once (`Comp 2.mov.mov` → `Comp 2.mov`).
         om.output = om.format.with_extension(&om.output);
     }
-    apply_encoder(om, &before, p, cmd)?;
+    apply_encoder(om, &before, rec2100, p, cmd)?;
     if *om != before {
         // Output To alone doesn't make the module custom.
         let mut o = om.clone();
@@ -470,7 +470,7 @@ fn apply_output(om: &mut OutputModule, templates: &RenderTemplates, roi: Option<
 
 /// A path can imply a different format, and codec overrides can make an inherited
 /// encoder usable again. Decide once, after both have been resolved.
-fn apply_encoder(om: &mut OutputModule, before: &OutputModule, p: &Value, cmd: &str) -> Result<()> {
+fn apply_encoder(om: &mut OutputModule, before: &OutputModule, rec2100: bool, p: &Value, cmd: &str) -> Result<()> {
     use effectcraft_project::render_queue::MovieEncoder;
     if let Some(value) = p.get("encoder") {
         om.encoder = match value.as_str() {
@@ -483,14 +483,21 @@ fn apply_encoder(om: &mut OutputModule, before: &OutputModule, p: &Value, cmd: &
             return Err(bad(cmd, "Use SVT-AV1 with AV1 MP4 or VideoToolbox with H.264 or HEVC MP4."));
         }
     } else if before.format != om.format {
-        if before.encoder.supports(om.format) && (before.encoder != MovieEncoder::VideoToolbox || om.videotoolbox_profile_supported()) {
+        if before.encoder.supports(om.format) && (before.encoder != MovieEncoder::VideoToolbox || om.videotoolbox_for_output(rec2100)) {
             om.encoder = before.encoder;
         } else {
             om.encoder = MovieEncoder::BuiltIn;
         }
     }
-    if om.encoder == MovieEncoder::VideoToolbox && !om.videotoolbox_profile_supported() {
-        return Err(bad(cmd, "VideoToolbox requires HEVC Main with Level Auto. Choose Built-in for Main 10 or a fixed level."));
+    if om.encoder == MovieEncoder::VideoToolbox && !om.videotoolbox_for_output(rec2100) {
+        return Err(bad(
+            cmd,
+            if rec2100 {
+                "Rec. 2100 VideoToolbox output requires HEVC Main 10 with Level Auto."
+            } else {
+                "VideoToolbox requires HEVC Main with Level Auto. Main 10 requires PQ or HLG output."
+            },
+        ));
     }
     Ok(())
 }
@@ -663,7 +670,7 @@ fn add_one(s: &mut Session, cid: effectcraft_project::ItemId, p: &Value) -> Resu
     if let Some(object) = output_params.as_object_mut() {
         object.remove("template");
     }
-    apply_output(&mut it.output, &templates, s.state.region_of_interest, &output_params, "renderQueue.add")?;
+    apply_output(s.project.settings.rec2100_output(), &mut it.output, &templates, s.state.region_of_interest, &output_params, "renderQueue.add")?;
     if str_p(p, "output").or(str_p(p, "path")).is_none() {
         s.avoid_sources(&mut it);
     }
@@ -770,7 +777,8 @@ fn set_output_module(s: &mut Session, p: &Value) -> Result<Value> {
 /// Item `i`'s module `m` with the changes of `p`, and whether there were any.
 fn output_module_change(s: &Session, i: usize, m: usize, p: &Value) -> Result<(OutputModule, bool)> {
     let mut om = module_ref(&s.project.render_queue[i], m).clone();
-    let changed = apply_output(&mut om, &s.project.render_templates, s.state.region_of_interest, p, "renderQueue.setOutputModule")?;
+    let changed =
+        apply_output(s.project.settings.rec2100_output(), &mut om, &s.project.render_templates, s.state.region_of_interest, p, "renderQueue.setOutputModule")?;
 
     // When aspect is locked, an explicit height-only edit must drive the size.
     // frame_size() derives height from width; calculate the matching width from the
@@ -809,7 +817,7 @@ fn set_output(s: &mut Session, p: &Value) -> Result<Value> {
             (None, Some(path)) => path.to_string(),
             (None, None) => return Err(bad(C, "pass `path` (file path or template) or `folder`")),
         };
-        apply_output(&mut om, &s.project.render_templates, None, &json!({"output": out}), C)?;
+        apply_output(s.project.settings.rec2100_output(), &mut om, &s.project.render_templates, None, &json!({"output": out}), C)?;
         modules.push((*i, m, om));
     }
     s.edit("Output To", None, |proj, _| {
@@ -999,7 +1007,7 @@ fn add_output_module(s: &mut Session, p: &Value) -> Result<Value> {
             None => format!("{}_{n}", om.output),
         };
     }
-    apply_output(&mut om, &s.project.render_templates, s.state.region_of_interest, p, "render.addOutputModule")?;
+    apply_output(s.project.settings.rec2100_output(), &mut om, &s.project.render_templates, s.state.region_of_interest, p, "render.addOutputModule")?;
     s.edit("Add Output Module", None, |proj, _| {
         let it = &mut proj.render_queue[i];
         it.extra_outputs.push(om);
@@ -1020,7 +1028,7 @@ fn pre_render(s: &mut Session, p: &Value) -> Result<Value> {
     it.settings = templates.default_render_settings(TemplateSlot::PreRender);
     it.output = templates.default_output_module(TemplateSlot::PreRender);
     it.output.output = "[compName]_prerender.[fileExtension]".into();
-    apply_output(&mut it.output, &templates, s.state.region_of_interest, p, "render.preRender")?;
+    apply_output(s.project.settings.rec2100_output(), &mut it.output, &templates, s.state.region_of_interest, p, "render.preRender")?;
     if str_p(p, "output").or(str_p(p, "path")).is_none() {
         s.avoid_sources(&mut it);
     }
@@ -1145,7 +1153,7 @@ fn save_template(s: &mut Session, p: &Value) -> Result<Value> {
                 (None, None) => t.default_output_module(TemplateSlot::Movie),
             };
             if params.is_object() {
-                apply_output(&mut om, &t, s.state.region_of_interest, &params, C)?;
+                apply_output(s.project.settings.rec2100_output(), &mut om, &t, s.state.region_of_interest, &params, C)?;
             }
             // Templates name files after the composition, not a particular path.
             om.output = if om.format.is_sequence() { DEFAULT_SEQUENCE_TEMPLATE } else { DEFAULT_TEMPLATE }.into();

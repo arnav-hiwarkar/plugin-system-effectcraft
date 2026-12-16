@@ -334,3 +334,24 @@ fn movie_encoder_uses_final_format_and_codec_options() {
     assert_eq!(module.format, OutputFormat::ProRes);
     assert_eq!(module.encoder, MovieEncoder::BuiltIn);
 }
+
+#[test]
+fn movie_encoder_requires_main10_for_managed_rec2100_output() {
+    use effectcraft_project::ColorSpace;
+    let (mut s, comps) = three_comps();
+    let args = json!({"comp":comps[0],"format":"hevc","encoder":"videotoolbox","profile":"main10","level":"auto"});
+    assert!(s.execute("renderQueue.add", args.clone()).is_err());
+    for space in [ColorSpace::Rec2100Pq, ColorSpace::Rec2100Hlg] {
+        s.edit("HDR output", None, |p, _| {
+            p.settings.working_space = Some(ColorSpace::Rec709);
+            p.settings.output_space = Some(space);
+            Ok(())
+        })
+        .unwrap();
+        s.execute("renderQueue.add", args.clone()).unwrap();
+        let id = s.project.render_queue.last().unwrap().id;
+        for change in [json!({"item":id,"profile":"main"}), json!({"item":id,"level":"4.1"})] {
+            assert!(s.execute("renderQueue.setOutputModule", change).is_err());
+        }
+    }
+}

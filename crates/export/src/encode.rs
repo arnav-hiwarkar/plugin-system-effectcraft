@@ -5,6 +5,8 @@
 #[cfg(target_os = "macos")]
 mod hardware;
 #[cfg(target_os = "macos")]
+mod main10;
+#[cfg(target_os = "macos")]
 mod native;
 mod svt;
 use effectcraft_project::render_queue::MovieEncoder;
@@ -77,6 +79,8 @@ pub(crate) struct Packet {
 pub(crate) enum Pixels {
     Rgba(Vec<u8>),
     Yuv420(Yuv420),
+    #[cfg(target_os = "macos")]
+    Main10(Result<main10::Planes>),
 }
 
 /// BT.709 limited-range 8-bit 4:2:0 planes ([`rgba_to_yuv420`], or Y then U and V from the
@@ -116,6 +120,10 @@ pub(crate) trait VideoEncoder: Send {
         None
     }
     fn encode(&mut self, rgba: &[u8], index: u64) -> Result<Vec<Packet>>;
+    #[cfg(target_os = "macos")]
+    fn encode_main10(&mut self, _planes: &main10::Planes, _index: u64) -> Result<Vec<Packet>> {
+        Err(enc("This encoder cannot take Main 10 samples"))
+    }
     /// Whether frames should come as [`Pixels::Yuv420`] (converted while other frames render).
     fn takes_yuv420(&self) -> bool {
         false
@@ -388,6 +396,10 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
         c => c,
     };
     let codes = output_codes(&job.project.settings, channels);
+    #[cfg(target_os = "macos")]
+    let main10 = job.output.encoder == MovieEncoder::VideoToolbox && fmt == OutputFormat::Hevc && job.project.settings.rec2100_output();
+    #[cfg(target_os = "macos")]
+    let codes = if main10 { Codes { matrix: 9, ..codes } } else { codes };
     let mut venc: Box<dyn VideoEncoder> = match job.output.encoder {
         MovieEncoder::SvtAv1 => Box::new(svt::Software::new(w, h, rate, job.output, codes)?),
         #[cfg(target_os = "macos")]
@@ -409,6 +421,10 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
     let batch = batch_size();
     let yuv = venc.takes_yuv420();
     let render = |_: u64, img: effectcraft_raster::Image| -> Pixels {
+        #[cfg(target_os = "macos")]
+        if main10 {
+            return Pixels::Main10(main10::planes(&img, comp.background, w as usize, h as usize));
+        }
         let px = job.pixels(&img, comp, channels, w, h);
         if yuv { Pixels::Yuv420(Yuv420::from_rgba(&px, w as usize, h as usize)) } else { Pixels::Rgba(px) }
     };
@@ -420,6 +436,8 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
         if gpu_yuv { job.h264_frames(comp, ks, w, h, |p| Pixels::Yuv420(Yuv420::Packed(p)), render) } else { job.frames(comp, ks, render).await }
     };
     let encode = |venc: &mut Box<dyn VideoEncoder>, px: &Pixels, index: u64| match px {
+        #[cfg(target_os = "macos")]
+        Pixels::Main10(p) => venc.encode_main10(p.as_ref().map_err(enc)?, index),
         Pixels::Rgba(rgba) => venc.encode(rgba, index),
         Pixels::Yuv420(planes) => venc.encode_yuv420(planes, index),
     };

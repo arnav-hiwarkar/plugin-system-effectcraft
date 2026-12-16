@@ -1391,10 +1391,18 @@ impl OutputModule {
         }
         m
     }
-    /// Our native HEVC session negotiates its own level and encodes 8-bit Main.
+    /// Without a project, assume the default SDR output when changing formats.
     /// H.264 ignores the HEVC/AV1 options retained when switching formats.
     pub fn videotoolbox_profile_supported(&self) -> bool {
-        self.format != OutputFormat::Hevc || (self.codec.profile == CodecProfile::Main && self.codec.level.is_none())
+        self.videotoolbox_for_output(false)
+    }
+    /// VideoToolbox negotiates its level. Rec. 2100 requires an explicit HEVC Main 10 profile.
+    pub fn videotoolbox_for_output(&self, rec2100: bool) -> bool {
+        if self.format != OutputFormat::Hevc {
+            return !rec2100;
+        }
+        let profile = if rec2100 { CodecProfile::Main10 } else { CodecProfile::Main };
+        self.codec.profile == profile && self.codec.level.is_none()
     }
     /// Change the format, keeping the output name but fixing its extension / frame-number token.
     pub fn set_format(&mut self, format: OutputFormat) {
