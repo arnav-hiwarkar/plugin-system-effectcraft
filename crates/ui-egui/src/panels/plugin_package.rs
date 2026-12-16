@@ -1027,9 +1027,15 @@ fn placement(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut E
         if on.offer.required.simulation {
             changed |= flag(app, ui, "fitMeshCollisions", "Fit collision spheres to mesh", &mut solids.fit_mesh_collisions);
             ui.label(tr(if solids.fit_mesh_collisions {
-                "Each sphere reaches the farthest vertex after stretch and variation. Flat or hollow meshes can bounce before touching. Links have no collision surface."
+                "Each sphere reaches the farthest vertex after stretch and variation. Links have no collision surface."
             } else {
-                "Collisions use package sizes and ignore the mesh, proportions and variation."
+                "Spheres use package sizes and ignore the mesh, proportions and variation."
+            }));
+            changed |= flag(app, ui, "meshFloor", "Use mesh for floor contact", &mut solids.mesh_floor);
+            ui.label(tr(if solids.mesh_floor {
+                "The lowest mesh vertex sets floor contact. Copies still collide as spheres. For camera placement, turn solids with the camera."
+            } else {
+                "Spheres set floor contact. Flat or stretched meshes can float or cross the floor."
             }));
         }
     } else {

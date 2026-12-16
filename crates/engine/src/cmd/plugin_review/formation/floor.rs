@@ -1,6 +1,25 @@
 use super::{EmbeddedMesh, Instance, Mat4, Pose, Simulation, SolidLook, Vec3};
 use effectcraft_render::three_d::adv::scene::model_to_layer;
 
+/// Maximum projection of a referenced vertex in units of native width.
+/// Project the floor normal into model space once per solid.
+pub(super) fn support(mesh: &EmbeddedMesh, look: &SolidLook, index: usize, angles: Vec3, down: Vec3, stopped: &dyn Fn() -> bool) -> Result<f64, &'static str> {
+    let scale = Vec3::from(look.scale(index).map(|v| v / 100.0));
+    let transform = Mat4::orientation(angles) * Mat4::scale(scale) * model_to_layer(1.0);
+    let axis = transform.transpose().apply_vec(down);
+    let mut reach = f64::NEG_INFINITY;
+    for chunk in mesh.triangles().chunks(128) {
+        if stopped() {
+            return Err("Preview cancelled.");
+        }
+        for &vertex in chunk.iter().flatten() {
+            let point = mesh.vertices()[usize::from(vertex)];
+            reach = reach.max(axis.dot(Vec3::from(point.map(f64::from))));
+        }
+    }
+    Ok(reach)
+}
+
 struct Contact {
     mesh: f64,
     sphere: f64,
@@ -27,19 +46,7 @@ pub(super) struct Inspection<'a> {
 
 impl Inspection<'_> {
     fn contact(&self, index: usize, body: &Instance, pose: &Pose, stopped: &dyn Fn() -> bool) -> Result<Contact, String> {
-        let scale = Vec3::from(self.look.scale(index).map(|v| v / 100.0));
-        let transform = Mat4::orientation(pose.angles) * Mat4::scale(scale) * model_to_layer(1.0);
-        let axis = transform.transpose().apply_vec(self.down);
-        let mut reach = f64::NEG_INFINITY;
-        for chunk in self.mesh.triangles().chunks(128) {
-            if stopped() {
-                return Err("Preview cancelled.".into());
-            }
-            for &vertex in chunk.iter().flatten() {
-                let point = self.mesh.vertices()[usize::from(vertex)];
-                reach = reach.max(axis.dot(Vec3::from(point.map(f64::from))));
-            }
-        }
+        let reach = support(self.mesh, self.look, index, pose.angles, self.down, stopped)?;
         let clearance = f64::from(self.simulation.floor) - f64::from(body.center[1]);
         let radius = 0.5 * (body.size * self.scales.map_or(1.0, |s| s[index]));
         Ok(Contact { mesh: (clearance - reach * f64::from(body.size)) * self.side, sphere: (clearance - f64::from(radius)) * self.side })
@@ -62,6 +69,10 @@ impl Inspection<'_> {
                 describe(contact.sphere),
                 describe(contact.mesh - contact.sphere)
             ));
+        }
+        if self.look.mesh_floor {
+            report.insert(1, format!("{penetration} penetrating · Mesh controls floor contact. Sphere readings show the body proxy only."));
+            return Ok(report);
         }
         let tip = if self.scales.is_none() {
             "Try Fit collision spheres to mesh for penetration. Check for early bounces afterward."

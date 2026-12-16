@@ -995,3 +995,50 @@ fn formation_floor_report_tracks_only_scrubbed_mesh_physics_without_editing() {
     assert_eq!(end[2], fitted[2]);
     assert!(std::sync::Arc::ptr_eq(&s.project, &before));
 }
+
+#[test]
+fn mesh_floor_uses_the_rotated_quad_with_either_pair_proxy() {
+    let mut s = mesh_session(4, true);
+    let before = s.project.clone();
+    let mut offer = s.plugin_layer_offer().unwrap();
+    offer.choose_mesh(format!("{QUAD}f 1 2 3 4\n").as_bytes()).unwrap();
+    let grant = s.plugin_layer_enable(&offer, true).unwrap();
+    let mut look = LayerLook::from_grant(&offer, &grant);
+    assert!(!look.solids.mesh_floor);
+    look.solids.mesh_floor = true;
+    look.solids.stretch = [2.0, 2.0, 1.0];
+    look.preview_pose = Some(0);
+    look.camera.face = false;
+    assert!(s.plugin_layer_preview(&grant, &look, 64).is_err());
+    look.camera.face = true;
+    for fitted in [false, true] {
+        look.solids.fit_mesh_collisions = fitted;
+        let report = s.plugin_layer_job(&grant, &look, 64).unwrap()(Default::default()).unwrap().report;
+        assert!(report[1].starts_with("0 penetrating · Mesh controls"));
+        assert!(report[3].starts_with("Mesh 02 · touch"), "{report:?}");
+    }
+    assert!(std::sync::Arc::ptr_eq(&before, &s.project));
+    s.plugin_layer_apply(grant, &look).unwrap();
+    assert!(s.undo());
+    assert_eq!(*s.project, *before);
+}
+
+#[test]
+fn mesh_floor_refuses_missing_inputs_and_an_intersecting_anchor() {
+    for (mesh, physics) in [(false, true), (true, false), (true, true)] {
+        let mut s = mesh_session(4, physics);
+        let before = s.project.clone();
+        let mut offer = s.plugin_layer_offer().unwrap();
+        if mesh {
+            // At the first solid's 15° pitch, both Y and Z contribute to support.
+            offer.choose_mesh(b"v 0 0 0\nv 0 1 0\nv 0 1 1\nv 0 0 1\nf 1 2 3 4\n").unwrap();
+        }
+        let grant = s.plugin_layer_enable(&offer, false).unwrap();
+        let mut look = LayerLook::from_grant(&offer, &grant);
+        look.solids.mesh_floor = true;
+        look.solids.stretch = [4.0; 3];
+        assert!(s.plugin_layer_preview(&grant, &look, 64).is_err());
+        assert!(s.plugin_layer_apply(grant, &look).is_err());
+        assert_eq!(*s.project, *before);
+    }
+}

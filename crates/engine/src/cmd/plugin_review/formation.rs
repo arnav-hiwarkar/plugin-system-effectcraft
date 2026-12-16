@@ -109,6 +109,7 @@ pub struct SolidLook {
     pub smoothness: u16,
     pub form: Form,
     pub fit_mesh_collisions: bool,
+    pub mesh_floor: bool,
     /// Ring tube thickness as a fraction of the ring's outer radius.
     pub tube: f32,
     /// Width, height and depth proportions, written as the solids' native Scale.
@@ -134,6 +135,7 @@ impl SolidLook {
         smoothness: 24,
         form: Form::Reviewed,
         fit_mesh_collisions: false,
+        mesh_floor: false,
         tube: 0.35,
         stretch: [1.0; 3],
         variation: 0.0,
@@ -334,13 +336,22 @@ impl Poses<'_> {
 /// The reviewed rows: the package's poses, or with physics the shared simulation over the same
 /// samples. A pose preview keeps one sample's row; a simulated pose still runs the simulation
 /// from its start, so it shows the same row Apply writes.
-fn rows(layout: &Formation, poses: &Poses, scales: Option<&[f32]>) -> Result<Vec<Instance>, String> {
+fn rows(layout: &Formation, poses: &Poses, scales: Option<&[f32]>, mesh_floor: Option<(&EmbeddedMesh, &SolidLook)>) -> Result<Vec<Instance>, String> {
     let Poses { field, simulation, pose: preview_pose, stopped } = *poses;
     let count = usize::from(layout.count);
     if let Some(simulation) = simulation {
-        let mut rows = match scales {
-            Some(scales) => simulation.poses_with_scales(layout, field, scales, stopped)?,
-            None => simulation.poses(layout, field, stopped)?,
+        let mut rows = if let Some((mesh, look)) = mesh_floor {
+            simulation.poses_with_floor_support(
+                layout,
+                field,
+                scales,
+                |index, body| floor::support(mesh, look, index, Vec3::from(body.angles.map(f64::from)), Vec3::from([0.0, 1.0, 0.0]), stopped),
+                stopped,
+            )?
+        } else if let Some(scales) = scales {
+            simulation.poses_with_scales(layout, field, scales, stopped)?
+        } else {
+            simulation.poses(layout, field, stopped)?
         };
         if rows.len() != Formation::SAMPLES * count {
             return Err("The simulated poses are incomplete.".into());
@@ -463,7 +474,18 @@ pub(super) fn insert(
     } else {
         None
     };
-    let rows = rows(layout, poses, scales.as_deref())?;
+    let mesh_floor = if solids.mesh_floor {
+        let mesh = mesh.filter(|_| poses.simulation.is_some()).ok_or("Mesh floor contact needs a reviewed OBJ and Formation physics.")?;
+        // A common rotation of geometry and floor preserves the support projection.
+        // A world-aligned solid under a moving camera would need time-varying support.
+        if camera.is_some_and(|track| !track.look.face) {
+            return Err("Enable Turn solids with the camera or disable mesh floor contact.".into());
+        }
+        Some((mesh, &solids))
+    } else {
+        None
+    };
+    let rows = rows(layout, poses, scales.as_deref(), mesh_floor)?;
     let row_samples = rows.len() / count;
     let camera_samples = camera.map_or(1, |c| c.frames.len());
     let samples = row_samples.max(camera_samples);
