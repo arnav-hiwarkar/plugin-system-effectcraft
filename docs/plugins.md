@@ -51,6 +51,12 @@ plugins, and still run. The bundled ScriptUI panels still open from the Window m
 
 Choose **Use Bundled Grade** or open a Grade file such as Harbor from **Effect → Plugin Package…**. Select an active unlocked layer in an unmanaged, sRGB or Rec. 709 SDR composition. Review the package, enable it for the layer, adjust contrast, saturation, strength or the creator's controls and wait for the private preview. Apply adds a Color Grading effect. The project retains its inline 17³ Input LUT. No external file is needed. The table clips out-of-range RGB. Wide gamut, linearized working spaces and HDR tone mapping are outside this profile.
 
+## Plugin Workspace
+
+**Effect → Plugin Package…** handles import and consent. After Enable, use **Window → Plugin Workspace** to show the active panel. Dock it beside another panel or float it. Switching tabs retains the grant while the target remains current. Closing the panel discards the private preview and grant. Reopening it requires a new review.
+
+Try **Chromapath** on one layer. Drag the curve handles on **Path**, position the point on **Tint**, then adjust the **Finish** dial. The corresponding numeric controls are also available. Search across tabs, clear the search to return, or reset the listed values. A package can request controls through the v16 adapter. It cannot create its own window, invoke commands or approve itself.
+
 ## Formation
 
 Open an **Advanced 3D** composition. Select one visible, unlocked layer that can
@@ -146,8 +152,9 @@ Round solids share one facet budget, 24 spheres at 64 segments. With more solids
 
 These native choices leave the package and its reviewed count unchanged:
 
-- **Geometry** keeps the package solid or makes each one a **Ring** (a torus, with **Ring
-  thickness**) or a flat **Card** (a plane).
+- **Geometry** keeps the package solid or chooses a cube, sphere, cylinder, cone, ring or card.
+  The package shape appears only once. A ring is a torus with adjustable thickness. A card is a plane.
+  Changing geometry recalculates the segment and facet budget before preview or Apply.
 - **Width**, **Height** and **Depth proportion** (0.25–4) stretch every solid through its
   Scale property.
 - **Variation** gives each solid its own size and proportions, repeatably for the same

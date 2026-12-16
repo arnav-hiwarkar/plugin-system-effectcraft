@@ -43,6 +43,7 @@ use egui::{Color32, vec2};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::dock::WorkspaceExt;
 use crate::i18n::tr;
 use crate::theme::Tokens;
 use crate::{Dialog, DialogAnswer, EffectcraftApp, FileDialog};
@@ -483,7 +484,12 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
     };
     let automated = blocked(app);
     let mut act: Option<Act> = None;
-    super::dialogs::modal_vertical(ctx, "Plugin Package", vec2(560.0, 640.0), t, |ui| {
+    let height = match &flow {
+        Flow::Choose { error: None } | Flow::Picking(_) => 205.0,
+        Flow::Choose { .. } => 300.0,
+        _ => 640.0,
+    };
+    super::dialogs::modal_vertical(ctx, "Plugin Package", vec2(560.0, height), t, |ui| {
         if automated {
             ui.disable();
         }
@@ -494,7 +500,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             }
             Flow::Choose { error } => {
                 ui.label(
-                    egui::RichText::new(tr("Choose a plugin package to review. Nothing in it runs until you enable it for one layer."))
+                    egui::RichText::new(tr("Choose a package to review its identity and permissions. It stays off until you enable it for the selection."))
                         .color(t.tab_text_active),
                 );
                 error.clone()
@@ -640,12 +646,17 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 }
                 Flow::Enabled(_) | Flow::Stale(_) => {}
             }
+            if !matches!(flow, Flow::Picking(_)) {
+                button(ui, "dialog.pluginPackage.choose", "Choose Package...", matches!(flow, Flow::Choose { .. }), true, Act::Choose);
+            }
             button(ui, "dialog.pluginPackage.cancel", "Cancel", false, true, Act::Cancel);
+            if matches!(flow, Flow::Picking(_)) {
+                return;
+            }
             button(ui, "dialog.pluginPackage.bundled", "Use Bundled Beacon", false, true, Act::Bundled);
             button(ui, "dialog.pluginPackage.drift", "Use Bundled Drift", false, true, Act::Drift);
             button(ui, "dialog.pluginPackage.formation", "Use Bundled Formation", false, true, Act::Formation);
             button(ui, "dialog.pluginPackage.grade", "Use Bundled Grade", false, true, Act::Grade);
-            button(ui, "dialog.pluginPackage.choose", "Choose Package...", false, true, Act::Choose);
         });
     });
     if automated {
