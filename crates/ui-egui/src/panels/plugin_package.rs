@@ -936,12 +936,13 @@ fn placement(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut E
     }
     ui.separator();
     let solids = &mut look.solids;
-    let current = if solids.form == Form::Reviewed { format!("{:?}", layout.shape) } else { tr(solids.form.label()).to_string() };
-    let r = egui::ComboBox::from_label(tr("Geometry")).selected_text(current).show_ui(ui, |ui| {
+    let geometry_label = |form: Form| {
+        if form == Form::Reviewed { format!("{} · {:?}", tr(form.label()), layout.shape) } else { tr(form.label()).to_string() }
+    };
+    let r = egui::ComboBox::from_label(tr("Geometry")).selected_text(geometry_label(solids.form)).show_ui(ui, |ui| {
         let mut picked = false;
-        for form in Form::ALL {
-            let label = if form == Form::Reviewed { format!("{:?}", layout.shape) } else { tr(form.label()).to_string() };
-            picked |= ui.selectable_value(&mut solids.form, form, label).changed();
+        for form in Form::choices(layout.shape) {
+            picked |= ui.selectable_value(&mut solids.form, form, geometry_label(form)).changed();
         }
         picked
     });
@@ -1051,7 +1052,7 @@ fn controls(app: &mut EffectcraftApp, ui: &mut egui::Ui, look: &mut LayerLook) -
         return changed;
     }
     if let Settings::Formation(layout) = &mut look.settings {
-        ui.label(format!("{} {:?} · {}", layout.count, layout.shape, tr("editable 3D layers")));
+        ui.label(format!("{} {}", layout.count, tr("editable 3D layers")));
         let mut changed = ui.add(egui::Slider::new(&mut layout.size, 0.005..=0.5).text(tr("Size"))).changed();
         changed |= ui.add(egui::Slider::new(&mut layout.spread, 0.0..=1.0).text(tr("Spread"))).changed();
         changed |= ui.add(egui::Slider::new(&mut layout.depth, 0.0..=1.0).text(tr("Depth"))).changed();

@@ -275,11 +275,22 @@ fn formation_geometry_varies_natively_within_its_budgets() {
     let comp = s.active_comp().unwrap();
     let rings: Vec<_> = comp.layers.iter().filter(|l| matches!(l.source, LayerSource::Primitive { kind: PrimitiveKind::Torus })).collect();
     assert!(rings.len() > 1, "every solid became a ring");
+    let expected = rings.len();
     let scales: Vec<_> = rings.iter().map(|l| l.props.prop("transform/scale").unwrap().value.clone()).collect();
     assert!(scales.windows(2).any(|w| w[0] != w[1]), "variation gives solids their own proportions");
     assert!(rings.iter().all(|l| l.props.prop("transform/scale").unwrap().keys.is_empty()), "variation adds no keys");
     assert!(s.undo());
     assert!(s.active_comp().unwrap().layers.iter().all(|l| !matches!(l.source, LayerSource::Primitive { .. })));
+
+    s.state.selected_layers = vec![LayerId(lid)];
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let mut look = LayerLook::from_grant(&offer, &grant);
+    look.solids.form = Form::Solid(Solid::Cone);
+    s.plugin_layer_apply(grant, &look).unwrap();
+    let cones = s.active_comp().unwrap().layers.iter().filter(|l| matches!(l.source, LayerSource::Primitive { kind: PrimitiveKind::Cone })).count();
+    assert_eq!(cones, expected);
+    assert!(s.undo());
 
     let round = SolidLook::DEFAULT;
     assert!(round.max_smoothness(Solid::Sphere, Formation::LIMIT) < round.max_smoothness(Solid::Sphere, 24), "more solids get fewer facets each");

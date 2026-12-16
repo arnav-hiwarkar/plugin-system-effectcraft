@@ -14,29 +14,37 @@ pub(super) struct Placement {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
     Reviewed,
+    Solid(Solid),
     Ring,
     Card,
 }
 
 impl Form {
-    pub const ALL: [Self; 3] = [Self::Reviewed, Self::Ring, Self::Card];
+    pub fn choices(reviewed: Solid) -> impl Iterator<Item = Self> {
+        std::iter::once(Self::Reviewed).chain(Solid::ALL.into_iter().filter(move |shape| *shape != reviewed).map(Self::Solid)).chain([Self::Ring, Self::Card])
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Form::Reviewed => "Package solid",
+            Form::Solid(shape) => self.kind(shape).label(),
             Form::Ring => "Ring",
             Form::Card => "Card",
         }
     }
 
     fn kind(self, shape: Solid) -> PrimitiveKind {
-        match (self, shape) {
-            (Form::Ring, _) => PrimitiveKind::Torus,
-            (Form::Card, _) => PrimitiveKind::Plane,
-            (Form::Reviewed, Solid::Cube) => PrimitiveKind::Cube,
-            (Form::Reviewed, Solid::Sphere) => PrimitiveKind::Sphere,
-            (Form::Reviewed, Solid::Cylinder) => PrimitiveKind::Cylinder,
-            (Form::Reviewed, Solid::Cone) => PrimitiveKind::Cone,
+        let shape = match self {
+            Form::Ring => return PrimitiveKind::Torus,
+            Form::Card => return PrimitiveKind::Plane,
+            Form::Reviewed => shape,
+            Form::Solid(other) => other,
+        };
+        match shape {
+            Solid::Cube => PrimitiveKind::Cube,
+            Solid::Sphere => PrimitiveKind::Sphere,
+            Solid::Cylinder => PrimitiveKind::Cylinder,
+            Solid::Cone => PrimitiveKind::Cone,
         }
     }
 }
