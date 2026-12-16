@@ -1,10 +1,10 @@
 //! Native persistence and working-space conversion for a reviewed linear optical stack.
-use crate::{Buf, EffectCtx, EffectSpec, Params, num, p, pct};
+use crate::{Buf, EffectCtx, EffectSpec, Params, col, num, p, pct, slider};
 pub use craft_plugin_lab::optics::Comparison;
 use craft_plugin_lab::optics::{Primaries, Stack};
 use effectcraft_color::ColorSpace;
 use effectcraft_keyframe::Value;
-use effectcraft_project::ParamUi;
+use effectcraft_project::{ParamUi, PropGroup, Property, build::Ids};
 use effectcraft_raster::Px;
 use rayon::prelude::*;
 
@@ -32,13 +32,64 @@ pub(crate) fn spec() -> EffectSpec {
     }
 }
 
+/// Add native keyframable controls only for light passes in the reviewed stack.
+/// Pass numbers follow the full optical stack, including non-glow operations.
+pub fn add_light_controls(group: &mut PropGroup, ids: &mut Ids<'_>, stack: &Stack) {
+    for (index, pass) in stack.passes().iter().enumerate() {
+        let Some(light) = pass.glow() else { continue };
+        let n = index + 1;
+        let mut add = |key: &str, label: &str, initial: Value, ui| {
+            let prop = Property::new(ids.alloc(), &format!("glow{n}{key}"), &format!("Glow {n} · {label}"), initial).with_ui(ui);
+            group.children.push(prop.into());
+        };
+        add("Gain", "Gain", num(f64::from(light.gain)), slider(0., 8., 0., 4., 3));
+        add("Radius", "Radius", num(f64::from(light.radius)), slider(1., 96., 1., 96., 0));
+        add("Threshold", "Threshold", num(f64::from(light.threshold)), slider(0., 16., 0., 2., 3));
+        add("Knee", "Soft knee", num(f64::from(light.knee)), slider(0., 4., 0., 1., 3));
+        let [r, g, b] = light.tint.map(f64::from);
+        add("Tint", "Tint", col(r, g, b), ParamUi::Color);
+    }
+}
+
+fn animate_light(stack: &mut Stack, params: &Params) -> Result<(), &'static str> {
+    for index in 0..stack.passes().len() {
+        let Some(mut light) = stack.passes()[index].glow() else { continue };
+        let n = index + 1;
+        let key = format!("glow{n}Gain");
+        if params.get(&key).is_none() {
+            continue;
+        }
+        let read = |suffix: &str, min: f64, max: f64| {
+            let Some(Value::Scalar(value)) = params.get(&format!("glow{n}{suffix}")) else {
+                return Err("Missing native glow control.");
+            };
+            if !value.is_finite() {
+                return Err("Glow controls must be finite.");
+            }
+            Ok(value.clamp(min, max))
+        };
+        light.gain = read("Gain", 0., 8.)? as f32;
+        light.radius = read("Radius", 1., 96.)?.round() as u8;
+        light.threshold = read("Threshold", 0., 16.)? as f32;
+        light.knee = read("Knee", 0., 4.)? as f32;
+        let Some(Value::Color([r, g, b, _])) = params.get(&format!("glow{n}Tint")) else {
+            return Err("Missing native glow tint.");
+        };
+        light.tint = [*r, *g, *b].map(|v| v.clamp(0., 1.) as f32);
+        stack.set_glow(index, light)?;
+    }
+    Ok(())
+}
+
 fn parse(params: &Params) -> Result<Stack, &'static str> {
     let data = params.s("stack");
     if data.len() > 4096 {
         return Err("The saved optical stack is too large.");
     }
     let stack: Stack = serde_json::from_str(data).map_err(|_| "Cannot read the saved optical stack.")?;
-    stack.with_strength((params.f("mix") / 100.0).clamp(0.0, 1.0) as f32)
+    let mut stack = stack.with_strength((params.f("mix") / 100.0).clamp(0.0, 1.0) as f32)?;
+    animate_light(&mut stack, params)?;
+    Ok(stack)
 }
 
 pub(crate) fn warning(params: &Params) -> Option<String> {

@@ -336,6 +336,10 @@ Whole-layer Motion uses unparented 2D layers. A 3D Position would require a came
 
 Open **Effect → Plugin Package…** on one visible unlocked layer. Choose a spatial Grade such as Afterlight or Chisel. Review the neighboring-pixel read before enabling. An adjustment layer would read other layers, so choose an ordinary layer. The built-in pipeline accepts supported working primaries up to 9,437,184 pixels per input. OCIO and ACES2065-1 require another working space.
 
+After Apply, open **Effect Controls → Optical Stack**. New Bloom, Soft Glow and Diffusion passes each have five native controls. **Gain** adjusts the light, **Radius** spans 1–96 source pixels, **Threshold** and **Soft knee** select highlights, and **Tint** controls the color. Keyframe them the same way as Strength. Radius rounds to whole pixels. The number in **Glow 3** is the pass position, so a stack starting with two non-glow operations starts its glow controls at 3. Each pass keeps its reviewed kernel and response. Existing saved stacks with only Strength keep their original appearance. To get the new controls on an older project, review the package again on a layer without the old effect.
+
+For a 3D mesh, the [Formation floor inspector](formation-floor.md) shows the difference between the actual geometry and the contact sphere in a private pose preview.
+
 The v15 adapter accepts API 1.35 gradient contours. **TraceLight** follows luminance. **Cutline** follows alpha and adds a halo. **NeonWeave** combines smoothing, isolated edges and two diffusion passes. Set three colors and direction in Studio. After enabling in the editor, adjust gain, threshold and softness. Select a non-adjustment layer with transparent areas for Cutline. A solid has no internal alpha edge. The original alpha footprint stays fixed.
 
 The v14 adapter accepts API 1.34 Lens and Grain. Try **Porthole** for barrel distortion and colored fringes or **Glasshouse** for a four-pass CRT look. The lens samples within this layer and keeps each output pixel’s original alpha. **SilverDust** and **Darkroom** use a fixed seed, so the grain stays still across frames. Check the fine pattern at full resolution.

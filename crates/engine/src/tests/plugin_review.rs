@@ -663,6 +663,17 @@ fn review_optics(version: u8) {
     assert!(render(&s) == preview);
     let reopened = reopen_reviewed_project(&mut s);
     assert!(render(&reopened) == preview);
+    if version == 4 {
+        for (time, value) in [(0., 0.), (1., 1.2)] {
+            s.execute("prop.addKey", json!({"layer":lid, "path":"effects/#1/glow1Gain","time":time,"value":value})).unwrap();
+        }
+        let dark = render(&s);
+        assert!(dark != preview);
+        let saved = reopen_reviewed_project(&mut s);
+        assert!(render(&saved) == dark);
+        let end = saved.active_comp().unwrap().frame_rate.tick_of(24);
+        assert!(saved.render_rgba8(comp, end, 0).unwrap().2 == preview);
+    }
 }
 
 #[test]

@@ -465,6 +465,7 @@ fn add_effect(project: &mut Project, target: &LayerTarget, look: &LayerLook, pro
         let json = serde_json::to_string(stack).map_err(|e| e.to_string())?;
         g.prop_mut("stack").ok_or("Missing optical passes.")?.value = Param::Str(json);
         g.prop_mut("mix").ok_or("Missing optical strength.")?.value = Param::Scalar(f64::from(stack.strength()) * 100.0);
+        effectcraft_effects::optics::add_light_controls(&mut g, &mut Ids(&mut next), stack);
     } else if let Settings::Grade { .. } = look.settings {
         let text = program.grade()?.cube();
         g.prop_mut("basicCorrection/inputLut").ok_or("Missing Input LUT.")?.value = Param::Enum(1);
