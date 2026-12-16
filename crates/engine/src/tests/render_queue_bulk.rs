@@ -308,3 +308,29 @@ fn movie_encoder_roundtrips_and_cannot_follow_an_incompatible_format() {
         assert!(serde_json::to_value(saved).unwrap().get("encoder").is_none());
     }
 }
+
+#[test]
+fn movie_encoder_uses_final_format_and_codec_options() {
+    use effectcraft_project::render_queue::{CodecProfile, MovieEncoder};
+    let (mut s, comps) = three_comps();
+    s.execute("renderQueue.add", json!({"comp":comps[0],"format":"h264","encoder":"videotoolbox","level":"4.1"})).unwrap();
+    let id = s.project.render_queue[0].id;
+    assert_eq!(s.project.render_queue[0].output.codec.level, Some(41));
+    let set = "renderQueue.setOutputModule";
+    s.execute(set, json!({"item":id,"format":"hevc","profile":"main","level":"auto"})).unwrap();
+    let module = &s.project.render_queue[0].output;
+    assert_eq!(module.format, OutputFormat::Hevc);
+    assert_eq!(module.encoder, MovieEncoder::VideoToolbox);
+    assert_eq!(module.codec.level, None);
+    // Simulate an older project whose saved settings could never be encoded.
+    s.edit("Legacy settings", None, |p, _| {
+        p.render_queue[0].output.codec.profile = CodecProfile::Main10;
+        Ok(())
+    })
+    .unwrap();
+    assert!(s.execute(set, json!({"item":id,"output":"out.mov","encoder":"videotoolbox"})).is_err());
+    s.execute(set, json!({"item":id,"output":"out.mov"})).unwrap();
+    let module = &s.project.render_queue[0].output;
+    assert_eq!(module.format, OutputFormat::ProRes);
+    assert_eq!(module.encoder, MovieEncoder::BuiltIn);
+}

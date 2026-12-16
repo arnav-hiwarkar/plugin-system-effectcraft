@@ -378,24 +378,9 @@ fn apply_output(om: &mut OutputModule, templates: &RenderTemplates, roi: Option<
         let f = OutputFormat::from_name(f).ok_or_else(|| bad(cmd, FORMATS))?;
         om.set_format(f);
     }
-    if let Some(value) = p.get("encoder") {
-        use effectcraft_project::render_queue::MovieEncoder;
-        om.encoder = match value.as_str() {
-            Some("builtin" | "builtIn") => MovieEncoder::BuiltIn,
-            Some("svt-av1" | "svtAv1") => MovieEncoder::SvtAv1,
-            Some("videotoolbox" | "videoToolbox") => MovieEncoder::VideoToolbox,
-            _ => return Err(bad(cmd, "encoder: builtin|svt-av1|videotoolbox")),
-        };
-        if !om.encoder.supports(om.format) {
-            return Err(bad(cmd, "Use SVT-AV1 with AV1 MP4 or VideoToolbox with H.264 or HEVC MP4."));
-        }
-    }
     // Before Channels: the WebM codec decides whether alpha can be written, so an explicit
     // `channels: rgba` with `webmCodec: av1` is refused rather than dropped (#166).
     any |= apply_codec_options(om, p, cmd)?;
-    if om.encoder == effectcraft_project::render_queue::MovieEncoder::VideoToolbox && !om.videotoolbox_profile_supported() {
-        return Err(bad(cmd, "VideoToolbox requires HEVC Main with Level Auto. Choose Built-in for Main 10 or a fixed level."));
-    }
     apply_channels_and_alpha(om, p, cmd)?;
     if let Some(q) = f_p(p, "quality") {
         om.quality = q.clamp(1.0, 100.0) as u8;
@@ -470,6 +455,7 @@ fn apply_output(om: &mut OutputModule, templates: &RenderTemplates, roi: Option<
         // The format's extension exactly once (`Comp 2.mov.mov` → `Comp 2.mov`).
         om.output = om.format.with_extension(&om.output);
     }
+    apply_encoder(om, &before, p, cmd)?;
     if *om != before {
         // Output To alone doesn't make the module custom.
         let mut o = om.clone();
@@ -480,6 +466,33 @@ fn apply_output(om: &mut OutputModule, templates: &RenderTemplates, roi: Option<
         any = true;
     }
     Ok(any)
+}
+
+/// A path can imply a different format, and codec overrides can make an inherited
+/// encoder usable again. Decide once, after both have been resolved.
+fn apply_encoder(om: &mut OutputModule, before: &OutputModule, p: &Value, cmd: &str) -> Result<()> {
+    use effectcraft_project::render_queue::MovieEncoder;
+    if let Some(value) = p.get("encoder") {
+        om.encoder = match value.as_str() {
+            Some("builtin" | "builtIn") => MovieEncoder::BuiltIn,
+            Some("svt-av1" | "svtAv1") => MovieEncoder::SvtAv1,
+            Some("videotoolbox" | "videoToolbox") => MovieEncoder::VideoToolbox,
+            _ => return Err(bad(cmd, "encoder: builtin|svt-av1|videotoolbox")),
+        };
+        if !om.encoder.supports(om.format) {
+            return Err(bad(cmd, "Use SVT-AV1 with AV1 MP4 or VideoToolbox with H.264 or HEVC MP4."));
+        }
+    } else if before.format != om.format {
+        if before.encoder.supports(om.format) && (before.encoder != MovieEncoder::VideoToolbox || om.videotoolbox_profile_supported()) {
+            om.encoder = before.encoder;
+        } else {
+            om.encoder = MovieEncoder::BuiltIn;
+        }
+    }
+    if om.encoder == MovieEncoder::VideoToolbox && !om.videotoolbox_profile_supported() {
+        return Err(bad(cmd, "VideoToolbox requires HEVC Main with Level Auto. Choose Built-in for Main 10 or a fixed level."));
+    }
+    Ok(())
 }
 
 /// HEVC / AV1 codec options, the WebM video codec and the Opus audio options.
