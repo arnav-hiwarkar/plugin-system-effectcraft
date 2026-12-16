@@ -424,9 +424,15 @@ build real projects through these interfaces; they are worked examples of everyt
   or fewer than three frames in the first nonempty batch. Otherwise it warms up on one
   frame and times up to three more. If the GPU sample predicts at most half a second
   of rendering left, the log says the CPU comparison was skipped. Otherwise Auto tries
-  the same frames on the CPU under the job's concurrency limits. It chooses CPU when
-  its measured time per frame is over 15% lower or the GPU stops working. The chosen
-  frames are reused and the first output module sets the compositor for the item.
+  the CPU under the job's concurrency limits. With three matching timed frames it
+  chooses CPU when its time per frame is over 10% lower. With a direct video or
+  image sequence layer, it times adjacent sets so the CPU does not get the GPU's
+  decoded frames for free. A decoded source needs five frames in the first batch
+  for that comparison (one warm-up, two fresh frames per compositor). Smaller
+  batches keep the project's renderer. Adjacent sets and shorter matched samples
+  keep a 15% margin.
+  Device loss falls back to CPU. The chosen frames are reused and the first output
+  module sets the compositor for the item.
 
   These timings include conversion on the direct 4:2:0 path and exclude encoding.
   A static opening, cached footage or later changes in effects can skew the estimate.

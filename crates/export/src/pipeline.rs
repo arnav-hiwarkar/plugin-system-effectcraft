@@ -94,6 +94,37 @@ const PROBE_MIN_JOB: u64 = 12;
 
 const MOVIE_SAMPLES: usize = 3;
 
+fn direct_decode(project: &Project, comp: &Comp) -> bool {
+    use effectcraft_project::{FootageKind, ItemKind, LayerSource};
+    comp.layers.iter().any(|layer| {
+        layer.switches.video
+            && matches!(layer.source, LayerSource::Footage { item }
+                if matches!(project.item(item).map(|i| &i.kind), Some(ItemKind::Footage(f))
+                    if matches!(f.kind, FootageKind::Video | FootageKind::Sequence)))
+    })
+}
+
+fn movie_samples(pending: &[u64], decode: bool) -> (&[u64], &[u64]) {
+    if decode {
+        let (gpu, cpu) = pending.split_at(MOVIE_SAMPLES.min(pending.len() / 2));
+        (gpu, &cpu[..cpu.len().min(PROBE_CPU_FRAMES)])
+    } else {
+        let sample = &pending[..pending.len().min(MOVIE_SAMPLES)];
+        (sample, sample)
+    }
+}
+
+fn enough_samples(pending: usize, decode: bool) -> bool {
+    pending >= if decode { 4 } else { 2 }
+}
+
+fn sampled_renderer(gpu: Option<f64>, cpu: f64, matched_movie: bool) -> crate::JobRenderer {
+    if matched_movie && gpu.is_some_and(|ms| ms.is_finite() && cpu.is_finite() && cpu < ms * 0.9) {
+        return crate::JobRenderer::Cpu;
+    }
+    pick_renderer(gpu, Some(cpu))
+}
+
 fn movie_gpu_finish(gpu_ms: f64, remaining: u64) -> bool {
     gpu_ms > 0.0 && gpu_ms * remaining as f64 <= 500.0
 }
@@ -704,19 +735,23 @@ impl<'a> Cx<'a> {
         // A resumed sequence can have only one or two missing frames in its first batch.
         // Settle before emitting them: measuring a later batch could otherwise switch to the
         // CPU after GPU pixels have already been written, including across output modules.
-        if pending.len() < 2 {
+        let movie = self.job.output.format.is_movie();
+        let decode = movie && self.comp().is_some_and(|comp| direct_decode(&self.project, comp));
+        if !enough_samples(pending.len(), decode) {
             self.decide(Choice {
                 renderer: crate::JobRenderer::Gpu,
                 gpu_ms: None,
                 cpu_ms: None,
-                why: "the project's renderer (too few pending frames to measure)",
+                why: if decode {
+                    "the project's renderer (need two fresh frames per compositor after warm-up)"
+                } else {
+                    "the project's renderer (too few pending frames to measure)"
+                },
             });
             return vec![];
         }
-        let movie = self.job.output.format.is_movie();
         let (gpu_ks, cpu_ks) = if movie {
-            let sample = &pending[..pending.len().min(MOVIE_SAMPLES)];
-            (sample, sample)
+            movie_samples(pending, decode)
         } else {
             let (gpu, rest) = pending.split_at(PROBE_FRAMES.min(pending.len() / 2));
             (gpu, &rest[..rest.len().min(PROBE_CPU_FRAMES)])
@@ -753,7 +788,7 @@ impl<'a> Cx<'a> {
         let (cpu, cpu_ms) = timed(crate::JobRenderer::Cpu, cpu_ks);
         // A GPU that stopped meanwhile rendered its frames on the CPU: it is no choice.
         let gpu_ms = self.job.accel.is_some_and(|a| a.available()).then_some(gpu_ms);
-        let renderer = pick_renderer(gpu_ms, Some(cpu_ms));
+        let renderer = sampled_renderer(gpu_ms, cpu_ms, movie && !decode && gpu_ks.len() == MOVIE_SAMPLES);
         // The per-frame log keeps the kept frames' times only.
         if let Some(ft) = &self.frame_times {
             let mut v = ft.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -762,7 +797,8 @@ impl<'a> Cx<'a> {
                 v.drain(a..b);
             }
         }
-        self.decide(Choice { renderer, gpu_ms, cpu_ms: Some(cpu_ms), why: "measured on the first frames" });
+        let why = if decode { "measured on adjacent frames to avoid reusing decoded pictures" } else { "measured on the first frames" };
+        self.decide(Choice { renderer, gpu_ms, cpu_ms: Some(cpu_ms), why });
         if renderer == crate::JobRenderer::Gpu { gpu } else { cpu }
     }
 
@@ -1803,6 +1839,27 @@ mod tests {
         assert!(run(false, Some(&accel), Backend::Gpu).contains("disabled by project settings"));
         assert!(run(true, None, Backend::Gpu).contains("no GPU compositor"));
         assert!(run(true, Some(&dead), Backend::Gpu).contains("unavailable at the start"));
+    }
+
+    #[test]
+    fn movie_probe_avoids_warm_decoder_hits_and_keeps_the_margin_for_unmatched_samples() {
+        use crate::JobRenderer::{Cpu, Gpu};
+        let keys = [1, 3, 4, 6, 10, 12, 16];
+        assert!(enough_samples(2, false));
+        assert!(!enough_samples(3, true));
+        assert!(enough_samples(4, true));
+        for n in 2..=keys.len() {
+            let (gpu, cpu) = movie_samples(&keys[..n], true);
+            assert!(!gpu.is_empty() && !cpu.is_empty());
+            assert!(gpu.last() < cpu.first());
+            assert_eq!([gpu, cpu].concat(), keys[..n]);
+            let (gpu, cpu) = movie_samples(&keys[..n], false);
+            assert_eq!(gpu, cpu);
+        }
+        assert_eq!(sampled_renderer(Some(100.), 88., true), Cpu);
+        assert_eq!(sampled_renderer(Some(100.), 88., false), Gpu);
+        assert_eq!(sampled_renderer(Some(100.), 90., true), Gpu);
+        assert_eq!(sampled_renderer(None, 90., true), Cpu);
     }
 
     #[test]
