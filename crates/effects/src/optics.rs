@@ -96,6 +96,53 @@ pub(crate) fn warning(params: &Params) -> Option<String> {
     parse(params).err().map(str::to_owned)
 }
 
+/// Native renderer-owned reuse. The caller supplies a key for every input except Strength.
+pub trait OpticalPlanes: Sync {
+    fn lookup(&self, key: u64) -> Option<std::sync::Arc<Buf>>;
+    fn retain(&self, key: u64, result: std::sync::Arc<Buf>);
+}
+
+fn mixed_plane(ctx: &EffectCtx, source: &Buf, stack: &Stack, primaries: Primaries, space: ColorSpace) -> Option<Result<Vec<Px>, &'static str>> {
+    let host = ctx.env.host?;
+    if stack.strength() == 1. || host.optical_comparison().is_some() || source.img.data.len() < PARALLEL_PIXELS {
+        return None;
+    }
+    let full = stack.clone().with_strength(1.).ok()?;
+    let (cache, key) = host.optical_slot(source, &serde_json::to_string(&full).ok()?)?;
+    let stopped = || host.render_stopped();
+    let image = &source.img;
+    let width = image.width as usize;
+    let run = || {
+        let mut original = Vec::new();
+        original.try_reserve_exact(image.data.len()).map_err(|_| "Insufficient optical frame memory.")?;
+        original.extend_from_slice(&image.data);
+        if !ctx.env.working_linear {
+            convert(&mut original, width, stopped, |p| crate::beacon::decode(space, p))?;
+        }
+        let found = cache.lookup(key).filter(|b| b.img.width == image.width && b.img.height == image.height);
+        let missing = found.is_none();
+        let full_plane = if let Some(hit) = found {
+            hit
+        } else {
+            let data = full.render_indexed_checked([width, image.height as usize], source.scale as f32, primaries, |i| original[i], stopped, None)?;
+            std::sync::Arc::new(Buf {
+                img: effectcraft_raster::Image { width: image.width, height: image.height, data },
+                offset: source.offset,
+                scale: source.scale,
+            })
+        };
+        stack.mix_rendered(&mut original, &full_plane.img.data, stopped)?;
+        if !ctx.env.working_linear {
+            convert(&mut original, width, stopped, |p| crate::beacon::encode(space, p))?;
+        }
+        if missing && !stopped() {
+            cache.retain(key, full_plane);
+        }
+        Ok(original)
+    };
+    Some(run())
+}
+
 fn render(ctx: &EffectCtx, mut b: Buf) -> Buf {
     let host = ctx.env.host;
     let draw = || -> Result<Option<Vec<[f32; 4]>>, &'static str> {
@@ -126,6 +173,9 @@ fn render(ctx: &EffectCtx, mut b: Buf) -> Buf {
         }
         if stopped() {
             return Err("Optical render cancelled.");
+        }
+        if let Some(result) = mixed_plane(ctx, &b, &stack, primaries, space) {
+            return result.map(Some);
         }
         if ctx.env.working_linear {
             return stack.render_indexed_checked(size, scale, primaries, |i| input[i], stopped, comparison).map(Some);

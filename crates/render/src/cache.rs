@@ -1107,6 +1107,17 @@ pub fn styles_key(ctx: &EvalCtx, layer: &Layer, content_key: u64) -> u64 {
     h.finish()
 }
 
+impl effectcraft_effects::optics::OpticalPlanes for LayerCache {
+    fn lookup(&self, key: u64) -> Option<Arc<Buf>> {
+        self.kept(key, true).map(|(buf, _)| buf)
+    }
+    fn retain(&self, key: u64, result: Arc<Buf>) {
+        if !self.gated() {
+            self.insert_mem(key, result, Arc::new(ReadFiles::default()), None);
+        }
+    }
+}
+
 /// A sub-key of `key` (styled layer passes, flattened buffer).
 pub fn derive(key: u64, i: u64) -> u64 {
     let mut h = KeyHasher(key);

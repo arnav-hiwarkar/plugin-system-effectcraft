@@ -1738,7 +1738,7 @@ impl<'a> Renderer<'a> {
     /// had already fallen behind this one (the part-read footage filter of #3271 and the content
     /// key were added here only — today neither changes the answer, since `whole_raster` turns
     /// the footage filter off and the content key keeps every key `input_key` gives).
-    fn whole_layer_input_key(&self, ctx: &EvalCtx, layer: &Layer, effects: usize) -> Option<u64> {
+    pub(crate) fn whole_layer_input_key(&self, ctx: &EvalCtx, layer: &Layer, effects: usize) -> Option<u64> {
         let key = self.cache.and_then(|_| cache::input_key(ctx, layer, self.raster_scale(ctx, layer), self.opts.draft, self.mb_on(ctx, layer), effects));
         // (a footage layer read in part is never kept under a whole layer's key, #3271)
         let key = key.filter(|_| !self.reads_footage_rows(ctx, layer));

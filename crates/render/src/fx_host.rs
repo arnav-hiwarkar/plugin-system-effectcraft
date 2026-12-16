@@ -63,6 +63,43 @@ impl EffectHost for FxHost<'_, '_, '_> {
     fn render_stopped(&self) -> bool {
         self.r.footage.called_off()
     }
+    fn optical_slot(&self, input: &Buf, plan: &str) -> Option<(&dyn effectcraft_effects::optics::OpticalPlanes, u64)> {
+        use effectcraft_project::GroupKind;
+        use std::hash::{Hash, Hasher};
+        let cache = self.r.cache_to_keep()?;
+        let LayerSource::Solid { item } = self.layer.source else { return None };
+        if self.r.reviewed_effect.is_some()
+            || self.r.accel.is_some()
+            || self.layer.switches.three_d
+            || self.ctx.project.item(item)?.proxy.is_some()
+            || input.img.data.len() * std::mem::size_of::<effectcraft_raster::Px>() > cache.budget() / 4
+        {
+            return None;
+        }
+        for group in self.layer.effects()?.groups().take(self.index) {
+            let GroupKind::Effect { effect } = &group.kind else { return None };
+            if !matches!(
+                effect.as_str(),
+                "ec.generate.gradientramp" | "ec.generate.checkerboard" | "ec.generate.fourcolor" | "ec.generate.grid" | "ec.generate.circle"
+            ) {
+                return None;
+            }
+        }
+        let mut expression = false;
+        self.layer.props.walk("", &mut |_, p| expression |= p.has_expression());
+        if expression {
+            return None;
+        }
+        let input_key = self.r.whole_layer_input_key(self.ctx, self.layer, self.index)?;
+        let mut key = std::collections::hash_map::DefaultHasher::new();
+        "optical linear output v1".hash(&mut key);
+        input_key.hash(&mut key);
+        plan.hash(&mut key);
+        input.scale.to_bits().hash(&mut key);
+        input.offset.map(f64::to_bits).hash(&mut key);
+        (input.img.width, input.img.height).hash(&mut key);
+        Some((cache, key.finish()))
+    }
     fn optical_comparison(&self) -> Option<&effectcraft_effects::optics::Comparison> {
         let review = self.r.reviewed_effect?;
         let comparison = review.comparison?;

@@ -588,7 +588,7 @@ fn simulated_formation_is_private_until_baked_and_reopens_as_native_tracks() {
 
 #[test]
 fn reviewed_optics_preserves_pixels_across_preview_redo_and_reopen() {
-    for version in [1, 4, 5, 6] {
+    for version in [1, 4, 5, 6, 7] {
         review_optics(version);
     }
 }
@@ -610,7 +610,9 @@ fn review_optics(version: u8) {
     let mut recipe = Recipe::new("org.example.optics", [1, 0, 0], Settings::Grade { contrast: 1.0, saturation: 1.0, strength: 0.75 }).unwrap();
     recipe.optics = Some(Optics {
         version,
-        passes: if version == 6 {
+        passes: if version == 7 {
+            vec![Pass::Aperture { radius: 8, threshold: 0.1, knee: 0.01, gain: 1.2, tint: [1.0, 0.75, 0.3], blades: 5, angle: 23., aspect: 0.7 }]
+        } else if version == 6 {
             vec![
                 Pass::Contour {
                     threshold: 0.05,
@@ -663,7 +665,7 @@ fn review_optics(version: u8) {
     assert!(render(&s) == preview);
     let reopened = reopen_reviewed_project(&mut s);
     assert!(render(&reopened) == preview);
-    if version == 4 {
+    if version == 4 || version == 7 {
         for (time, value) in [(0., 0.), (1., 1.2)] {
             s.execute("prop.addKey", json!({"layer":lid, "path":"effects/#1/glow1Gain","time":time,"value":value})).unwrap();
         }
@@ -1041,4 +1043,52 @@ fn mesh_floor_refuses_missing_inputs_and_an_intersecting_anchor() {
         assert!(s.plugin_layer_apply(grant, &look).is_err());
         assert_eq!(*s.project, *before);
     }
+}
+
+#[test]
+fn optical_strength_reuses_linear_passes_without_freezing_gain_or_timing() {
+    use craft_plugin_review::{
+        Settings,
+        recipe::{
+            Recipe,
+            optics::{Optics, Pass},
+        },
+    };
+    use effectcraft_time::Tick;
+    let mut s = Session::default();
+    s.execute("comp.new", json!({"name":"Reuse","width":512,"height":512,"frameRate":24,"duration":2})).unwrap();
+    let id = s.execute("layer.newSolid", json!({"color":"#406080","width":512,"height":512})).unwrap()["layer"].as_u64().unwrap();
+    s.state.selected_layers = vec![LayerId(id)];
+    let mut recipe = Recipe::new("org.example.animated", [1, 0, 0], Settings::Grade { contrast: 1., saturation: 1., strength: 0.25 }).unwrap();
+    recipe.optics = Some(Optics {
+        version: 4,
+        passes: vec![Pass::Diffusion { radius: 13, threshold: 0.04, knee: 0.02, gain: 0.7, tint: [1., 0.8, 0.3], perceptual: false }],
+    });
+    s.plugin_review_import(&recipe.pack().unwrap()).unwrap();
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let look = LayerLook::from_grant(&offer, &grant);
+    s.plugin_layer_apply(grant, &look).unwrap();
+    for (t, value) in [(0., 22.), (1., 86.)] {
+        s.execute("prop.addKey", json!({"layer":id,"path":"effects/#1/mix","time":t,"value":value})).unwrap();
+    }
+    let comp = s.active_comp_id().unwrap();
+    let check = |s: &Session, t: f64| {
+        let time = Tick::from_seconds_f64(t);
+        let cached = s.render(comp, time, Default::default());
+        let mut renderer = s.renderer(Default::default());
+        renderer.cache = None;
+        let direct = renderer.comp_frame(comp, time);
+        assert!(cached.data.iter().zip(&direct.data).all(|(a, b)| a.map(f32::to_bits) == b.map(f32::to_bits)));
+        cached.data[256 * 512 + 256]
+    };
+    let start = check(&s, 0.);
+    let hits = s.layer_cache.stats().hits;
+    let end = check(&s, 1.);
+    assert_ne!(start, end);
+    assert!(s.layer_cache.stats().hits > hits);
+    s.execute("prop.set", json!({"layer":id,"path":"effects/#1/glow1Gain","value":0.2})).unwrap();
+    assert_ne!(check(&s, 1.), end);
+    assert!(s.undo());
+    assert_eq!(check(&s, 1.), end);
 }

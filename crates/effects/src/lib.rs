@@ -543,6 +543,10 @@ pub trait EffectHost: Sync {
     fn render_stopped(&self) -> bool {
         false
     }
+    /// Optional memory-only slot for a full-strength optical result.
+    fn optical_slot(&self, _input: &Buf, _plan: &str) -> Option<(&dyn optics::OpticalPlanes, u64)> {
+        None
+    }
     fn optical_comparison(&self) -> Option<&optics::Comparison> {
         None
     }
