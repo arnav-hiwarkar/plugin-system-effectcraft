@@ -77,8 +77,10 @@ fn render(ctx: &EffectCtx, mut b: Buf) -> Buf {
             return Err("Optical render cancelled.");
         }
         if ctx.env.working_linear {
-            return stack.render_checked(size, scale, primaries, |i| input[i], stopped, comparison).map(Some);
+            return stack.render_indexed_checked(size, scale, primaries, |i| input[i], stopped, comparison).map(Some);
         }
+        // Encoded frames benefit from contiguous row conversion. Keep indexed
+        // preparation for linear pixels that need no transfer function.
         let decode = |i: usize| crate::beacon::decode(space, input[i]);
         let mut result = if input.len() >= PARALLEL_PIXELS {
             // The kit consumes this same private allocation. Leave the source untouched
@@ -115,8 +117,19 @@ fn convert(pixels: &mut [Px], width: usize, stopped: impl Fn() -> bool + Sync, t
         if stopped() {
             return Err("Optical render cancelled.");
         }
-        for p in values {
-            *p = transfer(*p);
+        // Titles and graphics often contain broad flat areas. A differing
+        // second pixel ends the probe immediately on textured footage.
+        // Compare bits, including signed zero, before reusing a transfer.
+        for block in values.chunks_mut(16) {
+            let first = block[0];
+            let bits = first.map(f32::to_bits);
+            if block[1..].iter().all(|p| p.map(f32::to_bits) == bits) {
+                block.fill(transfer(first));
+            } else {
+                for p in block {
+                    *p = transfer(*p);
+                }
+            }
         }
         Ok(())
     };
@@ -134,6 +147,29 @@ fn convert(pixels: &mut [Px], width: usize, stopped: impl Fn() -> bool + Sync, t
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flat_blocks_share_transfers_only_for_identical_bits() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mut pixels = [[0., 0.125, 0.5, 1.]; 35];
+        pixels[31][0] = -0.;
+        let original = pixels;
+        let calls = AtomicUsize::new(0);
+        convert(
+            &mut pixels,
+            35,
+            || false,
+            |p| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                crate::beacon::decode(ColorSpace::Srgb, p)
+            },
+        )
+        .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 1 + 16 + 1);
+        for (got, p) in pixels.iter().zip(original) {
+            assert_eq!(got.map(f32::to_bits), crate::beacon::decode(ColorSpace::Srgb, p).map(f32::to_bits));
+        }
+    }
 
     #[test]
     fn row_conversion_matches_serial_transfer_and_honors_interruptions() {
