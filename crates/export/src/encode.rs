@@ -103,7 +103,12 @@ impl Yuv420 {
     }
 }
 
+fn pipe_error(e: std::io::Error) -> ExportError {
+    if e.kind() == std::io::ErrorKind::Interrupted { ExportError::Cancelled } else { enc(e) }
+}
+
 pub(crate) trait VideoEncoder: Send {
+    fn set_cancel(&mut self, _cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
     fn sample_entry(&self) -> SampleEntry;
     fn encode(&mut self, rgba: &[u8], index: u64) -> Result<Vec<Packet>>;
     /// Whether frames should come as [`Pixels::Yuv420`] (converted while other frames render).
@@ -397,6 +402,9 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
             _ => Box::new(ProRes::new(w, h, job.output.prores_profile, if channels == Channels::Alpha { Channels::Rgb } else { channels }, prores_colr(codes))),
         },
     };
+    if let Some(stop) = &job.options.encoder_stop {
+        venc.set_cancel(stop.clone());
+    }
     let brand = if matches!(fmt, OutputFormat::ProRes | OutputFormat::Uncompressed) { Brand::Mov } else { Brand::Mp4 };
     let batch = batch_size();
     let yuv = venc.takes_yuv420();

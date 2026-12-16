@@ -40,6 +40,7 @@ pub struct ExportJob<'a> {
     /// start warm, and the run trims the accelerator's pooled textures once at its end. `None`:
     /// a one-off export (its own caches, trimmed when it ends).
     pub caches: Option<&'a RunCaches>,
+    pub encoder_stop: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub requested_renderer: Option<effectcraft_render::Backend>,
     /// The compositor the queue item's output modules render on (#3335): the first module
     /// chooses (measuring a GPU project's first frames) and stores it here, the others follow.
@@ -206,7 +207,7 @@ impl ItemUpdate {
 
 #[derive(Default)]
 pub struct JobShared {
-    pub cancel: AtomicBool,
+    pub cancel: std::sync::Arc<AtomicBool>,
     pub state: Mutex<JobState>,
     pub updates: Mutex<Vec<ItemUpdate>>,
     /// A waiting control request retains its own items across requeue/removal/project edits.
@@ -492,6 +493,7 @@ async fn run_work(w: Work, shared: &JobShared, notify: &mut dyn FnMut(&JobShared
                 nested_switches: w.nested_switches,
                 caches: Some(&caches),
                 renderer: Some(&renderer),
+                encoder_stop: Some(shared.cancel.clone()),
                 requested_renderer: w.requested_renderer,
                 gpu_frames: w.gpu_frames,
                 cache_budget: Some(w.cache_budget),

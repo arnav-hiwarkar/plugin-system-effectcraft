@@ -37,10 +37,13 @@ impl Software {
 }
 
 fn packets(batch: std::io::Result<Vec<craft_encode::Packet>>) -> Result<Vec<Packet>> {
-    Ok(batch.map_err(enc)?.into_iter().map(|p| Packet { data: p.data, key: p.key, cto: 0 }).collect())
+    Ok(batch.map_err(super::pipe_error)?.into_iter().map(|p| Packet { data: p.data, key: p.key, cto: 0 }).collect())
 }
 
 impl VideoEncoder for Software {
+    fn set_cancel(&mut self, cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+        self.encoder.set_cancel(cancel)
+    }
     fn sample_entry(&self) -> SampleEntry {
         let cfg = Av1Config::parse(self.encoder.av1c()).unwrap_or_default();
         let mut entry = SampleEntry::video(FourCc(*b"av01"), CodecConfig::Av1(cfg), self.w as u16, self.h as u16);
@@ -51,8 +54,10 @@ impl VideoEncoder for Software {
         self.depth == 8
     }
     fn encode_yuv420(&mut self, frame: &Yuv420, _: u64) -> Result<Vec<Packet>> {
-        let (y, u, v) = frame.slices(self.w as usize, self.h as usize);
-        packets(self.encoder.planes(&[y, u, v]))
+        match frame {
+            Yuv420::Packed(bytes) => packets(self.encoder.planes(&[bytes])),
+            Yuv420::Planes { y, u, v } => packets(self.encoder.planes(&[y, u, v])),
+        }
     }
     fn encode(&mut self, rgba: &[u8], _: u64) -> Result<Vec<Packet>> {
         if self.depth != 10 || rgba.len() != self.w as usize * self.h as usize * 4 {

@@ -443,6 +443,9 @@ build real projects through these interfaces; they are worked examples of everyt
   After opt-in, a saved queue can request that encoder when the user renders it.
   Switching formats clears an incompatible encoder. A missing explicitly chosen encoder fails
   the item. Choose Built-in to retry. The renderer setting remains independent.
+  Stop also interrupts a blocked external encoder. A single frame write or final
+  flush taking over 60 seconds fails the job and closes the helper. Time spent
+  rendering between writes does not count toward that limit.
 
   - **AV1**. With a local SvtAv1EncApp in /opt/homebrew/bin or /usr/local/bin on macOS,
     or /usr/bin or /usr/local/bin on Linux, launch with `CRAFT_SVT_AV1=1`. Choose

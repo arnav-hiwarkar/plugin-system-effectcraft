@@ -1,7 +1,7 @@
 use super::{Codes, FrameRate, Packet, Result, SampleEntry, VideoEncoder, Yuv420, enc, tag_nclx_limited};
 use craft_media::isobmff::AvcConfig;
-use std::io::{Read, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::io::Read;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
@@ -17,7 +17,7 @@ pub(super) fn new(w: u32, h: u32, rate: FrameRate, bitrate_kbps: u32, codes: Cod
         return Err(enc("VideoToolbox needs at most 8192×4320 and 240 fps, and 100–1000000 kbps"));
     }
     let gop = (rate.as_f64() * 2.0).round().max(1.0) as i32;
-    let child = Command::new("/opt/homebrew/bin/ffmpeg")
+    let mut child = Command::new("/opt/homebrew/bin/ffmpeg")
         .env_clear()
         .current_dir("/")
         .args([
@@ -72,9 +72,10 @@ pub(super) fn new(w: u32, h: u32, rate: FrameRate, bitrate_kbps: u32, codes: Cod
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| enc(format!("starting VideoToolbox encoder: {e}")))?;
-    let mut vt = Hardware { w, h, codes, child, input: None, reader: None, queue: Arc::default(), sets: None, sent: 0, received: 0 };
-    vt.input = vt.child.stdin.take();
-    let output = vt.child.stdout.take().ok_or_else(|| enc("missing encoder output"))?;
+    let output = child.stdout.take();
+    let pipe = craft_encode::EncoderPipe::new(child).map_err(enc)?;
+    let output = output.ok_or_else(|| enc("missing encoder output"))?;
+    let mut vt = Hardware { w, h, codes, pipe, reader: None, queue: Arc::default(), sets: None, sent: 0, received: 0 };
     let queue = Arc::clone(&vt.queue);
     vt.reader = Some(
         thread::Builder::new()
@@ -106,8 +107,7 @@ struct Hardware {
     w: u32,
     h: u32,
     codes: Codes,
-    child: Child,
-    input: Option<ChildStdin>,
+    pipe: craft_encode::EncoderPipe,
     reader: Option<JoinHandle<Result<Sets>>>,
     queue: Arc<Mutex<Batch>>,
     sets: Option<Sets>,
@@ -117,9 +117,7 @@ struct Hardware {
 
 impl Drop for Hardware {
     fn drop(&mut self) {
-        drop(self.input.take());
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.pipe.stop();
         if let Some(reader) = self.reader.take() {
             let _ = reader.join();
         }
@@ -143,6 +141,9 @@ fn check_counts(sent: u64, received: u64, done: bool) -> Result<()> {
 }
 
 impl VideoEncoder for Hardware {
+    fn set_cancel(&mut self, cancel: Arc<std::sync::atomic::AtomicBool>) {
+        self.pipe.set_cancel(cancel)
+    }
     fn sample_entry(&self) -> SampleEntry {
         let config = match &self.sets {
             Some(s) => AvcConfig::new(vec![s.sps.clone()], vec![s.pps.clone()], 4),
@@ -174,19 +175,19 @@ impl VideoEncoder for Hardware {
         if !valid {
             return Err(enc("invalid VideoToolbox YUV frame size"));
         }
-        let input = self.input.as_mut().ok_or_else(|| enc("encoder already closed"))?;
-        let (y, u, v) = frame.slices(self.w as usize, self.h as usize);
-        for plane in [y, u, v] {
-            input.write_all(plane).map_err(|e| enc(format!("writing VideoToolbox input: {e}")))?;
+        match frame {
+            Yuv420::Packed(bytes) => self.pipe.write(&[bytes]),
+            Yuv420::Planes { y, u, v } => self.pipe.write(&[y, u, v]),
         }
+        .map_err(super::pipe_error)?;
         self.sent += 1;
         self.drain(false)
     }
     fn flush(&mut self) -> Result<Vec<Packet>> {
-        drop(self.input.take());
+        let status = self.pipe.finish().map_err(super::pipe_error)?;
         let reader = self.reader.take().ok_or_else(|| enc("encoder already closed"))?;
         let sets = reader.join().map_err(|_| enc("VideoToolbox reader failed"))??;
-        let status = self.child.wait().map_err(enc)?;
+
         if !status.success() {
             return Err(enc(format!("VideoToolbox encoder exited with {status}")));
         }
@@ -221,7 +222,8 @@ impl Stream {
         emit(Packet { data: std::mem::take(&mut self.data), key, cto: 0 })
     }
 
-    fn nal(&mut self, nal: &[u8], emit: &mut impl FnMut(Packet) -> Result<()>) -> Result<()> {
+    fn nal(&mut self, start: usize, emit: &mut impl FnMut(Packet) -> Result<()>) -> Result<()> {
+        let nal = &self.data[start + 4..];
         if nal.len() < 2 || nal[0] & 0x80 != 0 {
             return Err(enc("invalid H.264 NAL"));
         }
@@ -231,6 +233,7 @@ impl Stream {
                 if !matches!(nal, [9, 0x10] | [9, 0x30]) {
                     return Err(enc("expected I/P access unit"));
                 }
+                self.data.truncate(start);
                 if self.started {
                     self.finish(emit)?
                 }
@@ -248,6 +251,7 @@ impl Stream {
                 } else if dst.as_slice() != nal {
                     return Err(enc("H.264 parameter set changed"));
                 }
+                self.data.truncate(start);
                 return Ok(());
             }
             1 | 5 => {
@@ -259,59 +263,111 @@ impl Stream {
             6 | 12 => {}
             _ => return Err(enc("unexpected H.264 NAL type")),
         }
-        if self.data.len() + 4 + nal.len() > MAX_SAMPLE {
+
+        let len = nal.len();
+        if self.data.len() > MAX_SAMPLE {
             return Err(enc("oversized H.264 sample"));
         }
-        self.data.extend_from_slice(&(nal.len() as u32).to_be_bytes());
-        self.data.extend_from_slice(nal);
+        self.data[start..start + 4].copy_from_slice(&(len as u32).to_be_bytes());
         Ok(())
     }
 }
 
-fn parse(mut input: impl Read, mut emit: impl FnMut(Packet) -> Result<()>) -> Result<Sets> {
-    let mut stream = Stream::default();
-    let mut buf = [0u8; 32768];
-    let mut nal = Vec::new();
-    let mut zeros = 0;
-    let mut prefix = false;
-    loop {
-        let n = match input.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(enc(e)),
-        };
-        for &byte in &buf[..n] {
-            if byte == 0 {
-                zeros += 1;
-                if zeros > MAX_SAMPLE {
-                    return Err(enc("excess H.264 padding"));
-                }
-                continue;
-            }
-            if byte == 1 && zeros >= 2 {
-                if prefix {
-                    stream.nal(&nal, &mut emit)?;
-                    nal.clear()
-                }
-                prefix = true;
-            } else {
-                if !prefix || nal.len() + zeros >= MAX_SAMPLE {
-                    return Err(enc("invalid or oversized H.264 NAL"));
-                }
-                if zeros != 0 {
-                    nal.resize(nal.len() + zeros, 0)
-                }
-                nal.push(byte);
-            }
-            zeros = 0;
-        }
-    }
-    stream.nal(&nal, &mut emit)?;
-    stream.finish(&mut emit)?;
-    Ok(stream.sets)
+#[derive(Default)]
+struct AnnexB {
+    stream: Stream,
+    start: Option<usize>,
+    zeros: usize,
 }
 
+impl AnnexB {
+    fn append(&mut self, bytes: &[u8]) -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let start = self.start.ok_or_else(|| enc("missing H.264 start code"))?;
+        let data = &mut self.stream.data;
+        let size = data.len() + self.zeros + bytes.len();
+        let header = data.get(start + 4).copied().unwrap_or(bytes[0]);
+        let limit = match header & 31 {
+            9 => start + 4 + 2,
+            7 | 8 => start + 4 + u16::MAX as usize,
+            _ => MAX_SAMPLE,
+        };
+        if size > limit {
+            return Err(enc("oversized H.264 sample"));
+        }
+        if self.zeros != 0 {
+            data.resize(data.len() + self.zeros, 0);
+            self.zeros = 0;
+        }
+        data.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    fn prefix(&mut self, emit: &mut impl FnMut(Packet) -> Result<()>) -> Result<()> {
+        if let Some(start) = self.start {
+            self.stream.nal(start, emit)?;
+        }
+        self.zeros = 0;
+        self.start = Some(self.stream.data.len());
+        self.stream.data.extend_from_slice(&[0; 4]);
+        Ok(())
+    }
+
+    fn feed(&mut self, mut bytes: &[u8], emit: &mut impl FnMut(Packet) -> Result<()>) -> Result<()> {
+        while !bytes.is_empty() {
+            let end = next_one(bytes);
+            let run = &bytes[..end];
+            let keep = run.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+            self.append(&run[..keep])?;
+            self.zeros += end - keep;
+            if self.zeros > MAX_SAMPLE {
+                return Err(enc("excess H.264 padding"));
+            }
+            if end == bytes.len() {
+                break;
+            }
+            if self.zeros >= 2 {
+                self.prefix(emit)?;
+            } else {
+                self.append(&[1])?;
+            }
+            bytes = &bytes[end + 1..];
+        }
+        Ok(())
+    }
+}
+
+fn next_one(bytes: &[u8]) -> usize {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    let mut offset = 0;
+    for &word in bytes.as_chunks::<8>().0 {
+        let x = u64::from_ne_bytes(word) ^ ONES;
+        if x.wrapping_sub(ONES) & !x & (ONES << 7) != 0 {
+            break;
+        }
+        offset += 8;
+    }
+    bytes[offset..].iter().position(|&b| b == 1).map_or(bytes.len(), |i| offset + i)
+}
+
+fn parse(mut input: impl Read, mut emit: impl FnMut(Packet) -> Result<()>) -> Result<Sets> {
+    let mut parser = AnnexB::default();
+    let mut buf = [0u8; 32768];
+    loop {
+        match input.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => parser.feed(&buf[..n], &mut emit)?,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(enc(e)),
+        }
+    }
+    let start = parser.start.ok_or_else(|| enc("missing H.264 start code"))?;
+    parser.stream.nal(start, &mut emit)?;
+    parser.stream.finish(&mut emit)?;
+    Ok(parser.stream.sets)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,6 +426,68 @@ mod tests {
         let mut batch = Batch { bytes: MAX_BATCH, ..Batch::default() };
         assert!(batch.push(Packet { data: vec![1], key: true, cto: 0 }).is_err());
         let mut stream = Stream { started: true, ..Stream::default() };
-        assert!(stream.nal(&vec![7; 65536], &mut |_| Ok(())).is_err());
+        stream.data.resize(4 + 65536, 7);
+        assert!(stream.nal(0, &mut |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn every_split_preserves_escaped_payload_and_padding() -> Result<()> {
+        let mut data = IDR.to_vec();
+        let payload = [0x25, 1, 1, 0, 1, 0, 0, 3, 1, 0, 0, 3, 0, 2, 0xff, 0x80];
+        data.extend_from_slice(&[0, 0, 0, 0, 0, 1]);
+        data.extend_from_slice(&payload);
+        data.extend_from_slice(&[0, 0, 0, 0, 1, 9, 0x30, 0, 0, 1, 0x21, 0xe1, 0, 0]);
+        for split in 0..=data.len() {
+            let (a, b) = data.split_at(split);
+            let mut packets = Vec::new();
+            parse(a.chain(b), |packet| {
+                packets.push(packet);
+                Ok(())
+            })?;
+            assert_eq!(packets.len(), 2);
+            assert_eq!(&packets[0].data[6..10], &(payload.len() as u32).to_be_bytes());
+            assert_eq!(&packets[0].data[10..], payload);
+            assert_eq!(packets[1].data, [0, 0, 0, 2, 0x21, 0xe1]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn large_slice_survives_interrupted_reads() -> Result<()> {
+        struct InterruptedOnce<'a>(bool, &'a [u8]);
+        impl Read for InterruptedOnce<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if std::mem::take(&mut self.0) {
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                self.1.read(buf)
+            }
+        }
+        let mut data = IDR.to_vec();
+        data.extend((0..100_000).map(|i| (i % 255 + 1) as u8));
+        let payload = &data[IDR.len() - 2..];
+        let mut packets = Vec::new();
+        parse(InterruptedOnce(true, &data), |p| {
+            packets.push(p);
+            Ok(())
+        })?;
+        assert_eq!(packets.len(), 1);
+        assert_eq!(&packets[0].data[..4], &(payload.len() as u32).to_be_bytes());
+        assert_eq!(&packets[0].data[4..], payload);
+        Ok(())
+    }
+
+    #[test]
+    fn full_queue_stops_parsing_before_another_read() {
+        struct OneRead<'a>(&'a [u8]);
+        impl Read for OneRead<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                assert!(!self.0.is_empty());
+                self.0.read(buf)
+            }
+        }
+        let mut queue = Batch { bytes: MAX_BATCH - 1, ..Batch::default() };
+        assert!(parse(OneRead(&[IDR, IDR].concat()), |p| queue.push(p)).is_err());
+        assert!(queue.packets.is_empty());
     }
 }

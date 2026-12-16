@@ -67,6 +67,7 @@ impl Exporter for FileExporter {
                     overflow: job.project.render_prefs.overflow_folders.clone(),
                     caches: job.caches.map(|c| effectcraft_export::JobCaches { gpu: &c.gpu, cpu: &c.cpu }),
                     renderer: job.renderer,
+                    encoder_stop: job.encoder_stop.clone(),
                     requested_renderer: job.requested_renderer,
                     gpu_frames: job.gpu_frames,
                     free_memory: Some(&free_memory),

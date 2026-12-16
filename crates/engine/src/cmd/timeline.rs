@@ -150,6 +150,7 @@ fn prerender(
 
         caches: None,
         renderer: None,
+        encoder_stop: None,
         requested_renderer: None,
         gpu_frames: None,
         cache_budget: Some(cx.cache_budget),
