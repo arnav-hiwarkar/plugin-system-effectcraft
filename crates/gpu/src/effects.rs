@@ -160,18 +160,33 @@ fn readback_buf(r: crate::deferred::Readback) -> Option<Buf> {
     Some(Buf { img, offset: r.offset, scale: r.scale })
 }
 
-/// An effect stack running on a GPU-resident image (adjustment layers): GPU chains stay on
-/// the device; CPU effects read the image back, run, and upload the result.
+enum Surface {
+    Device(GBuf),
+    Host(Buf),
+}
+
 pub(crate) struct GpuFx<'e, 'g> {
     e: &'e mut Enc<'g>,
-    b: Option<GBuf>,
+    b: Option<Surface>,
     levels: Option<f32>,
     require_resident: bool,
 }
 
 impl<'e, 'g> GpuFx<'e, 'g> {
     pub fn new(e: &'e mut Enc<'g>, img: GpuImage, offset: [f64; 2], scale: f64, levels: Option<f32>) -> Self {
-        GpuFx { e, b: Some(GBuf { img, offset, scale }), levels, require_resident: false }
+        GpuFx { e, b: Some(Surface::Device(GBuf { img, offset, scale })), levels, require_resident: false }
+    }
+
+    pub fn from_host(e: &'e mut Enc<'g>, input: Buf, levels: Option<f32>) -> Self {
+        let b = e.g.fits(input.img.width, input.img.height).then_some(Surface::Host(input));
+        Self { e, b, levels, require_resident: false }
+    }
+
+    fn device(&mut self) -> Option<GBuf> {
+        match self.b.take()? {
+            Surface::Device(b) => Some(b),
+            Surface::Host(b) => Some(GBuf { img: self.e.g.upload_image(&b.img)?, offset: b.offset, scale: b.scale }),
+        }
     }
 
     /// The caller can restart on its original CPU buffer if any step declines. Avoid
@@ -181,15 +196,16 @@ impl<'e, 'g> GpuFx<'e, 'g> {
     }
 
     /// The result: (image, offset, scale); `None` when a step failed.
-    pub fn finish(self) -> Option<(GpuImage, [f64; 2], f64)> {
-        self.b.map(|b| (b.img, b.offset, b.scale))
+    pub fn finish(mut self) -> Option<(GpuImage, [f64; 2], f64)> {
+        self.device().map(|b| (b.img, b.offset, b.scale))
     }
 }
 
 impl effectcraft_render::FxTarget for GpuFx<'_, '_> {
     fn gpu(&mut self, steps: &[FxStep]) -> bool {
-        let Some(b) = &self.b else { return false };
+        let Some(b) = self.device() else { return false };
         let mut cur = GBuf { img: b.img.clone(), offset: b.offset, scale: b.scale };
+        self.b = Some(Surface::Device(b));
         self.e.take_missing();
         for step in steps {
             let run = |e: &mut Enc| apply(e, step.spec.id, &step.ctx, cur);
@@ -205,7 +221,7 @@ impl effectcraft_render::FxTarget for GpuFx<'_, '_> {
                 cur.img = ops::quantize(self.e, &cur.img, l);
             }
         }
-        self.b = Some(cur);
+        self.b = Some(Surface::Device(cur));
         true
     }
 
@@ -215,24 +231,42 @@ impl effectcraft_render::FxTarget for GpuFx<'_, '_> {
             // Leave b empty so finish() declines the whole speculative stack.
             return;
         }
-        let Some(img) = self.e.download(&b.img) else { return };
-        let out = f(Buf { img, offset: b.offset, scale: b.scale });
-        self.b = self.e.g.upload_image(&out.img).map(|img| GBuf { img, offset: out.offset, scale: out.scale });
+        let input = match b {
+            Surface::Device(b) => {
+                let Some(img) = self.e.download(&b.img) else { return };
+                Buf { img, offset: b.offset, scale: b.scale }
+            }
+            Surface::Host(b) => b,
+        };
+        let out = f(input);
+        if self.e.g.fits(out.img.width, out.img.height) {
+            self.b = Some(Surface::Host(out));
+        }
     }
 
     /// GBuf::cover, like `pad`: a bigger texture with the old one copied into place, no
     /// readback. Decline the stack if the device cannot cover all required pixels.
     fn cover(&mut self, size: [f64; 2]) {
-        let Some(mut b) = self.b.take() else { return };
+        if let Some(Surface::Host(b)) = &self.b
+            && effectcraft_effects::cover_plan(b.offset, b.scale, size, b.img.width, b.img.height).is_none()
+        {
+            return;
+        }
+        let Some(mut b) = self.device() else { return };
         if b.cover(self.e, size).is_some() {
-            self.b = Some(b);
+            self.b = Some(Surface::Device(b));
         }
     }
 
     /// [`effectcraft_effects::Buf::align`] on the device: a texture grown left/top, the old one
     /// copied in. Decline when the device cannot maintain the required phase.
     fn align(&mut self, size: [f64; 2]) {
-        let Some(b) = self.b.take() else { return };
+        if let Some(Surface::Host(b)) = &self.b
+            && effectcraft_effects::align_plan(b.offset, b.scale, size, b.img.width, b.img.height).is_none()
+        {
+            return;
+        }
+        let Some(b) = self.device() else { return };
         let out = match effectcraft_effects::align_plan(b.offset, b.scale, size, b.img.width, b.img.height) {
             Some((l, t)) if self.e.g.fits(b.img.width + l, b.img.height + t) => {
                 let img = self.e.image(b.img.width + l, b.img.height + t);
@@ -242,7 +276,7 @@ impl effectcraft_render::FxTarget for GpuFx<'_, '_> {
             Some(_) => return,
             None => b,
         };
-        self.b = Some(out);
+        self.b = Some(Surface::Device(out));
     }
 }
 

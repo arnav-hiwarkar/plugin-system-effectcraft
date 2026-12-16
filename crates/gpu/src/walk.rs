@@ -363,26 +363,45 @@ fn draw_resident_fx(e: &mut Enc, r: &Renderer, ctx: &EvalCtx, layer: &Layer, can
     }
     // Share the footage picture with all layers that use the same frame and colour conversion.
     // For other inputs use the cached layer buffer.
-    let (src, offset, scale) = match picture(r, ctx, layer) {
-        Some(p) => {
-            if p.img.is_empty() {
-                return Some(Some(()));
-            }
-            let Some(src) = e.g.upload_picture(&p.img, p.conversion) else { return Some(None) };
-            (src, p.effect_offset, p.scale)
+    let pipe = r.pipe();
+    let optical_first = !isolated
+        && layer
+            .effects()?
+            .groups()
+            .find(|g| g.enabled)
+            .is_some_and(|g| matches!(&g.kind, effectcraft_project::GroupKind::Effect { effect } if effect == effectcraft_effects::optics::ID));
+    let mut fx = if let Some(p) = picture(r, ctx, layer) {
+        if p.img.is_empty() {
+            return Some(Some(()));
         }
-        None => {
-            let input = r.layer_input(ctx, layer, 0)?;
-            if input.img.is_empty() {
-                return Some(Some(()));
+        if optical_first {
+            if !e.g.fits(p.img.width, p.img.height) {
+                return Some(None);
             }
+            let mut img = Arc::unwrap_or_clone(p.img);
+            if let Some(c) = p.conversion {
+                effectcraft_render::color::convert(&mut img, &c);
+            }
+            crate::effects::GpuFx::from_host(e, Buf { img, offset: p.effect_offset, scale: p.scale }, pipe.levels)
+        } else {
+            let Some(src) = e.g.upload_picture(&p.img, p.conversion) else { return Some(None) };
+            crate::effects::GpuFx::new(e, src, p.effect_offset, p.scale, pipe.levels)
+        }
+    } else {
+        let input = r.layer_input(ctx, layer, 0)?;
+        if input.img.is_empty() {
+            return Some(Some(()));
+        }
+        if optical_first {
+            if !e.g.fits(input.img.width, input.img.height) {
+                return Some(None);
+            }
+            crate::effects::GpuFx::from_host(e, Arc::unwrap_or_clone(input), pipe.levels)
+        } else {
             let Some(src) = e.g.upload_buf(&input) else { return Some(None) };
-            (src, input.offset, input.scale)
+            crate::effects::GpuFx::new(e, src, input.offset, input.scale, pipe.levels)
         }
     };
-    let pipe = r.pipe();
-    // `layer_input` is in effect space: run the stack there, then back to layer space.
-    let mut fx = crate::effects::GpuFx::new(e, src, offset, scale, pipe.levels);
     if isolated {
         fx.require_resident();
     }

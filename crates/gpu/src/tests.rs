@@ -2009,6 +2009,50 @@ fn resident_effects_decline_incomplete_coverage() {
 }
 
 #[test]
+fn optical_stacks_share_one_host_visit() {
+    let Some(g) = gpu() else { return };
+    let stack =
+        r#"{"plan":{"version":3,"passes":[{"Raster":{"lines":47,"depth":0.4,"phase":0.2,"gain":1.3}}]},"contrast":1.2,"saturation":0.7,"strength":1.0}"#;
+    for depth in [BitDepth::Bpc8, BitDepth::Bpc32] {
+        let mut scene = Scene::new(depth);
+        let mut layer = scene.footage(70, 44);
+        for mix in [25., 73.] {
+            scene.effect(&mut layer, effectcraft_effects::optics::ID, &[("mix", n(mix)), ("stack", Value::Str(stack.into()))]);
+        }
+        scene.push(layer);
+        let before = g.ctx.transfer_stats();
+        check("consecutive optical stacks", compare_at(&scene, opts(), Tick::ZERO), 0.);
+        let after = g.ctx.transfer_stats();
+        assert_eq!(after.readbacks - before.readbacks, 1);
+        assert_eq!(after.uploads - before.uploads, 1);
+    }
+}
+
+#[test]
+fn optical_host_run_between_device_steps_preserves_pixels_and_geometry() {
+    use effectcraft_render::FxTarget;
+    let Some(g) = gpu() else { return };
+    let mut e = crate::context::Enc::new(&g.ctx);
+    let src = e.zeros(32, 24);
+    let before = g.ctx.transfer_stats();
+    let mut fx = crate::effects::GpuFx::new(&mut e, src, [3., 2.], 0.5, None);
+    fx.cpu(&mut |mut b| {
+        b.img.data[17] = [-0.25, 1.5, 0.125, 0.5];
+        b
+    });
+    fx.cpu(&mut |mut b| {
+        b.img.data[17][1] *= 2.;
+        b
+    });
+    let (out, offset, scale) = fx.finish().unwrap();
+    let after = g.ctx.transfer_stats();
+    assert_eq!(after.readbacks - before.readbacks, 1);
+    assert_eq!(after.uploads - before.uploads, 1);
+    assert_eq!((offset, scale), ([3., 2.], 0.5));
+    assert_eq!(e.download(&out).unwrap().data[17], [-0.25, 3., 0.125, 0.5]);
+}
+
+#[test]
 fn isolated_effects_decline_cpu_steps_without_download() {
     use effectcraft_render::FxTarget;
     let Some(g) = gpu() else { return };
