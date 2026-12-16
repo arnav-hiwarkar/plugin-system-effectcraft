@@ -958,3 +958,29 @@ fn plugin_review_covers_every_effectcraft_template() {
     eprintln!("EffectCraft completed {count} author fixtures");
     assert!(count >= 81);
 }
+
+#[test]
+fn formation_floor_report_tracks_only_scrubbed_mesh_physics_without_editing() {
+    let mut s = mesh_session(4, true);
+    let before = s.project.clone();
+    let mut offer = s.plugin_layer_offer().unwrap();
+    offer.choose_mesh(format!("{QUAD}f 1 2 3 4\n").as_bytes()).unwrap();
+    let grant = s.plugin_layer_enable(&offer, true).unwrap();
+    let mut look = LayerLook::from_grant(&offer, &grant);
+    let report = |look: &LayerLook| s.plugin_layer_job(&grant, look, 64).unwrap()(Default::default()).unwrap().report;
+    assert!(report(&look).is_empty());
+    look.preview_pose = Some(0);
+    look.solids.stretch = [2.0, 1.0, 1.0];
+    let initial = report(&look);
+    assert_eq!(initial.len(), 6);
+    assert!(initial[2].starts_with("Mesh 01 (pinned)"));
+    look.solids.fit_mesh_collisions = true;
+    let fitted = report(&look);
+    assert!(fitted[3].contains("sphere touch · at sphere contact gap"));
+    assert_ne!(initial[3], fitted[3]);
+    look.preview_pose = Some(LayerLook::POSES - 1);
+    let end = report(&look);
+    assert!(end[0].contains(&format!("pose {}", LayerLook::POSES - 1)));
+    assert_eq!(end[2], fitted[2]);
+    assert!(std::sync::Arc::ptr_eq(&s.project, &before));
+}

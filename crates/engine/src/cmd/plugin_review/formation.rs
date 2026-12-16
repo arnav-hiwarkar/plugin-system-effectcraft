@@ -1,3 +1,4 @@
+mod floor;
 use super::camera::{CameraTrack, inverse};
 use super::{LayerTarget, Param, Project, Uid, write_track};
 use craft_plugin_review::recipe::{Field, Formation, Instance, Simulation, Solid};
@@ -7,6 +8,7 @@ use effectcraft_project::{EmbeddedMesh, Layer, LayerId, LayerSource, PrimitiveKi
 pub(super) struct Placement {
     pub layers: Vec<LayerId>,
     pub first_position: Uid,
+    pub floor_report: Vec<String>,
 }
 
 /// The native geometry each solid becomes. `Reviewed` keeps the package's solid; the others are
@@ -469,7 +471,22 @@ pub(super) fn insert(
         return Err("The motion and camera samples do not line up.".into());
     }
     let (first, last) = if samples > 1 { super::FrameSpan::motion_bounds(target)? } else { (anchor.in_point, anchor.in_point) };
+    let sample = poses.pose.zip(poses.simulation);
     let (poses, pivots) = place(&rows, count, samples, size, camera)?;
+    let floor_report = if let (Some((sample, simulation)), Some(mesh)) = (sample, mesh) {
+        let down = Vec3::from([0.0, 1.0, 0.0]);
+        let inspection = floor::Inspection {
+            mesh,
+            look: &solids,
+            simulation,
+            scales: scales.as_deref(),
+            down: pivots[0].turn.map_or(down, |turn| turn.apply_vec(down)),
+            side: size[0].min(size[1]),
+        };
+        inspection.report(sample, &rows, &poses, stopped)?
+    } else {
+        Vec::new()
+    };
 
     let links = link_poses(&poses, count, samples, &solids, layout.count);
     let link_count = solids.links.count(layout.count);
@@ -625,7 +642,7 @@ pub(super) fn insert(
     let layers = &mut project.comp_mut(target.comp).ok_or("The composition is gone.")?.layers;
     layers.extend(generated);
     layers.rotate_range_right(index.., ids.len());
-    Ok(Placement { layers: ids, first_position })
+    Ok(Placement { layers: ids, first_position, floor_report })
 }
 
 #[cfg(test)]

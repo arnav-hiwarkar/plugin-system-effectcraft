@@ -840,7 +840,7 @@ impl Session {
                     let mut report = Vec::new();
                     if let Settings::Formation(layout) = &look.settings {
                         let poses = formation::Poses { field: program.field(), simulation: program.simulation(), pose: look.preview_pose, stopped };
-                        formation::insert(project, target, layout, &poses, look.solids, camera.as_ref(), mesh.as_ref())?;
+                        report = formation::insert(project, target, layout, &poses, look.solids, camera.as_ref(), mesh.as_ref())?.floor_report;
                     } else if let Settings::Timing(t) = look.settings {
                         let plan = timing::plan(target, t, program.field(), stopped)?;
                         plan.apply(project, target)?;
