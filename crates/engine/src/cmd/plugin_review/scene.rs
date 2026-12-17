@@ -1,4 +1,5 @@
 mod art;
+mod particles;
 use super::{LayerTarget, PreviewTask, preview};
 use crate::Session;
 use craft_plugin_review::{
@@ -26,6 +27,7 @@ impl Scene {
         match self.transfer {
             Some(art::Transfer::Export(_)) => "Export Outlines to New File",
             Some(art::Transfer::Import(..)) => "Append Add Masks",
+            None if matches!(self.offer.tool.command, Command::Emitter(_)) => "Add Particle Layer",
             None => "Apply Scene Keys",
         }
     }
@@ -44,6 +46,7 @@ impl Permission {
 
 pub struct Frame {
     pub seconds: f64,
+    pub particles: Vec<([f64; 2], f32, f32)>,
     pub lines: Vec<Vec<[f64; 2]>>,
     pub detail: String,
 }
@@ -72,7 +75,8 @@ impl Session {
             project: self.project.clone(),
             revision: self.revision,
             comp: self.active_comp_id().ok_or("Open a composition.")?,
-            layer: *layers.first().ok_or("Select the scene layers in role order.")?,
+            // Composition-only point and line emitters have no source layer.
+            layer: layers.first().copied().unwrap_or(effectcraft_project::LayerId(0)),
             layers: layers.into(),
             keys: self.state.selected_keys.as_slice().into(),
             timeline: true,
@@ -91,6 +95,14 @@ impl Session {
             return Err("Choose a square-pixel composition.".into());
         }
         let start = target.time;
+        if let Command::Emitter(e) = &offer.tool.command {
+            let vertices = self.state.selected_vertices.clone();
+            let description = particles::describe(&target, e, &vertices)?;
+            return Ok(Scene { offer, target, description, vertices, transfer: None });
+        }
+        if target.layers.is_empty() {
+            return Err("Select the scene layers in role order.".into());
+        }
         if let Command::Art { fit } = offer.tool.command {
             let l = art::layer(&target)?;
             if start < Tick::ZERO || start >= comp.duration {
@@ -234,7 +246,7 @@ impl Session {
 
     pub fn check_scene(&self, scene: &Scene, permission: Option<&Permission>) -> Result<(), String> {
         let current = self.scene_target()?;
-        if matches!(scene.offer.tool.command, Command::Art { .. }) && scene.vertices != self.state.selected_vertices
+        if matches!(scene.offer.tool.command, Command::Art { .. } | Command::Emitter(_)) && scene.vertices != self.state.selected_vertices
             || current != scene.target
             || !self.plugin_review_status().is_some_and(|s| s.digest == scene.offer.status.digest)
         {
@@ -264,6 +276,9 @@ impl Session {
                 let stopped = || ticket.is_cancelled() || stop.load(std::sync::atomic::Ordering::Acquire);
                 let (project, frames, summary, output) = if scene.transfer.is_some() {
                     art::stage(&scene, &stopped)?
+                } else if let Command::Emitter(e) = &scene.offer.tool.command {
+                    let (project, frames, summary) = particles::stage(&scene, e, &stopped)?;
+                    (project, frames, summary, None)
                 } else {
                     let (project, frames, summary) = stage(&scene.target, &scene.offer.tool.command, &stopped)?;
                     (project, frames, summary, None)
@@ -291,6 +306,7 @@ impl Session {
                 }
                 "Append Add Masks"
             }
+            None if matches!(p.scene.offer.tool.command, Command::Emitter(_)) => "Add Particle Layer",
             None => "Bake Scene Keys",
         };
         self.edit(label, None, |project, _| {
@@ -424,6 +440,7 @@ fn stage(t: &LayerTarget, command: &Command, stopped: &dyn Fn() -> bool) -> Resu
                 write(&mut project, t, 2, at, Some(p.tip), None)?;
                 clamped += usize::from(p.clamped);
                 frames.push(Frame {
+                    particles: vec![],
                     seconds: at.seconds(),
                     lines: vec![vec![rest.root, p.elbow, p.tip]],
                     detail: format!(
@@ -455,7 +472,7 @@ fn stage(t: &LayerTarget, command: &Command, stopped: &dyn Fn() -> bool) -> Resu
                     lines.push(outline);
                     detail.push_str(&format!("{i} · {x:.1}, {y:.1} · {:.1}°  ", p.degrees));
                 }
-                frames.push(Frame { seconds: at.seconds(), lines, detail });
+                frames.push(Frame { particles: vec![], seconds: at.seconds(), lines, detail });
             }
             format!("{} keys · {} contact starts", frames.len() * input.len() * 2, bake.events.len())
         }

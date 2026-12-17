@@ -44,6 +44,9 @@ pub(super) fn layer(t: &LayerTarget) -> Result<&Layer, String> {
     if t.layers.len() != 1 || !square || l.is_3d() || l.parent.is_some() || l.switches.locked || !l.is_active_at(t.time) || l.props.sub("masks").is_none() {
         return Err("Select one active, unlocked, unparented 2D layer with square pixels and masks.".into());
     }
+    if l.transform().is_none_or(|tr| tr.props().any(|p| p.has_expression())) {
+        return Err("Use a layer transform without expressions.".into());
+    }
     Ok(l)
 }
 
@@ -105,7 +108,7 @@ pub(super) fn selected(t: &LayerTarget, vertices: &[crate::VertexRef], stop: &dy
     Ok(art)
 }
 
-fn native(path: &Subpath) -> ShapePath {
+pub(super) fn native(path: &Subpath) -> ShapePath {
     let mut shape = ShapePath { closed: path.closed, vertices: vec![], in_tangents: vec![], out_tangents: vec![], feather: vec![] };
     for k in &path.knots {
         let [a, b] = k.tangents();
@@ -178,5 +181,5 @@ pub(super) fn stage(scene: &super::Scene, stop: &dyn Fn() -> bool) -> Result<(Pr
         }
         lines.push(outline(path));
     }
-    Ok((project, vec![Frame { seconds: t.time.seconds(), lines, detail }], summary, output))
+    Ok((project, vec![Frame { particles: vec![], seconds: t.time.seconds(), lines, detail }], summary, output))
 }

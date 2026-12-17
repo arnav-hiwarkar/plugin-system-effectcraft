@@ -123,6 +123,14 @@ impl Dialog {
                     previous = Some(point);
                 }
             }
+            if !frame.particles.is_empty() {
+                let canvas = egui::Rect::from_center_size(rect.center(), self.bounds.size() * scale);
+                let painter = ui.painter().with_clip_rect(rect.intersect(canvas));
+                for &([x, y], radius, opacity) in &frame.particles {
+                    let point = rect.center() + (egui::pos2(x as f32, y as f32) - self.bounds.center()) * scale;
+                    painter.circle_filled(point, radius * scale, color.gamma_multiply(opacity));
+                }
+            }
             ui.label(format!("{:.4} s · {}", frame.seconds, frame.detail));
             let apply = ui.button(tr(scene.apply_label()));
             app.auto.add("dialog.pluginPackage.scene.apply", apply.rect, scene.apply_label());

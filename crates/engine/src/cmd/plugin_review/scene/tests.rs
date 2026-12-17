@@ -179,3 +179,61 @@ fn mask_transfer_is_bound_to_vertices_bytes_and_new_destination() {
     assert!(s.undo());
     assert_eq!(s.active_comp(), before.comp(cid));
 }
+
+#[test]
+fn native_emitter_scrubs_through_coincident_events_after_reopen() {
+    use craft_plugin_review::field::emitter::{Emitter, Geometry, HZ};
+    let e = Emitter { geometry: Geometry::Point { at: [0.5, 0.5] }, burst: 1, rate: 2, lifetime: 60, duration: 61, ..Default::default() };
+    let mut s = fixture(Command::Emitter(e.clone()));
+    s.state.selected_layers.clear();
+    let before = s.project.clone();
+    let scene = s.scene_offer().unwrap();
+    let permission = s.enable_scene(&scene).unwrap();
+    let ticket = permission.grant.begin(&s.plugin_review, &scene.target).unwrap();
+    assert!(particles::stage(&scene, &e, &|| true).is_err());
+    let (project, frames, summary) = particles::stage(&scene, &e, &|| false).unwrap();
+    assert_eq!(frames[59].particles.len(), 2);
+    assert_eq!(frames[60].particles.len(), 1);
+    assert!(frames[120].particles.is_empty());
+    let preview = Preview { ticket, project, frames, summary, output: None };
+    s.apply_scene(permission, preview).unwrap();
+    let reopened = Project::from_json(&s.project.to_file_json().unwrap()).unwrap();
+    let cid = scene.target.comp;
+    let comp = reopened.comp(cid).unwrap();
+    let layer = comp.layers.first().unwrap();
+    assert_eq!(layer.markers[1].comment, "Death 0, Death 1, Birth 2");
+    let contents = layer.props.sub("contents").unwrap();
+    let render = |tick: i64| {
+        let at = scene.target.time + Tick::from_units(tick, i64::from(HZ));
+        let ctx = effectcraft_render::EvalCtx::new(&reopened, cid, comp, at);
+        effectcraft_render::shapes::render(&ctx, layer, contents, 1.).img.data
+    };
+    let late = render(60);
+    assert!(late.iter().any(|p| p[3] > 0.));
+    assert!(render(120).iter().all(|p| p[3] == 0.));
+    assert!(render(0).iter().any(|p| p[3] > 0.));
+    assert_eq!(late, render(60));
+    assert!(s.undo());
+    assert_eq!(before.comp(cid), s.active_comp());
+}
+
+#[test]
+fn emitter_reads_only_the_selected_closed_outline_in_composition_pixels() {
+    use craft_plugin_review::field::emitter::{Emitter, Geometry};
+    let e = Emitter { geometry: Geometry::Mask, burst: 4, rate: 0, lifetime: 2, ..Default::default() };
+    let mut s = fixture(Command::Emitter(e.clone()));
+    s.state.selected_layers.truncate(1);
+    s.state.selected_vertices.clear();
+    assert!(s.scene_offer().is_err());
+    s.execute("mask.new", json!({"vertices":[[0,0],[12,0],[12,10],[0,10]],"closed":true})).unwrap();
+    let scene = s.scene_offer().unwrap();
+    let (_, frames, _) = particles::stage(&scene, &e, &|| false).unwrap();
+    assert_eq!(frames[0].particles.len(), 4);
+    for &([x, y], _, _) in &frames[0].particles {
+        assert!((14.0..26.0).contains(&x) && (35.0..45.0).contains(&y));
+    }
+    s.state.selected_vertices.clear();
+    assert!(s.enable_scene(&scene).is_err());
+    let over = fixture(Command::Emitter(Emitter { burst: 257, rate: 0, lifetime: 1, ..Default::default() }));
+    assert!(over.scene_offer().is_err());
+}
