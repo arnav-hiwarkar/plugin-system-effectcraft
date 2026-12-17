@@ -358,7 +358,16 @@ Desktop builds with `plugin-gpu` offer **Compare GPU with CPU on this preview** 
 
 ### Exporting a saved stack
 
-In a linear working space the GPU compositor can run a saved stack of Raster and unsplit CRT passes in one dispatch. Set Strength to 100% and keep contrast and saturation neutral. Screen patterns are calculated at the render scale. Other stacks, unsupported inputs and private CPU comparisons keep the CPU path. On a plain animated layer with Optical Stack first, it can use the source pixels directly when the layer already covers the required area. Consecutive CPU effects share one buffer until a GPU step or placement needs the result. A GPU effect before the stack still requires a readback. The preview comparison remains separate from export.
+### GPU rendering and movie output
+
+In a linear working space, use full Strength and neutral contrast and saturation for these GPU paths.
+
+- A saved stack of Raster and unsplit CRT passes can run in one dispatch. The screen pattern follows render scale.
+- A stack composed of Bloom and Soft Glow keeps its intermediate textures on the GPU. Each pass extracts highlights, filters rows, then filters columns and merges with the source. The work limit is 512 × 1,024 × 1,024 units per stack. Each pass charges pixel count times (4 × scaled radius + 3). A large radius at 4K can exceed that budget even if the layer fits the normal pixel limit.
+
+Mixed stacks, Diffusion, unsupported inputs and the private CPU comparison use the CPU path. Consecutive CPU effects share one buffer until a GPU step or placement needs the result. A preceding GPU step can require a readback for a CPU effect. A few pixels may round differently near a threshold. Choose the CPU renderer for exact CPU reference comparisons.
+
+On macOS, GPU rendering and VideoToolbox encoding are independent choices. For eligible 8-bit SDR H.264 and HEVC jobs the GPU writes into the encoder pool's NV12 surfaces. The export timing reports how many frames used them. Main 10 keeps a separate path. For a comparison run, set `EFFECTCRAFT_DISABLE_SHARED_NV12=1` for that process. This changes the transfer path while keeping the same encoder.
 
 For dense opaque gradients and footage, the renderer can decode exact 8-bit values while preparing the linear image. It checks each channel against the working space’s table and uses the usual transfer function for any other pixel, including partial alpha. This does not reduce the project bit depth.
 
