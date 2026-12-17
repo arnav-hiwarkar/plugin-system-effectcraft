@@ -1,6 +1,6 @@
 //! Automation registry: every interactive element registers a stable id and its screen rect each
 //! frame, so agents can click/drag by id (`ui.click {id:"timeline.track.V1.lock"}`) and
-//! `ui.inspect` can report the full on-screen widget tree.
+//! `ui.inspect` can report public widgets. Private package controls stay local to the editor.
 
 use egui::Rect;
 use serde::Serialize;
@@ -12,6 +12,12 @@ pub struct Element {
     pub rect: [f32; 4],
     #[serde(skip)]
     pub(crate) response_id: Option<egui::Id>,
+}
+
+impl Element {
+    pub(crate) fn private_package(&self) -> bool {
+        self.id.starts_with("dialog.pluginPackage.") || self.id.starts_with("pluginWorkspace.")
+    }
 }
 
 #[derive(Default)]
@@ -66,11 +72,16 @@ impl Registry {
         std::mem::swap(&mut self.previous, &mut self.elements);
     }
     pub fn find(&self, id: &str) -> Option<&Element> {
-        self.previous.iter().chain(self.elements.iter()).find(|e| e.id == id)
+        self.previous.iter().chain(self.elements.iter()).find(|e| e.id == id && !e.private_package())
+    }
+    /// Read-only requests can arrive after a local draw, before another UI pass
+    /// has had a chance to hide the package view.
+    pub(crate) fn public_previous(&self) -> impl Iterator<Item = &Element> {
+        self.previous.iter().filter(|e| !e.private_package())
     }
     /// Elements whose id starts with a prefix.
     pub fn query(&self, prefix: &str) -> Vec<&Element> {
-        self.previous.iter().filter(|e| e.id.starts_with(prefix)).collect()
+        self.public_previous().filter(|e| e.id.starts_with(prefix)).collect()
     }
 }
 

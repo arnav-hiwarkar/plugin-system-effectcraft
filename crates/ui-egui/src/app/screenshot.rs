@@ -343,6 +343,43 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
+    fn package_views_stay_private_from_admission_until_screenshot_retirement() {
+        use crate::panels::plugin_package;
+
+        let mut app = EffectcraftApp::new(Session::default());
+        let ctx = egui::Context::default();
+        let geom = DrawGeometry { rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960., 720.)), ppp: 1., epoch: 0 };
+        app.draw_geom = Some(geom);
+        plugin_package::open(&mut app);
+        let draw = |app: &mut EffectcraftApp, visible: bool| {
+            assert!(app.session.command_gate.is_none());
+            app.auto.begin_frame();
+            let tokens = app.tokens;
+            let _ = ctx.run_ui(Default::default(), |ui| {
+                plugin_package::panel(app, ui, geom.rect);
+                plugin_package::show(app, &ctx, &tokens);
+            });
+            for id in ["pluginWorkspace.review", "dialog.pluginPackage.choose"] {
+                assert_eq!(app.auto.elements.iter().any(|e| e.id == id), visible, "{id}");
+            }
+            assert_eq!(app.dialog, Some(crate::Dialog::PluginPackage));
+        };
+        draw(&mut app, true);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.admit_screenshot(&ctx, None, ShotTarget::Window, tx);
+        draw(&mut app, false);
+        app.now += SCREENSHOT_SETTLE_S + 0.1;
+        app.ui_pass_seq += SCREENSHOT_SETTLE_PASSES;
+        app.issue_screenshots(&ctx, geom);
+        assert!(app.pending_screenshots[0].slot.is_some());
+        draw(&mut app, false);
+        app.now += SCREENSHOT_TIMEOUT_S;
+        app.timeout_screenshots();
+        assert_eq!(rx.try_recv().unwrap()["ok"], false);
+        draw(&mut app, true);
+    }
+
+    #[test]
     fn queued_screenshots_recheck_sources_when_the_capture_completes() {
         let dir = std::env::temp_dir().join(format!("effectcraft-pending-shot-protection-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

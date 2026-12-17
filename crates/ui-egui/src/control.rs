@@ -917,20 +917,26 @@ pub fn base64(data: &[u8]) -> String {
 pub fn inspect(app: &EffectcraftApp, ctx: &egui::Context) -> Value {
     // A logic-only tick refreshes the viewport information but not `InputState`'s screen rect.
     let size = ctx.input(|i| i.viewport().inner_rect).map_or_else(|| ctx.content_rect().size(), |r| r.size());
-    let keyboard_focus = craft_ui::runtime::access::focused_node(ctx).or_else(|| ctx.memory(|m| m.focused())).map(|id| {
+    let keyboard_focus = craft_ui::runtime::access::focused_node(ctx).or_else(|| ctx.memory(|m| m.focused())).and_then(|id| {
         let automation = app.auto.elements.iter().chain(app.auto.previous.iter()).find(|e| e.response_id == Some(id));
+        // Some shared controls have only a rectangle or no registry binding.
+        // Keep the private focus id and its geometry out of read-only replies too.
+        if app.dialog == Some(crate::Dialog::PluginPackage)
+            || automation.is_some_and(|e| e.private_package())
+            || (automation.is_none() && app.dialog.is_none() && app.ui.focused == PanelKind::PluginWorkspace)
+        {
+            return None;
+        }
         let rect = ctx.read_response(id).map(|r| [r.rect.min.x, r.rect.min.y, r.rect.width(), r.rect.height()]).or_else(|| automation.map(|e| e.rect));
         // The registry names screen elements independently of egui's internal ids. Report
         // exact rectangle matches rather than guessing which enclosing panel owns focus.
-        let candidates: Vec<&str> = app
-            .auto
-            .previous
-            .iter()
-            .filter(|e| rect.is_some_and(|r| e.rect.iter().zip(r).all(|(a, b)| (*a - b).abs() < 0.01)))
-            .map(|e| e.id.as_str())
-            .collect();
+        let matches_focus = |e: &crate::automation::Element| rect.is_some_and(|r| e.rect.iter().zip(r).all(|(a, b)| (*a - b).abs() < 0.01));
+        if automation.is_none() && app.auto.elements.iter().chain(app.auto.previous.iter()).any(|e| e.private_package() && matches_focus(e)) {
+            return None;
+        }
+        let candidates: Vec<&str> = app.auto.public_previous().filter(|e| matches_focus(e)).map(|e| e.id.as_str()).collect();
         let automation_id = automation.map(|e| e.id.as_str());
-        json!({"id": format!("{:016x}", id.value()), "rect": rect, "automationId": automation_id, "registryCandidates": candidates})
+        Some(json!({"id": format!("{:016x}", id.value()), "rect": rect, "automationId": automation_id, "registryCandidates": candidates}))
     });
     let mut ui = json!(app.ui);
     // The viewer's Resolution is the active comp's (kept in the project).
@@ -947,7 +953,7 @@ pub fn inspect(app: &EffectcraftApp, ctx: &egui::Context) -> Value {
         "activeComp": app.session.state.active_comp.map(|i| i.0),
         "selectedLayers": app.session.state.selected_layers.iter().map(|c| c.0).collect::<Vec<_>>(),
         "selectedKeys": app.session.state.selected_keys.len(),
-        "elements": app.auto.previous.len(),
+        "elements": app.auto.public_previous().count(),
         "keyboardFocus": keyboard_focus,
         // Fresh viewport focus only: in a logic-only tick `InputState::focused` still holds the
         // previous full pass's value, and the app field is that same fresh value.
@@ -1103,6 +1109,40 @@ pub fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn local_package_controls_do_not_reappear_in_read_only_replies() {
+        let mut app = crate::EffectcraftApp::new(effectcraft_engine::Session::default());
+        let ctx = egui::Context::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(20., 20.));
+        let id = egui::Id::unique("card-destination");
+        let field = "dialog.pluginPackage.card.headline";
+        let saved = "pluginWorkspace.surface.0";
+        app.auto.add(field, rect, "Private destination");
+        app.auto.elements[0].response_id = Some(id);
+        app.auto.add(saved, rect, "Private mesh");
+        app.auto.add("effects.pluginPackage", rect, "Plugin Package");
+        assert!(app.auto.find(field).is_none());
+        app.auto.begin_frame();
+        ctx.memory_mut(|m| m.request_focus(id));
+        assert_eq!(ctx.memory(|m| m.focused()), Some(id));
+        let state = super::inspect(&app, &ctx);
+        assert!(state["keyboardFocus"].is_null());
+        assert_eq!(state["elements"], 1);
+        assert!(super::point(&app, &serde_json::json!({"id": field})).is_err());
+        assert!(app.auto.find(saved).is_none());
+        assert!(app.auto.query("dialog.pluginPackage").is_empty());
+        let super::Outcome::Done(reply) = super::elements(&app, &serde_json::json!({})) else { panic!() };
+        assert_eq!(reply["result"].as_array().unwrap().len(), 1);
+        assert_eq!(reply["result"][0]["id"], "effects.pluginPackage");
+
+        // An unrelated public widget may occupy the same space in a later frame.
+        app.auto.add("public", rect, "Public");
+        app.auto.elements[0].response_id = Some(id);
+        let state = super::inspect(&app, &ctx);
+        assert_eq!(state["keyboardFocus"]["automationId"], "public");
+        assert_eq!(state["keyboardFocus"]["registryCandidates"], serde_json::json!(["effects.pluginPackage"]));
+    }
+
     #[test]
     fn a_native_render_with_no_running_jobs_still_checks_its_own_completion() {
         let waiter = super::JobWaiter {

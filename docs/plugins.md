@@ -52,9 +52,12 @@ selection and undo history alone. **Cancel** discards the private report. Make
 any fixes in the timeline, then review and inspect again. Changing the project,
 composition, selection, playhead or package invalidates the review.
 
-During automated and injected input passes, EffectCraft hides the package dialog
-contents and the Plugin Workspace, including findings, saved results, controls
-and private frames. Return to desktop input to resume a current review.
+EffectCraft hides the package dialog contents and the Plugin Workspace during
+automated and injected input passes and while a control screenshot is pending.
+This covers findings, saved results, controls and private frames. Read-only UI
+requests omit private widget labels, locations and focus details even after a
+local draw. A screenshot leaves the review open. When capture finishes or times
+out, resume the review on the desktop if its target is still current.
 
 Inspection refuses more than 4,096 layers or 4 MiB of combined layer names.
 Clear large selections before review if prompted. A package’s lower layer or

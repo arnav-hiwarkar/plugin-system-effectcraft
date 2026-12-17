@@ -381,7 +381,6 @@ fn accept_picker(app: &mut EffectcraftApp, serial: Option<u64>, paths: Result<Ve
             _ => Err(tr("Choose one folder.").to_string()),
         });
         if let Err(error) = result {
-            app.ui.status = error.clone();
             app.plugin_package = Some(Flow::Choose { error: Some(error) });
             app.dialog = Some(Dialog::PluginPackage);
         }
@@ -477,6 +476,13 @@ const WORKSPACE: crate::dock::PanelKind = crate::dock::PanelKind::PluginWorkspac
 
 fn blocked(app: &EffectcraftApp) -> bool {
     app.synthetic_in_flight || app.agent_in_flight || app.session.command_gate.is_some()
+}
+
+// A screenshot settles over multiple frames after the command gate is restored.
+// Hide both views until the last callback or timeout, without treating a local
+// picker's reply as synthetic input or cancelling the artist's review.
+fn hide_review(app: &EffectcraftApp) -> bool {
+    blocked(app) || !app.pending_screenshots.is_empty()
 }
 
 fn check_selection(app: &mut EffectcraftApp) {
@@ -636,7 +642,7 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
     check_selection(app);
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(8.0)).layout(egui::Layout::top_down(egui::Align::Min)));
     // A disabled panel still renders textures, polls workers and reads keyboard state.
-    if blocked(app) {
+    if hide_review(app) {
         ui.label(tr("The plugin workspace is private during automation."));
         return;
     }
@@ -677,7 +683,8 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
                     && !disabled
                     && let Err(error) = crate::menus::invoke(app, ui.ctx(), "plugin.review.clear", serde_json::json!({}))
                 {
-                    app.ui.status = error;
+                    app.plugin_package = Some(Flow::Choose { error: Some(error) });
+                    app.dialog = Some(Dialog::PluginPackage);
                 }
             }
             ui.separator();
@@ -946,7 +953,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
     {
         flow = Flow::Choose { error: Some(tr("The package changed. Choose a package to review again.").to_string()) };
     }
-    let automated = blocked(app);
+    let automated = hide_review(app);
     let mut act: Option<Act> = None;
     let height = match &flow {
         Flow::Choose { error: None } | Flow::Picking(..) => 205.0,
@@ -1324,7 +1331,6 @@ fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
                         app.dialog = None;
                     }
                     Err(error) => {
-                        app.ui.status = error.clone();
                         app.plugin_package = Some(Flow::Choose { error: Some(error) });
                     }
                 }
@@ -1425,7 +1431,6 @@ fn apply(app: &mut EffectcraftApp) {
         }
         Err(e) => {
             app.dialog = Some(Dialog::PluginPackage);
-            app.ui.status = e.clone();
             app.plugin_package = Some(Flow::Offered { offer, error: Some(format!("{e} {}", tr("Enable again to retry."))), camera });
         }
     }
@@ -1887,7 +1892,7 @@ mod tests {
         assert!(!on.ready());
         let tokens = app.tokens;
         let _ = ctx.run_ui(Default::default(), |ui| preview(&mut app, ui, &tokens, &mut on));
-        assert!(app.auto.find("dialog.pluginPackage.preview").is_none());
+        assert!(!app.auto.elements.iter().any(|e| e.id == "dialog.pluginPackage.preview"));
         on.reconcile();
         assert!(on.dirty);
         app.plugin_package = Some(Flow::Enabled(on));
@@ -1917,6 +1922,34 @@ mod tests {
     }
 
     #[test]
+    fn capture_hides_an_already_drawn_preview_without_restarting_or_retiring_it() {
+        let (mut app, _) = enabled_beacon();
+        let ctx = egui::Context::default();
+        shown_beacon(&mut app, &ctx);
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(960., 720.));
+        let draw = |app: &mut EffectcraftApp| {
+            app.auto.begin_frame();
+            let _ = ctx.run_ui(Default::default(), |ui| panel(app, ui, bounds));
+        };
+        draw(&mut app);
+        assert!(app.auto.elements.iter().any(|e| e.id == "dialog.pluginPackage.lightX"));
+        let Some(Flow::Enabled(on)) = &app.plugin_package else { panic!() };
+        let scope = on.scope;
+        let texture = on.preview.as_ref().unwrap().texture.id();
+        app.draw_geom = Some(crate::DrawGeometry { rect: bounds, ppp: 1., epoch: 0 });
+        let (tx, _rx) = std::sync::mpsc::channel();
+        app.admit_screenshot(&ctx, None, crate::ShotTarget::Window, tx);
+        draw(&mut app);
+        assert!(app.auto.previous.iter().any(|e| e.id == "dialog.pluginPackage.lightX"));
+        assert!(app.auto.query("dialog.pluginPackage.").is_empty());
+        assert!(!app.auto.elements.iter().any(|e| e.private_package()));
+        let Some(Flow::Enabled(on)) = &app.plugin_package else { panic!() };
+        assert_eq!(on.scope, scope);
+        assert_eq!(on.preview.as_ref().unwrap().texture.id(), texture);
+        assert!(on.ready() && on.pending.is_none());
+    }
+
+    #[test]
     fn automated_passes_neither_expose_numeric_controls_nor_start_private_renders() {
         for synthetic in [true, false] {
             let (mut app, _) = enabled_beacon();
@@ -1930,13 +1963,13 @@ mod tests {
                 });
             };
             draw(&mut app);
-            assert!(app.auto.find("dialog.pluginPackage.lightX").is_none());
+            assert!(!app.auto.elements.iter().any(|e| e.id == "dialog.pluginPackage.lightX"));
             assert!(matches!(&app.plugin_package, Some(Flow::Enabled(on)) if on.dirty && on.pending.is_none()));
             // Even while hidden, a selection change must retire the grant.
             app.session.state.selected_layers.clear();
             draw(&mut app);
             assert!(matches!(app.plugin_package, Some(Flow::Stale(_))));
-            assert!(app.auto.find("dialog.pluginPackage.enable").is_none());
+            assert!(!app.auto.elements.iter().any(|e| e.id == "dialog.pluginPackage.enable"));
         }
     }
 
@@ -2081,7 +2114,7 @@ mod tests {
             let tokens = app.tokens;
             let ctx = egui::Context::default();
             let _ = ctx.run_ui(Default::default(), |_| show(&mut app, &ctx, &tokens));
-            assert!(app.auto.find("dialog.pluginPackage.choose").is_none());
+            assert!(!app.auto.elements.iter().any(|e| e.id == "dialog.pluginPackage.choose"));
             dispatch(&mut app, Some(Act::ConfirmRemoval));
             assert!(matches!(app.plugin_package, Some(Flow::Cleanup(_))));
             app.synthetic_in_flight = false;
@@ -2103,7 +2136,7 @@ mod tests {
             let tokens = app.tokens;
             let ctx = egui::Context::default();
             let _ = ctx.run_ui(Default::default(), |_| show(&mut app, &ctx, &tokens));
-            assert!(app.auto.find("dialog.pluginPackage.review").is_none());
+            assert!(!app.auto.elements.iter().any(|e| e.id == "dialog.pluginPackage.review"));
             assert!(matches!(app.plugin_package, Some(Flow::Inspection(_))));
         }
     }
