@@ -389,3 +389,49 @@ fn particle_motion_is_grant_bound_and_scrubs_the_same_native_bake() {
     assert!(s.undo());
     assert_eq!(before.comp(scene.target.comp), s.active_comp());
 }
+
+#[test]
+fn refused_scene_preview_invalidates_the_previous_ticket_and_spares_other_bytes() {
+    let mut s = fixture(Command::Rig(rig::Rig::default()));
+    let mut tool = s.scene_offer().unwrap().offer.tool;
+    // Keep deliberate worker failures private to this test's digest.
+    tool.id = "studio.example.previewhealth".into();
+    let digest = s.plugin_review_import(&tool.pack().unwrap()).unwrap().digest;
+    let before = s.project.clone();
+    let (p, previous) = proposal(&s);
+    let wait = std::time::Duration::from_secs(10);
+    // Exercise SDK refusal without pinning its exact strike threshold.
+    for _ in 0..16 {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let Ok(task) = PreviewTask::<()>::start_reviewed(
+            &digest,
+            |_| panic!("simulated preview failure"),
+            move || {
+                let _ = tx.send(());
+            },
+        ) else {
+            break;
+        };
+        rx.recv_timeout(wait).unwrap();
+        assert!(task.poll().unwrap().is_err());
+    }
+    assert!(s.preview_scene(&p, || {}).is_err());
+    assert!(s.apply_scene(p, previous).is_err());
+    assert!(Arc::ptr_eq(&before, &s.project));
+
+    tool.title = "Revised Scene".into();
+    assert_ne!(s.plugin_review_import(&tool.pack().unwrap()).unwrap().digest, digest);
+    let p = s.enable_scene(&s.scene_offer().unwrap()).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let task = s
+        .preview_scene(&p, move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+    rx.recv_timeout(wait).unwrap();
+    let current = task.poll().unwrap().unwrap();
+    assert!(Arc::ptr_eq(&before, &s.project));
+    s.apply_scene(p, current).unwrap();
+    assert!(s.undo());
+    assert!(s.project.same_content(&before));
+}

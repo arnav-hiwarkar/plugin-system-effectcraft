@@ -188,7 +188,8 @@ pub(super) fn preview(
     wake: impl FnOnce() + Send + 'static,
 ) -> Result<PreviewTask<Preview>, String> {
     let cancel = p.grant.cancellation();
-    PreviewTask::start_interruptible(
+    PreviewTask::start_reviewed(
+        &p.scene.offer.status.digest,
         move |stop| {
             let request = cancel.for_request(stop.clone())?;
             let stopped = || request.is_cancelled() || ticket.is_cancelled();

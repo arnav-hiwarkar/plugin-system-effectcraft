@@ -177,7 +177,8 @@ impl Session {
         let footage = self.review_footage();
         let expr = self.expr.clone();
         let opts = self.render_opts(RenderOpts { scale: 1., backend: Backend::Cpu, ..Default::default() });
-        PreviewTask::start_interruptible(
+        PreviewTask::start_reviewed(
+            &scene.offer.status.digest,
             move |stop| {
                 let request = grant.cancellation().for_request(stop.clone())?;
                 let stopped = || request.is_cancelled() || ticket.is_cancelled();

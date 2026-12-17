@@ -146,20 +146,22 @@ impl Job {
         work: impl FnOnce(Arc<AtomicBool>) -> Result<LayerFrame, String> + Send + 'static,
         wake: impl FnOnce() + Send + 'static,
         key: Option<u32>,
-        original: bool,
+        reviewed_digest: Option<&str>,
         background: [f32; 3],
     ) -> Result<Self, String> {
-        let task = PreviewTask::start_interruptible(
-            move |worker| {
-                let frame = work(worker.clone())?;
-                if worker.load(Ordering::Acquire) {
-                    return Err("Preview cancelled.".into());
-                }
-                Ok(Shot::of(frame, background))
-            },
-            wake,
-        )?;
-        Ok(Job { task, superseded: false, key, original })
+        let render = move |worker: Arc<AtomicBool>| {
+            let frame = work(worker.clone())?;
+            if worker.load(Ordering::Acquire) {
+                return Err("Preview cancelled.".into());
+            }
+            Ok(Shot::of(frame, background))
+        };
+        let task = match reviewed_digest {
+            Some(digest) => PreviewTask::start_reviewed(digest, render, wake),
+            // Compare renders the unmodified project without running the package.
+            None => PreviewTask::start_interruptible(render, wake),
+        }?;
+        Ok(Job { task, superseded: false, key, original: reviewed_digest.is_none() })
     }
 
     /// Whether the dialog no longer wants this frame: the controls changed after a package
@@ -1321,13 +1323,17 @@ fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
         on.dirty = false;
         on.error = None;
         let key = on.look.preview_frame;
-        match app.session.plugin_layer_job(&on.grant, &on.look, PREVIEW_SIDE).and_then(|work| Job::start(work, wake, key, false, background)) {
+        match app
+            .session
+            .plugin_layer_job(&on.grant, &on.look, PREVIEW_SIDE)
+            .and_then(|work| Job::start(work, wake, key, Some(&on.offer.status.digest), background))
+        {
             Ok(job) => on.pending = Some(job),
             Err(e) => on.error = Some(e),
         }
     } else if on.error.is_none() && on.stage.note.is_none() && on.stage.wants_original(&on.look) {
         let key = on.look.preview_frame;
-        match app.session.plugin_layer_original_job(&on.grant, &on.look, PREVIEW_SIDE).and_then(|work| Job::start(work, wake, key, true, background)) {
+        match app.session.plugin_layer_original_job(&on.grant, &on.look, PREVIEW_SIDE).and_then(|work| Job::start(work, wake, key, None, background)) {
             Ok(job) => on.pending = Some(job),
             Err(e) => on.stage.note = Some(e),
         }

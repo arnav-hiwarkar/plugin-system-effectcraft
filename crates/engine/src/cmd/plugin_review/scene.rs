@@ -504,7 +504,8 @@ impl Session {
         let wipe_files = p.wipe_files.clone();
         let footage = self.review_footage();
         let cancellation = p.grant.cancellation();
-        PreviewTask::start_interruptible(
+        PreviewTask::start_reviewed(
+            &p.scene.offer.status.digest,
             move |stop| {
                 let stopped = || ticket.is_cancelled() || stop.load(std::sync::atomic::Ordering::Acquire);
                 let mut images = Vec::new();

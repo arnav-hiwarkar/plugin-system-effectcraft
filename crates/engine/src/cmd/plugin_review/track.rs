@@ -246,7 +246,9 @@ impl Session {
     pub fn tracking_step(&self, run: Run, anchor: Option<pin::Centers>, wake: impl FnOnce() + Send + 'static) -> Result<PreviewTask<Run>, String> {
         self.check_tracking_run(&run)?;
         let footage = self.review_footage();
-        PreviewTask::start_interruptible(
+        let digest = run.offer.tool.status.digest.clone();
+        PreviewTask::start_reviewed(
+            &digest,
             move |stop| {
                 let request = run.grant.cancellation().for_request(stop.clone())?;
                 let reader = CancellableFootage { inner: footage.as_ref(), cancel: stop };

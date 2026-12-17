@@ -39,6 +39,7 @@ struct Binding {
 pub struct Permission {
     binding: Binding,
     grant: CardGrant<Binding>,
+    digest: String,
     latest: Mutex<Option<Arc<()>>>,
 }
 
@@ -160,7 +161,7 @@ impl Session {
         }
         let binding = Binding { instance: current, headline, badge };
         let grant = self.plugin_review.enable_card(offer, binding.clone())?;
-        Ok(Permission { binding, grant, latest: Mutex::new(None) })
+        Ok(Permission { binding, grant, digest: offer.status.digest.clone(), latest: Mutex::new(None) })
     }
 
     fn current_card(&self, permission: &Permission) -> Result<Binding, String> {
@@ -201,7 +202,8 @@ impl Session {
         let background = comp.background;
         let scale = (360.0 / f64::from(comp.width.max(comp.height).max(1))).min(1.0);
         let opts = self.render_opts(RenderOpts { scale, backend: Backend::Cpu, ..Default::default() });
-        PreviewTask::start_interruptible(
+        PreviewTask::start_reviewed(
+            &permission.digest,
             move |stop| {
                 let request = cancelled.for_request(stop.clone())?;
                 let (_, project) = binding.stage(&values)?;

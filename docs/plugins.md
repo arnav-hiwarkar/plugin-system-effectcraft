@@ -16,6 +16,13 @@ Cancelling the save prompt keeps the current review and controls. Workers receiv
 signal without a join. A staged QOI still needs the current review to publish. Save keeps
 applied native edits, never the grant.
 
+Repeated worker panics or timeouts can stop further private previews for the
+reviewed package digest. This covers layer renders, cards, scene tools (including
+filters and reveals), tracking steps and picture previews. A different package
+with the same name and version has its own record if its bytes differ. Comparing
+the original frame, choosing or verifying files and publishing output are separate
+operations. A refused preview leaves the project unchanged.
+
 ## Inspect a composition before handoff
 
 Open the composition you want to check. In **Effect → Plugin Package…**, use
