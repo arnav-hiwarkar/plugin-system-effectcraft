@@ -1,0 +1,227 @@
+use super::{Act, EffectcraftApp, PreviewTask, blocked, tr};
+use effectcraft_engine::commands::plugin_review::track::{Offer, Region, Run};
+
+pub(crate) struct Dialog {
+    title: String,
+    offer: Result<Offer, String>,
+    region: Region,
+    run: Option<Run>,
+    pending: Option<PreviewTask<Run>>,
+    texture: Option<(usize, egui::TextureHandle)>,
+    stabilized: Option<(usize, egui::TextureHandle)>,
+    frame: usize,
+    corner: usize,
+    centers: [[i32; 2]; 4],
+    progress: usize,
+}
+
+impl Dialog {
+    pub(super) fn new(title: String, offer: Result<Offer, String>) -> Self {
+        let dimensions = offer.as_ref().map_or([32; 2], Offer::size);
+        let size = dimensions.map(|v| v.min(384));
+        let origin = std::array::from_fn(|i| (dimensions[i] - size[i]) / 2);
+        let count = offer.as_ref().map_or(2, |o| o.limit().min(24));
+        Self {
+            title,
+            offer,
+            region: Region { origin, size, count },
+            run: None,
+            pending: None,
+            texture: None,
+            stabilized: None,
+            frame: 0,
+            corner: 0,
+            centers: [[0; 2]; 4],
+            progress: 0,
+        }
+    }
+
+    pub(super) fn show(&mut self, app: &mut EffectcraftApp, ui: &mut egui::Ui, act: &mut Option<Act>) -> Option<String> {
+        ui.strong(&self.title);
+        if let Err(e) = self.panel(app, ui, act) {
+            self.pending = None;
+            self.run = None;
+            self.texture = None;
+            self.stabilized = None;
+            self.offer = Err(e.clone());
+            if ui.button(tr("Review Again")).clicked() {
+                *act = Some(Act::ReviewAgain);
+            }
+            return Some(e);
+        }
+        None
+    }
+
+    fn panel(&mut self, app: &mut EffectcraftApp, ui: &mut egui::Ui, act: &mut Option<Act>) -> Result<(), String> {
+        let offer = self.offer.as_ref().map_err(Clone::clone)?;
+        app.session.check_tracking(offer)?;
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            return Ok(());
+        }
+        ui.label(&offer.description);
+        if let Some(task) = &self.pending {
+            let Some(result) = task.poll() else {
+                ui.label(format!("{} / {} · {}", self.progress, self.region.count, tr("Tracking…")));
+                return Ok(());
+            };
+            self.pending = None;
+            let run = result?;
+            self.progress = run.count();
+            self.frame = self.progress.saturating_sub(1);
+            self.run = Some(run);
+        }
+        let mut anchor = None;
+        if let Some(run) = self.run.as_mut() {
+            app.session.check_tracking_run(run)?;
+            if !run.following() {
+                let adjusting = run.needs_anchor().is_some();
+                if let Some(msg) = run.needs_anchor() {
+                    ui.label(format!("{} · {msg}", self.frame));
+                } else {
+                    ui.add(egui::Slider::new(&mut self.frame, 0..=run.count() - 1).text(tr("Preview frame")));
+                }
+                ui.horizontal(|ui| {
+                    for (i, label) in ["Upper left", "Upper right", "Lower right", "Lower left"].iter().enumerate() {
+                        ui.selectable_value(&mut self.corner, i, tr(label));
+                    }
+                });
+                let [w, h] = self.region.size.map(|d| d as usize);
+                if self.texture.as_ref().is_none_or(|(i, _)| *i != self.frame) {
+                    let image = egui::ColorImage::from_gray([w, h], run.crop(self.frame).ok_or("Missing tracked crop.")?);
+                    self.texture = Some((self.frame, ui.ctx().load_texture("tracking-crop", image, egui::TextureOptions::LINEAR)));
+                }
+                let (_, texture) = self.texture.as_ref().ok_or("Missing preview.")?;
+                let size = egui::vec2(w as f32, h as f32);
+                let scale = (ui.available_width() / size.x).min(186. / size.y);
+                let response =
+                    ui.add(egui::Image::new((texture.id(), size * scale)).alt_text(tr("Approved source crop with numbered features")).sense(if adjusting {
+                        egui::Sense::click()
+                    } else {
+                        egui::Sense::hover()
+                    }));
+                let points = if adjusting {
+                    let center = &mut self.centers[self.corner];
+                    if response.clicked()
+                        && let Some(pos) = response.interact_pointer_pos()
+                    {
+                        let p = (pos - response.rect.min) / scale;
+                        *center = [(p.x as i32).clamp(5, w as i32 - 6), (p.y as i32).clamp(5, h as i32 - 6)];
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Slider::new(&mut center[0], 5..=w as i32 - 6).text(tr("Feature X")));
+                        ui.add(egui::Slider::new(&mut center[1], 5..=h as i32 - 6).text(tr("Feature Y")));
+                    });
+                    if !ui.button(tr("Confirm Four Points and Track")).clicked() || blocked(app) {
+                        paint(ui, response.rect, scale, self.centers.map(|p| p.map(f64::from)), self.corner);
+                        return Ok(());
+                    }
+                    anchor = Some(self.centers);
+                    None
+                } else {
+                    let existing = run.correction(self.frame, self.corner);
+                    let mut delta = existing.unwrap_or_default();
+                    let changed = ui
+                        .horizontal(|ui| {
+                            let x = ui.add(egui::Slider::new(&mut delta[0], -128.0..=128.0).text(tr("Offset X")));
+                            let y = ui.add(egui::Slider::new(&mut delta[1], -128.0..=128.0).text(tr("Offset Y")));
+                            x.changed() || y.changed()
+                        })
+                        .inner;
+                    if ui.button(tr("Set Offset Key")).clicked() || changed {
+                        run.correct(self.frame, self.corner, Some(delta))?;
+                        self.stabilized = None;
+                    } else if existing.is_some() && ui.button(tr("Remove Offset Key")).clicked() {
+                        run.correct(self.frame, self.corner, None)?;
+                        self.stabilized = None;
+                    }
+                    match run.features(self.frame) {
+                        Ok((quad, label)) => {
+                            ui.label(label);
+                            if let Ok(output) = run.output(self.frame) {
+                                ui.label(format!("{} · {:.1?}", tr("Corner Pin pixels"), output));
+                            }
+                            Some(quad)
+                        }
+                        Err(e) => {
+                            ui.label(e);
+                            None
+                        }
+                    }
+                };
+                if let Some(quad) = points {
+                    paint(ui, response.rect, scale, quad, self.corner);
+                }
+                if !adjusting {
+                    match run.pins() {
+                        Err(e) => {
+                            ui.label(e);
+                        }
+                        Ok(_) => {
+                            if offer.stabilizes() {
+                                if self.stabilized.as_ref().is_none_or(|(i, _)| *i != self.frame) {
+                                    let (dims, bytes) = run.stabilized_crop(self.frame)?;
+                                    let image = egui::ColorImage::from_rgba_unmultiplied(dims, &bytes);
+                                    self.stabilized = Some((self.frame, ui.ctx().load_texture("stabilized-crop", image, egui::TextureOptions::LINEAR)));
+                                }
+                                if let Some((_, tex)) = &self.stabilized {
+                                    ui.label(tr("Stabilized crop · transparent beyond the approved area"));
+                                    ui.add(egui::Image::new((tex.id(), size * scale)).alt_text(tr("Stabilized luma preview")));
+                                }
+                            }
+                            let apply = ui.button(tr("Bake Corner Pin"));
+                            app.auto.add("dialog.pluginPackage.track.apply", apply.rect, "Bake Corner Pin");
+                            if apply.clicked() && !blocked(app) {
+                                *act = Some(Act::Apply);
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+            }
+        } else {
+            ui.label(tr("The host can decode full frames. Only this raw luma crop goes to tracking. Corner Pin holds its end values outside the range."));
+            for (i, label) in ["Width", "Height"].iter().enumerate() {
+                ui.add(egui::Slider::new(&mut self.region.size[i], 32..=offer.size()[i].min(1024)).text(tr(label)));
+            }
+            for (i, label) in ["Left", "Top"].iter().enumerate() {
+                ui.add(egui::Slider::new(&mut self.region.origin[i], 0..=offer.size()[i] - self.region.size[i]).text(tr(label)));
+            }
+            ui.add(egui::Slider::new(&mut self.region.count, 2..=offer.limit()).text(tr("Frame count")));
+            match offer.range(self.region) {
+                Err(e) => {
+                    ui.label(e);
+                    return Ok(());
+                }
+                Ok(label) => {
+                    ui.label(label);
+                }
+            }
+            let enable = ui.button(tr("Allow Crop Reads and Reviewed Corner Pin"));
+            app.auto.add("dialog.pluginPackage.track.enable", enable.rect, "Allow Crop Reads and Reviewed Corner Pin");
+            if !enable.clicked() || blocked(app) {
+                return Ok(());
+            }
+            let [w, h] = self.region.size.map(|v| v as i32);
+            self.centers = [[w / 4, h / 4], [3 * w / 4, h / 4], [3 * w / 4, 3 * h / 4], [w / 4, 3 * h / 4]];
+            self.run = Some(app.session.enable_tracking(offer.clone(), self.region)?);
+        }
+        let ctx = ui.ctx().clone();
+        self.pending = Some(app.session.tracking_step(self.run.take().ok_or("Missing approval.")?, anchor, move || ctx.request_repaint())?);
+        Ok(())
+    }
+
+    pub(super) fn apply(&mut self, app: &mut EffectcraftApp) -> Result<(), String> {
+        app.session.apply_tracking(self.run.take().ok_or("Preview the track first.")?)
+    }
+}
+
+fn paint(ui: &egui::Ui, rect: egui::Rect, scale: f32, quad: [[f64; 2]; 4], corner: usize) {
+    let painter = ui.painter().with_clip_rect(rect);
+    let points = quad.map(|[x, y]| rect.min + egui::vec2(x as f32 + 0.5, y as f32 + 0.5) * scale);
+    for (i, &p) in points.iter().enumerate() {
+        let color = ui.visuals().text_color();
+        painter.line_segment([p, points[(i + 1) % 4]], egui::Stroke::new(1.5, color));
+        painter.circle_stroke(p, if i == corner { 7. } else { 4. }, egui::Stroke::new(2., color));
+        painter.text(p, egui::Align2::LEFT_BOTTOM, (i + 1).to_string(), egui::TextStyle::Body.resolve(ui.style()), color);
+    }
+}

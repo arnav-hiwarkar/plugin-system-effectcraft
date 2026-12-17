@@ -408,3 +408,18 @@ For dense opaque gradients and footage, the renderer can decode exact 8-bit valu
 If a saved optical effect refuses its input, the Render Queue fails the job and uses its normal partial-output cleanup. This includes failures in a nested composition or one field of an interlaced frame. The first reported reason appears in the export error. Frame commands for PNG, layered PSD, ProEXR and clipboard copies also refuse to publish a frame with a missing effect. These checks apply to effects the renderer evaluates. Skipped frames, disabled effects and existing sequence files are outside the check.
 
 To recover, restore a supported working space or reduce the source dimensions, then render the affected frame again. Disabling the effect is an explicit way to export without it. The interactive viewer can still show the input and log a warning when an effect refuses it.
+
+## Four-point tracking
+
+Use a kit revision that offers the Track command to EffectCraft. Open **Effect ▸ Plugin Package…** and choose the matching package after selecting layers.
+
+- **PinFollow** takes a video layer first and a separate solid or footage overlay second. Match dimensions, square pixels, Anchor, Position, Scale and Rotation. Keep those transforms static and joined. The four tracked points become the corners of the whole overlay. The preview shows the proposed outline on the source crop. It never decodes the overlay.
+- **HoldSteady** takes one video layer. It writes the inverse motion to that layer’s four outer corners. Large or unsafe warps can prevent a bake. The extra preview samples cached luma with nearest-neighbor filtering. Transparent areas there indicate the limit of the approved crop. Final rendering uses the full layer.
+
+Use independent 2D layers without effects, auto-orientation, proxies, stretch or time remapping. Unlock the destination and enable effects. Use square-pixel video at the composition rate. Align its start and the playhead to frames. Choose one continuous shot before the work area ends.
+
+1. Check the package, read layer, write layer and start time. Set Left, Top, Width and Height in source pixels and choose 2–120 frames. Each side must be 32–1024 pixels and all crops together must fit in 32 MiB. Allow travel plus at least five pixels around each feature.
+2. **Allow Crop Reads and Reviewed Corner Pin** authorizes this range and destination. The host may decode whole frames. Tracking only receives a fixed crop of raw RGB converted to 8-bit luma with weights 0.2126, 0.7152 and 0.0722. The first read pauses for point selection.
+3. Select each corner clockwise from upper left. Click textured features on one plane or use Feature X and Y. Confirm all four. Loss pauses reads on that frame. Reposition all four points and confirm to resume using cached crops. Cancel discards the proposal.
+4. Scrub Preview frame and inspect all four matches. Confidence is a heuristic. Repeated patterns and cuts can fool it. Offset sliders set a correction key for the selected point in reference pixels. Add zero keys to constrain its reach. Corrections interpolate between keys and hold beyond them. Remove Offset Key clears the selected key. Repair invalid geometry before baking.
+5. **Bake Corner Pin** adds one native effect with four editable point tracks in one undo step. End values hold beyond the range. Save and reopen to edit the baked keys without the package. Source crops, solve evidence and correction controls are session-only. A project edit, footage reload, selection or playhead change, or package reimport requires fresh review.
