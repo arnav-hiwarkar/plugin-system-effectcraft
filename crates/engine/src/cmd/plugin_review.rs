@@ -58,7 +58,7 @@ use std::sync::Arc;
 use craft_plugin_review::glow::MAX_PACKAGE_BYTES;
 use craft_plugin_review::recipe::{Motion, Timing};
 use craft_plugin_review::{Adapter, BoundProgram, reference::Reference};
-pub use craft_plugin_review::{Control, ControlPoint, Grant, PreviewTask, Settings, Status, control_panel, control_widget};
+pub use craft_plugin_review::{Control, ControlPoint, Grant, PreviewTask, Settings, Status, control_panel, control_widget, library, library_panel};
 use effectcraft_keyframe::{Keyframe, Value as Param, set_key};
 use effectcraft_project::build::Ids;
 use effectcraft_project::{EmbeddedMesh, ItemId, LayerId, Project, Uid};
@@ -546,7 +546,20 @@ impl Session {
     /// `plugin.review.import`, which reads only inside the automation roots. Like every import it
     /// replaces the previous review and invalidates any grant made for it.
     pub fn plugin_review_import_file(&mut self, path: &Path) -> std::result::Result<Status, String> {
+        self.plugin_review_clear();
         self.plugin_review.import_file(path)
+    }
+
+    pub fn plugin_review_entry(&mut self, entry: &library::Entry) -> std::result::Result<Status, String> {
+        self.plugin_review_clear();
+        let target = entry.target(library::Host::EffectCraft)?;
+        if let Some(reason) = &target.refusal {
+            return Err(reason.clone());
+        }
+        if !matches!(target.route, library::Route::Layer | library::Route::Card) {
+            return Err("Choose a layer or card package.".into());
+        }
+        entry.open(&mut self.plugin_review)
     }
 
     /// Review the Beacon package bundled with this build, as an explicit import like a file.
@@ -1029,14 +1042,9 @@ fn reply(status: Option<Status>) -> Result<Value> {
 /// review it. A failed read or an invalid package also clears the previous review.
 fn import(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "plugin.review.import";
+    s.plugin_review_clear();
     let path = str_p(p, "path").ok_or_else(|| bad(C, "missing `path` (a plugin package file)"))?;
-    let bytes = match s.services.read_file_bounded(path, MAX_PACKAGE_BYTES as u64) {
-        Ok(b) => b,
-        Err(e) => {
-            s.plugin_review_clear();
-            return Err(bad(C, format!("cannot read {path}: {e}")));
-        }
-    };
+    let bytes = s.services.read_file_bounded(path, MAX_PACKAGE_BYTES as u64).map_err(|e| bad(C, format!("cannot read {path}: {e}")))?;
     let status = s.plugin_review_import(&bytes).map_err(|e| bad(C, e))?;
     reply(Some(status))
 }

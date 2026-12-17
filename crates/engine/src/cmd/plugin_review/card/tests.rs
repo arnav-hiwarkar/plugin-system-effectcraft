@@ -49,6 +49,27 @@ fn render(s: &Session, p: &Permission) -> Preview {
 }
 
 #[test]
+fn library_card_requires_fresh_consent_and_a_missing_file_invalidates_the_preview() {
+    let (mut s, _, _) = fixture(false);
+    let old = grant(&s);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("card.craftplugin");
+    std::fs::write(&path, Card::guest().pack().unwrap()).unwrap();
+    let catalog = craft_plugin_review::library::Catalog::scan(dir.path(), || false).unwrap();
+    let entry = catalog.entries.first().unwrap();
+    assert!(!s.plugin_review_entry(entry).unwrap().enabled);
+    assert!(s.check_card_instance(&old).is_err());
+    let current = grant(&s);
+    let preview = render(&s, &current);
+    let before = s.project.clone();
+    std::fs::remove_file(path).unwrap();
+    assert!(s.plugin_review_entry(entry).is_err());
+    assert!(s.plugin_review_status().is_none());
+    assert!(s.apply_card_instance(current, preview).is_err());
+    assert!(Arc::ptr_eq(&before, &s.project));
+}
+
+#[test]
 fn private_frame_and_one_native_history_step_survive_removal() {
     let (mut s, master, sibling) = fixture(false);
     let before = s.project.clone();

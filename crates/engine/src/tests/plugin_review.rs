@@ -42,6 +42,44 @@ fn a_reviewed_package_is_display_data_and_never_enabled() {
 }
 
 #[test]
+fn a_changed_library_file_retires_the_layer_grant_before_rereading() {
+    use craft_plugin_review::{library::Catalog, reference::Reference};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("layer.craftplugin");
+    std::fs::write(&path, Reference::Beacon.bundled()).unwrap();
+    let catalog = Catalog::scan(dir.path(), || false).unwrap();
+    let entry = catalog.entries.first().unwrap();
+    let mut s = Session::default();
+    s.execute("comp.new", json!({"name":"Main","width":64,"height":64,"duration":1,"frameRate":30})).unwrap();
+    let id = s.execute("layer.newSolid", json!({"color":"#808080"})).unwrap()["layer"].as_u64().unwrap();
+    s.state.selected_layers = vec![LayerId(id)];
+    assert!(!s.plugin_review_entry(entry).unwrap().enabled);
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let look = LayerLook::from_grant(&offer, &grant);
+    let queued = s.plugin_layer_job(&grant, &look, 32).unwrap();
+    std::fs::write(&path, Reference::Grade.bundled()).unwrap();
+    assert!(s.plugin_review_entry(entry).is_err());
+    assert!(s.plugin_review_status().is_none());
+    assert!(queued(Default::default()).is_err());
+    assert!(s.plugin_layer_apply(grant, &look).is_err());
+    assert_eq!(beacons(&s, id), 0);
+}
+
+#[test]
+fn missing_import_arguments_and_failed_file_opens_discard_the_review() {
+    let mut s = Session::default();
+    s.plugin_review_import_bundled_beacon().unwrap();
+    assert!(s.execute("plugin.review.import", json!({})).is_err());
+    assert!(s.plugin_review_status().is_none());
+    s.plugin_review_import_bundled_beacon().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    assert!(s.plugin_review_import_file(&dir.path().join("missing.craftplugin")).is_err());
+    assert!(s.plugin_review_status().is_none());
+}
+
+#[test]
 fn retired_plugin_commands_have_no_fallback() {
     let mut s = Session::default();
     for id in [
