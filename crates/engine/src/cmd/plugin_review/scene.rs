@@ -3,6 +3,7 @@ mod cues;
 mod delivery;
 mod guides;
 pub use cues::{CueKind, VerifiedCue};
+mod mix;
 mod particles;
 pub mod picture;
 mod shake;
@@ -43,6 +44,10 @@ impl Scene {
     pub fn is_guides(&self) -> bool {
         matches!(self.offer.tool.command, Command::Guides(_))
     }
+    pub fn is_mix(&self) -> bool {
+        matches!(self.offer.tool.command, Command::Mix(_))
+    }
+
     pub fn is_wipe(&self) -> bool {
         matches!(self.offer.tool.command, Command::Wipe(_))
     }
@@ -61,6 +66,9 @@ impl Scene {
         matches!(self.offer.tool.command, Command::Art { .. }) && self.transfer.is_none()
     }
     pub fn apply_label(&self) -> &'static str {
+        if self.is_mix() {
+            return "Apply Layer Blend";
+        }
         if self.is_wipe() {
             return "Apply Smooth Wipe";
         }
@@ -156,6 +164,7 @@ impl Session {
         let plan = match &offer.tool.command {
             Command::Delivery(_) if self.is_rendering() => return Err("Wait for the render queue to finish.".into()),
             Command::Delivery(request) => Some(delivery::describe(&target, request)?),
+            Command::Mix(settings) => Some(mix::describe(&target, *settings)?),
             Command::Guides(settings) => Some(guides::describe(&target, settings)?),
             _ => None,
         };
@@ -384,7 +393,11 @@ impl Session {
             move |stop| {
                 let stopped = || ticket.is_cancelled() || stop.load(std::sync::atomic::Ordering::Acquire);
                 let mut images = Vec::new();
-                let (project, frames, summary, output) = if let Command::Wipe(settings) = &scene.offer.tool.command {
+                let (project, frames, summary, output) = if let Command::Mix(settings) = &scene.offer.tool.command {
+                    let staged = mix::stage(&scene.target, *settings, &stopped)?;
+                    images = staged.images;
+                    (staged.project, staged.frames, staged.summary, None)
+                } else if let Command::Wipe(settings) = &scene.offer.tool.command {
                     let staged = wipe::stage(&scene.target, *settings, &stopped)?;
                     images = staged.images;
                     (staged.project, staged.frames, staged.summary, None)
@@ -431,7 +444,8 @@ impl Session {
                 "Append Add Masks"
             }
             None if matches!(p.scene.offer.tool.command, Command::Emitter(_)) => "Add Particle Layer",
-            None if p.scene.is_wipe()
+            None if p.scene.is_mix()
+                || p.scene.is_wipe()
                 || p.scene.is_delivery()
                 || p.scene.is_guides()
                 || p.scene.is_shake()

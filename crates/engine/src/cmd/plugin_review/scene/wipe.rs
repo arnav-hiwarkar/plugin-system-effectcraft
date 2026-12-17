@@ -23,6 +23,11 @@ struct Pair<'a> {
 }
 
 fn source<'a>(t: &'a LayerTarget, comp: &Comp, l: &Layer) -> Result<&'a Solid, String> {
+    plain_solid(t, comp, l, 100.)
+}
+
+// A wipe needs opaque inputs. A layer blend can preserve static coverage.
+pub(super) fn plain_solid<'a>(t: &'a LayerTarget, comp: &Comp, l: &Layer, opacity: f64) -> Result<&'a Solid, String> {
     let LayerSource::Solid { item } = l.source else {
         return Err(PLAIN.into());
     };
@@ -52,7 +57,9 @@ fn source<'a>(t: &'a LayerTarget, comp: &Comp, l: &Layer) -> Result<&'a Solid, S
     let center = [f64::from(s.width) / 2., f64::from(s.height) / 2.];
     let mut next = 1;
     let mut ids = Ids(&mut next);
-    for expected in [build::masks(&mut ids), build::effects(&mut ids), build::transform(&mut ids, center, center), build::material_options(&mut ids)] {
+    let mut transform = build::transform(&mut ids, center, center);
+    transform.get_mut("opacity").ok_or(PLAIN)?.value = Value::Scalar(opacity);
+    for expected in [build::masks(&mut ids), build::effects(&mut ids), transform, build::material_options(&mut ids)] {
         let group = l.props.sub(&expected.match_id).ok_or(PLAIN)?;
         if !group.enabled
             || group.children.len() != expected.children.len()

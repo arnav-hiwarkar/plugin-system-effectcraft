@@ -199,7 +199,7 @@ impl Dialog {
             ui.label(tr("Preparing preview…"));
         } else if let Some(preview) = &self.shown {
             ui.label(&preview.summary);
-            if !scene.is_delivery() && !scene.is_guides() {
+            if !scene.is_delivery() && !scene.is_guides() && !scene.is_mix() {
                 ui.add(egui::Slider::new(&mut self.index, 0..=preview.frames().len().saturating_sub(1)).text(tr("Preview sample")));
             }
             let frame = preview.frames().get(self.index);
@@ -260,7 +260,9 @@ impl Dialog {
                 }
             }
         } else {
-            let label = if scene.is_wipe() {
+            let label = if scene.is_mix() {
+                "Preview Layer Blend"
+            } else if scene.is_wipe() {
                 "Preview Wipe"
             } else if scene.is_delivery() {
                 "Preview Queue Settings"
