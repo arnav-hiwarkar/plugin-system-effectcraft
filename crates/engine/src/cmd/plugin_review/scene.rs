@@ -16,6 +16,7 @@ pub mod picture;
 mod reveal;
 mod shake;
 mod surface;
+mod tile;
 pub use surface::Surface;
 pub use surface::saved;
 mod wipe;
@@ -104,6 +105,9 @@ impl Scene {
         matches!(self.offer.tool.command, Command::Art { .. }) && self.transfer.is_none()
     }
     pub fn apply_label(&self) -> &'static str {
+        if matches!(self.offer.tool.command, Command::TileMotion(_)) {
+            return "Add Looping Texture";
+        }
         if self.is_reveal() {
             return "Add Connected Reveal";
         }
@@ -234,6 +238,7 @@ impl Session {
         let plan = match &offer.tool.command {
             Command::Duplicate { depth } => Some(duplicate::describe(&target, *depth)?),
             Command::CloneKeys { offset_frames } => Some(clone_keys::describe(&target, *offset_frames)?),
+            Command::TileMotion(settings) => Some(tile::describe(&target, settings)?),
             Command::Reveal(settings) => Some(reveal::describe(&target, settings)?),
             Command::Filter(settings) => Some(filter::describe(&target, *settings)?),
             Command::Delivery(_) if self.is_rendering() => return Err("Wait for the render queue to finish.".into()),
@@ -514,6 +519,11 @@ impl Session {
                     let _request = cancellation.for_request(stop.clone())?;
                     let reader = effectcraft_render::CancellableFootage { inner: footage.as_ref(), cancel: stop.clone() };
                     let staged = flow::stage(&scene.target, *settings, stamp, &reader, &stopped)?;
+                    images = staged.images;
+                    (staged.project, staged.frames, staged.summary, None)
+                } else if let Command::TileMotion(settings) = &scene.offer.tool.command {
+                    let request = cancellation.for_request(stop.clone())?;
+                    let staged = tile::stage(&scene.target, settings, &|| stopped() || request.is_cancelled())?;
                     images = staged.images;
                     (staged.project, staged.frames, staged.summary, None)
                 } else if scene.is_lighting() {

@@ -97,7 +97,7 @@ For a newer release of the same package, use the separate **Review Surface
 Upgrade on Layer** action to [compare geometry and settings](plugin-surface.md#upgrade-a-saved-surface).
 Exact recovery never selects a newer version automatically.
 
-Optical Stack, Reviewed Filter, Beacon and Drift are identified by native effect type.
+Optical Stack, Reviewed Filter, Looping Texture, Beacon and Drift are identified by native effect type.
 Edit them in Effect Controls. Their presence does not identify a package. Ordinary
 meshes, keys, layers and other edits without distinctive metadata are omitted.
 
@@ -556,3 +556,23 @@ Cancel discards the private preview. Changing the project, selection, frame or p
 Depth counts nested composition edges from the open composition. The package allows 1–16 levels. Every path must fit, including paths to a repeated composition. Preview accepts up to 4096 project items, 128 reachable items including the root, 512 reachable layers and 16 MiB of serialized dependencies. Dependency names are limited to 256 UTF-8 bytes and property groups to 32 levels below the root.
 
 The preview refuses cycles, unresolved or mismatched references, proxies, model or data sources, baked motion, Essential Graphics controls or overrides, Roto Brush and Object Matte effects, and expressions including disabled ones. It never attempts to rewrite expression text.
+
+## Looping texture on a solid
+
+Select one visible, unlocked solid at the playhead. Use a square-pixel solid
+the size of the composition, up to 8,847,360 pixels. Keep the default switches,
+transforms and blending, with no masks, effects, styles, proxies or links.
+The in point must match the layer start. Use built-in sRGB, Rec. 709 or
+unmanaged RGB with working gamma 2.2.
+
+Open a texture package from the picker or library. Check the solid, tile size,
+travel and loop length before enabling. Scrub the isolated preview through the
+return to frame zero. It samples a full loop even when the layer ends sooner.
+Cancel to discard it. Changing the project, selection, playhead or reviewed
+package requires another review.
+
+**Add Looping Texture** adds one CPU effect that replaces the layer’s color and
+alpha. It leaves the source solid and layer duration intact. Undo removes the
+edit in one step. Playback starts at layer time zero. In Effect Controls, animate
+**Phase** or set it to 50% to start halfway through the cycle. A saved project
+keeps the recipe and renders on reopen and export without the package.
