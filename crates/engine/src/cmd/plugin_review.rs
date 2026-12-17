@@ -63,7 +63,8 @@ use craft_plugin_review::glow::MAX_PACKAGE_BYTES;
 use craft_plugin_review::recipe::{Motion, Timing};
 use craft_plugin_review::{Adapter, BoundProgram, reference::Reference};
 pub use craft_plugin_review::{
-    Control, ControlPoint, Grant, PreviewTask, Settings, Status, control_panel, control_widget, easing, easing_panel, library, library_panel, preference_panel,
+    Control, ControlPoint, Grant, PreviewTask, Settings, Status, color_panel, control_panel, control_widget, easing, easing_panel, library, library_panel,
+    preference_panel,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use craft_plugin_review::{

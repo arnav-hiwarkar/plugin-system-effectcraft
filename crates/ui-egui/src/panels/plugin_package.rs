@@ -897,13 +897,8 @@ fn settings_body(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &m
                 }
             });
         }
-        if on.offer.edit_colors(&mut on.look.custom, |name, rgb| {
-            ui.horizontal(|ui| {
-                let changed = crate::color_picker::srgb_color_button(ui, rgb).changed();
-                ui.label(name);
-                changed
-            })
-            .inner
+        if effectcraft_engine::commands::plugin_review::color_panel!(ui, &on.offer, &mut on.look.custom, |ui, rgb, label| {
+            crate::color_picker::srgb_color_button(ui, rgb).labelled_by(label).changed()
         }) {
             on.dirty = true;
             ctx.request_repaint();
