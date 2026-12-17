@@ -60,7 +60,7 @@ fn library_preview_copies_shared_dependencies_once_and_reopens_without_the_packa
     }
     let reopened = Project::from_json(&s.project.to_file_json().unwrap()).unwrap();
     assert_eq!(reopened.comps().count(), 4);
-    let copy = reopened.find_by_name("Main 3").unwrap();
+    let copy = reopened.find_by_name("Main 3").unwrap().id;
     assert_ne!(copy, root);
     let outer = &reopened.comp(copy).unwrap().layers;
     let nested = outer[0].source.item().unwrap();
@@ -140,8 +140,8 @@ fn depth_bounds_every_path_even_when_the_subtree_was_already_visited() {
     }
     let (project, _, _) = stage(&target, &Command::Duplicate { depth: 2 }, false, &|| false).unwrap();
     assert_eq!(project.comps().count(), 6);
-    let top = project.comp(project.find_by_name("Top 2").unwrap()).unwrap();
-    let main = project.comp(project.find_by_name("Main 3").unwrap()).unwrap();
+    let top = project.comp(project.find_by_name("Top 2").unwrap().id).unwrap();
+    let main = project.comp(project.find_by_name("Main 3").unwrap().id).unwrap();
     let shared = main.layers[0].source.item();
     assert!(top.layers.iter().any(|l| l.source.item() == shared));
 }

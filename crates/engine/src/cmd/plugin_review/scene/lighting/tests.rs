@@ -54,7 +54,7 @@ fn saved_lights_and_instance_material_reproduce_the_reviewed_frame_and_undo_toge
     let layers = &saved.comp(cid).unwrap().layers;
     assert_eq!(layers[0], expected);
     assert_eq!(layers.len(), 4);
-    for (light, intensity) in layers[1..].iter().zip([95., 30., 140.]) {
+    for (light, intensity) in layers.iter().skip(1).zip([95., 30., 140.]) {
         assert_eq!(light.source, LayerSource::Light { kind: LightKind::Point });
         assert_eq!(light.props.prop("lightOptions/intensity").unwrap().value, Value::Scalar(intensity));
         assert_eq!((light.in_point, light.out_point), (expected.in_point, expected.out_point));
