@@ -1107,6 +1107,10 @@ impl<'a> Renderer<'a> {
                 if !f.has_video {
                     return None;
                 }
+                if let Some(bytes) = layer.flow.as_ref().and_then(|b| b.frame(item, f, ctx.source_time(layer))) {
+                    let img = Image::from_rgba8(f.width, f.height, bytes);
+                    return Some(self.footage_buf(&img, f, f.width, f.height, quantized && Self::prequantized_footage(layer)));
+                }
                 // Continuously rasterised vector footage: drawn at the on-screen scale.
                 if layer.switches.collapse && is_vector_footage(f) {
                     let k = self.raster_scale(ctx, layer);
@@ -1279,6 +1283,10 @@ impl<'a> Renderer<'a> {
     /// picture each time, nothing to share) or when the layer cache already holds the layer's
     /// buffer (served from memory as before, without asking the footage source).
     pub fn footage_picture(&self, ctx: &EvalCtx, layer: &Layer) -> Option<FootagePicture> {
+        // Baked source intervals must pass through source_with, including GPU uploads.
+        if layer.flow.is_some() {
+            return None;
+        }
         let LayerSource::Footage { item } = &layer.source else { return None };
         if self.pipe.levels.is_some() || layer.masks().is_some_and(|m| !m.children.is_empty()) || frame_blend_mode(ctx, layer) != FrameBlend::Off {
             return None;

@@ -10,6 +10,8 @@ pub mod ae_order;
 pub mod build;
 pub mod essential;
 mod file_check;
+mod flow;
+pub use flow::FlowBake;
 pub mod limits;
 pub mod props;
 pub mod render_queue;

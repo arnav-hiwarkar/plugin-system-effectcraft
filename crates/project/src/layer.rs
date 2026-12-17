@@ -431,6 +431,7 @@ impl Layer {
             name,
             // Whether the name follows the text changes no pixels until the name changes.
             name_follows_text: _,
+            flow,
             source,
             label,
             comment,
@@ -453,6 +454,7 @@ impl Layer {
         *id == o.id
             && *name == o.name
             && *source == o.source
+            && flow == &o.flow
             && *label == o.label
             && *comment == o.comment
             && *start_time == o.start_time
@@ -643,6 +645,9 @@ pub struct Layer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_follows_text: Option<bool>,
     pub source: LayerSource,
+    /// Baked movie pixels replace only the approved source frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flow: Option<std::sync::Arc<super::FlowBake>>,
     pub label: Label,
     #[serde(default)]
     pub comment: String,

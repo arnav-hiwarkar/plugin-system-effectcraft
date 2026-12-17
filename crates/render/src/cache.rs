@@ -976,6 +976,9 @@ fn key_any(ctx: &EvalCtx, layer: &Layer, scale: f64, draft: bool, blur: bool, fo
     // must not reuse another instance's processed buffer.
     hash_overrides(&mut h, ctx, layer);
     hash_debug(&mut h, &layer.source);
+    if let Some(bake) = &layer.flow {
+        hash_debug(&mut h, bake);
+    }
     // (Audio, Lock and Shy don't change pixels.)
     hash_debug(&mut h, &layer.switches.pixels());
     // Mask motion blur and effects that read the shutter depend on whether the layer is motion

@@ -205,6 +205,9 @@ impl Text {
     /// What a layer's frames are made of, before its masks and effects.
     fn layer_frames(&mut self, p: &Project, comp: ItemId, layer: &Layer) {
         self.layer_source(&layer.source);
+        if let Some(bake) = &layer.flow {
+            self.str("flow", &format!("{bake:?}"));
+        }
         if let Some(item) = layer.source.item() {
             match p.item(item).map(|i| &i.kind) {
                 Some(ItemKind::Footage(f)) => self.footage(f),
@@ -510,6 +513,7 @@ impl Text {
             name,
             // Whether the name follows the Source Text changes nothing until the name changes.
             name_follows_text: _,
+            flow,
             source,
             // Labels and comments only show the layer.
             label: _,
@@ -536,6 +540,9 @@ impl Text {
         // Expressions find layers by name (`thisComp.layer("Clip")`), as they find effects.
         self.str("name", name);
         self.layer_source(source);
+        if let Some(bake) = flow {
+            self.str("flow", &format!("{bake:?}"));
+        }
         if let Some(item) = source.item() {
             match p.item(item).map(|i| &i.kind) {
                 Some(ItemKind::Footage(f)) => self.footage(f),
