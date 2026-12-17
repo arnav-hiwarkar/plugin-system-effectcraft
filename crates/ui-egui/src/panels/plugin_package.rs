@@ -32,6 +32,7 @@
 //! `dialog.pluginPackage.linkWidth`, `dialog.pluginPackage.smoothness`, `dialog.pluginPackage.particles`, `dialog.pluginPackage.fitParticles`,
 //! `dialog.pluginPackage.units<N>`, `dialog.pluginPackage.keySpacing`, `dialog.pluginPackage.keyEase`.
 
+mod card;
 mod paint;
 mod view;
 use effectcraft_engine::commands::plugin_review::{
@@ -56,6 +57,7 @@ const PREVIEW_SIDE: u32 = 360;
 
 /// The review dialog or its enabled workspace.
 pub(crate) enum Flow {
+    Card(Box<card::Dialog>),
     /// Nothing reviewed, or the last import failed (`error`).
     Choose {
         error: Option<String>,
@@ -185,6 +187,9 @@ fn review(app: &mut EffectcraftApp) {
 
 /// The offer for the package under review, or why it can't be enabled for the layer.
 fn offered(app: &EffectcraftApp) -> Flow {
+    if let Ok(offer) = app.session.plugin_review.card_offer() {
+        return Flow::Card(Box::new(card::Dialog::new(offer, app.session.card_instance())));
+    }
     match app.session.plugin_layer_offer() {
         Ok(offer) => Flow::Offered { offer, error: None, camera: false },
         Err(e) => Flow::Choose { error: Some(e) },
@@ -548,6 +553,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             ui.disable();
         }
         let error = match &mut flow {
+            Flow::Card(card) => card.show(app, ui, &mut act),
             Flow::Picking(_, previous) => {
                 ui.label(tr(if previous.is_some() { "Waiting for an OBJ…" } else { "Waiting for a package…" }));
                 None
@@ -704,6 +710,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             };
             match &flow {
                 Flow::Choose { .. } | Flow::Picking(..) => {}
+                Flow::Card(_) => {}
                 Flow::Offered { offer, error, camera } => {
                     if error.is_some() || offer.layer_name().is_err() {
                         button(ui, "dialog.pluginPackage.review", "Review Again", false, true, Act::ReviewAgain);
@@ -765,6 +772,20 @@ fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
         Some(Act::Bundled) => {
             let result = app.session.plugin_review_import_bundled_beacon();
             imported(app, result);
+        }
+        Some(Act::Apply) if matches!(app.plugin_package, Some(Flow::Card(_))) => {
+            if let Some(Flow::Card(mut card)) = app.plugin_package.take() {
+                match card.apply(app) {
+                    Ok(()) => {
+                        app.ui.status = tr("Instance updated. Undo restores the previous overrides.").to_string();
+                        app.dialog = None;
+                    }
+                    Err(error) => {
+                        app.ui.status = error.clone();
+                        app.plugin_package = Some(Flow::Choose { error: Some(error) });
+                    }
+                }
+            }
         }
         Some(Act::Enable) => enable(app),
         Some(Act::ReviewAgain) => review(app),

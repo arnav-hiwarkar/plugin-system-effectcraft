@@ -47,6 +47,22 @@ User-started scripts (`script.run`, File ▸ Scripts, the Script Console) are ap
 plugins, and still run. The bundled ScriptUI panels still open from the Window menu.
 
 
+## Fill a Guest Card
+
+1. In the source composition, publish Source Text and a Boolean checkbox that already
+   controls the badge. Use uniform text and static controls with no expressions or linked
+   properties. A separate Font control on the same text also counts as a conflicting binding.
+2. Select one visible, unlocked precomposition instance. Open **Effect → Plugin Package…**
+   and choose the packed card. Check its ID, version and digest. Match both slots by control
+   number and source layer. Each original lists the mirrors that will follow it.
+3. Choose **Enable for This Instance**, enter a single line within the displayed UTF-8
+   byte limit and set the badge. **Preview Instance** renders the current frame privately.
+   Check the fit and badge behavior. Changing a value requires another preview.
+4. **Apply to This Instance** records the changed Essential Properties in one undo step.
+   The master and siblings stay unchanged. Cancel discards the preview. The saved overrides
+   remain editable without the package. Another fill requires fresh consent and can replace
+   hand edits to the two selected properties.
+
 ## Portable color grades
 
 Choose **Use Bundled Grade** or open a Grade file such as Harbor from **Effect → Plugin Package…**. Select an active unlocked layer in an unmanaged, sRGB or Rec. 709 SDR composition. Review the package, enable it for the layer, adjust contrast, saturation, strength or the creator's controls and wait for the private preview. Apply adds a Color Grading effect. The project retains its inline 17³ Input LUT. No external file is needed. The table clips out-of-range RGB. Wide gamut, linearized working spaces and HDR tone mapping are outside this profile.
