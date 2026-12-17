@@ -283,6 +283,8 @@ struct PngRequest {
 }
 
 pub struct SavedPng {
+    #[cfg(test)]
+    pub(crate) identity: Arc<()>,
     project: Weak<Project>,
     request: PngRequest,
     width: u32,
@@ -354,7 +356,15 @@ fn save_frame(s: &mut Session, p: &Value) -> Result<Value> {
         let bytes = encode_png(&rgba, width, height).map_err(|e| EngineError::Other(format!("PNG encoding failed: {e}")))?;
         s.write_output(&path, &bytes)?;
         if s.accel.is_none() && bytes.capacity() <= budget && self_contained(&s.project, cid, comp) {
-            s.saved_png = Some(Box::new(SavedPng { project, request, width, height, bytes }));
+            s.saved_png = Some(Box::new(SavedPng {
+                #[cfg(test)]
+                identity: Arc::new(()),
+                project,
+                request,
+                width,
+                height,
+                bytes,
+            }));
         }
         (width, height)
     };
