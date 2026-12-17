@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Clone, PartialEq)]
 struct Input {
+    follow: Option<super::Follow>,
     target: LayerTarget,
     path: PathBuf,
 }
@@ -91,7 +92,7 @@ impl TrackExport {
 impl Session {
     pub fn preview_track_file(&self, offer: Offer, path: &Path) -> Result<TrackPreview, String> {
         self.check_tracking(&offer)?;
-        let input = Input { target: offer.target.clone(), path: path.to_owned() };
+        let input = Input { follow: offer.follow, target: offer.target.clone(), path: path.to_owned() };
         let grant = self.plugin_review.enable_tool(&offer.tool, input.clone())?;
         let ticket = grant.begin(&self.plugin_review, &input)?;
         let data = Track::open(path)?;
@@ -102,7 +103,7 @@ impl Session {
 
     pub fn apply_track_file(&mut self, preview: TrackPreview) -> Result<(), String> {
         self.check_tracking(&preview.offer)?;
-        let input = Input { target: self.scene_target()?, path: preview.path };
+        let input = Input { follow: preview.offer.follow, target: self.scene_target()?, path: preview.path };
         preview.grant.check(&self.plugin_review, &input)?;
         let bake = Bake { input: input.clone(), digest: preview.data.digest().to_owned(), destination: preview.offer.destination()? };
         let grant = self.plugin_review.enable_tool(&preview.offer.tool, bake.clone())?;
@@ -112,7 +113,9 @@ impl Session {
             return Err("Track file changed. Preview it again.".into());
         }
         preview.grant.finish(&self.plugin_review, &input, &preview.ticket)?;
-        grant.finish(&self.plugin_review, &Bake { input, digest, destination: self.tracking_offer()?.destination()? }, &ticket)?;
+        let current = self.track_output(preview.offer.follow.is_some())?;
+        let input = Input { target: current.target.clone(), follow: current.follow, path: input.path };
+        grant.finish(&self.plugin_review, &Bake { input, digest, destination: current.destination()? }, &ticket)?;
         self.bake_tracking(&preview.offer, preview.pins)
     }
 

@@ -23,6 +23,7 @@ pub struct Offer {
     item: ItemId,
     radius: u8,
     stabilize: bool,
+    follow: Option<Follow>,
     size: [u32; 2],
     times: Vec<(Tick, Tick)>,
     pub description: String,
@@ -30,6 +31,7 @@ pub struct Offer {
 
 #[derive(Clone, PartialEq)]
 struct Scope {
+    follow: Option<Follow>,
     target: LayerTarget,
     region: Region,
 }
@@ -87,13 +89,25 @@ impl Session {
     }
 
     pub fn tracking_offer(&self) -> Result<Offer, String> {
+        self.track_output(false)
+    }
+
+    pub fn position_tracking_offer(&self) -> Result<Offer, String> {
+        self.track_output(true)
+    }
+
+    fn track_output(&self, position: bool) -> Result<Offer, String> {
         let tool = self.plugin_review.tool_offer(Host::EffectCraft)?;
         let Command::Track { radius, stabilize } = tool.tool.command else { return Err("Choose a tracking tool.".into()) };
+        if position && stabilize {
+            return Err("Position requires a non-stabilizing Track package.".into());
+        }
         let target = self.scene_target()?;
         let comp = target.project.comp(target.comp).ok_or("Missing composition.")?;
         let destination = match (&*target.layers, stabilize) {
             ([source], true) => *source,
             ([source, overlay], false) if source != overlay => *overlay,
+            _ if position => return Err("Select the video first, then one different layer for Position.".into()),
             _ => return Err(if stabilize { "Select one video layer to stabilize." } else { "Select a video layer then a matching overlay layer." }.into()),
         };
         let source = comp.layer(target.layer).ok_or("Missing source.")?;
@@ -115,7 +129,7 @@ impl Session {
         {
             return Err("Use square-pixel video at composition rate without a proxy or rate conform, up to 32 megapixels.".into());
         }
-        if !stabilize {
+        if !stabilize && !position {
             let aligned = match dest.source {
                 LayerSource::Footage { item } => target.project.item(item).is_some_and(|i| {
                     i.proxy.is_none()
@@ -130,7 +144,10 @@ impl Session {
                 return Err("Use a solid or footage overlay matching the video dimensions and pixel aspect.".into());
             }
         }
-        if dest.switches.locked || !dest.switches.effects {
+        if dest.switches.locked && position {
+            return Err("Unlock the Position destination.".into());
+        }
+        if dest.switches.locked || (!position && !dest.switches.effects) {
             return Err("Unlock the destination and enable effects.".into());
         }
         for layer in [source, dest] {
@@ -145,7 +162,7 @@ impl Session {
             {
                 return Err("Use independent 2D layers at normal speed without effects, auto-orientation or time remapping.".into());
             }
-            if !stabilize {
+            if !stabilize && !position {
                 let tr = layer.transform().ok_or("Missing transform.")?;
                 if tr.get("positionX").is_some() {
                     return Err("Join Position dimensions.".into());
@@ -158,6 +175,7 @@ impl Session {
                 }
             }
         }
+        let follow = if position { Some(Follow::review(&target, source, dest)?) } else { None };
         let rate = comp.frame_rate;
         let first = rate.frame_at(target.time);
         if target.time < Tick::ZERO || rate.tick_of(first) != target.time {
@@ -182,9 +200,15 @@ impl Session {
         if times.len() < 2 {
             return Err("Choose two or more adjacent frames inside both layers before the work area ends. Align video start to a frame.".into());
         }
-        let mode = if stabilize { "Stabilize video" } else { "Pin whole overlay to features" };
+        let mode = if position {
+            "Keep initial offset · write Position"
+        } else if stabilize {
+            "Stabilize video · write Corner Pin"
+        } else {
+            "Pin whole overlay to features · write Corner Pin"
+        };
         let description = format!(
-            "Read {} #{} · footage #{} · {} × {}\n{} · write Corner Pin on {} #{} from {:.4} s",
+            "Read {} #{} · footage #{} · {} × {}\n{} on {} #{} from {:.4} s",
             source.name,
             source.id.0,
             item.0,
@@ -195,7 +219,7 @@ impl Session {
             dest.id.0,
             target.time.seconds()
         );
-        Ok(Offer { tool, target, item, radius, stabilize, size, times, description })
+        Ok(Offer { tool, target, item, radius, stabilize, follow, size, times, description })
     }
 
     pub fn check_tracking(&self, offer: &Offer) -> Result<(), String> {
@@ -208,7 +232,7 @@ impl Session {
     pub fn enable_tracking(&self, offer: Offer, region: Region) -> Result<Run, String> {
         self.check_tracking(&offer)?;
         offer.range(region)?;
-        let scope = Scope { target: offer.target.clone(), region };
+        let scope = Scope { follow: offer.follow, target: offer.target.clone(), region };
         let grant = self.plugin_review.enable_tool(&offer.tool, scope.clone())?;
         let ticket = grant.begin(&self.plugin_review, &scope)?;
         Ok(Run { offer, region, grant, ticket, crops: vec![], anchors: vec![], state: State::First })
@@ -216,7 +240,7 @@ impl Session {
 
     pub fn check_tracking_run(&self, run: &Run) -> Result<(), String> {
         self.check_tracking(&run.offer)?;
-        run.grant.check(&self.plugin_review, &Scope { target: self.scene_target()?, region: run.region })
+        run.grant.check(&self.plugin_review, &Scope { follow: run.offer.follow, target: self.scene_target()?, region: run.region })
     }
 
     pub fn tracking_step(&self, run: Run, anchor: Option<pin::Centers>, wake: impl FnOnce() + Send + 'static) -> Result<PreviewTask<Run>, String> {
@@ -235,13 +259,35 @@ impl Session {
     pub fn apply_tracking(&mut self, run: Run) -> Result<(), String> {
         self.check_tracking_run(&run)?;
         let pins = run.pins()?;
-        run.grant.finish(&self.plugin_review, &Scope { target: self.scene_target()?, region: run.region }, &run.ticket)?;
+        run.grant.finish(&self.plugin_review, &Scope { follow: run.offer.follow, target: self.scene_target()?, region: run.region }, &run.ticket)?;
         self.bake_tracking(&run.offer, pins)
     }
 
     fn bake_tracking(&mut self, offer: &Offer, pins: Vec<pin::Quad>) -> Result<(), String> {
         let target = &offer.target;
         let id = *target.layers.last().ok_or("No destination.")?;
+        if let Some(follow) = offer.follow {
+            let fresh = self.position_tracking_offer()?;
+            if fresh.target != *target || fresh.follow != Some(follow) || fresh.times != offer.times || follow.destination != id {
+                return Err("Tracking layers changed. Review again.".into());
+            }
+            let positions = follow.positions(&pins)?;
+            return self
+                .edit("Bake Tracked Position", None, |project, _| {
+                    let p = project
+                        .comp_mut(target.comp)
+                        .and_then(|c| c.layer_mut(id))
+                        .and_then(|l| l.props.prop_mut("transform/position"))
+                        .ok_or_else(|| super::bad("plugin.package.open", "Missing Position."))?;
+                    for ((_, t), v) in offer.times.iter().zip(positions) {
+                        let mut key = Keyframe::new(*t, Value::Vec3(v));
+                        key.spatial_auto = false;
+                        p.keys.push(key);
+                    }
+                    Ok(())
+                })
+                .map_err(|e| e.to_string());
+        }
         let spec = effectcraft_effects::find("ec.distort.cornerpin").ok_or("Corner Pin is unavailable.")?;
         self.edit("Bake Corner Pin", None, |project, _| {
             let mut group = effectcraft_effects::instantiate(spec, &mut Ids(&mut project.next_id), spec.name, offer.size.map(f64::from));
@@ -453,6 +499,8 @@ impl Run {
     }
 }
 
+mod position;
+use position::Follow;
 mod data;
 pub use data::{TrackExport, TrackPreview};
 

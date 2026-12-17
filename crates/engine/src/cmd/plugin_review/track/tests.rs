@@ -298,3 +298,144 @@ fn changed_bytes_selection_and_reimport_refuse_the_preview() {
     assert!(Arc::ptr_eq(&before, &s.project));
     assert_eq!(reads.load(Ordering::Relaxed), REGION.count);
 }
+
+fn position_run(s: &Session) -> Run {
+    let r = s.enable_tracking(s.position_tracking_offer().unwrap(), REGION).unwrap();
+    let r = r.step(s.footage.as_ref(), None, || false).unwrap();
+    let mut r = r.step(s.footage.as_ref(), Some(CENTERS), || false).unwrap();
+    while r.following() {
+        r = r.step(s.footage.as_ref(), None, || false).unwrap();
+    }
+    r
+}
+
+#[test]
+fn position_keeps_initial_offset_and_maps_corrected_motion_to_destination_time() {
+    let (mut s, _) = fixture(false, false);
+    let cid = s.active_comp_id().unwrap();
+    let source = s.state.selected_layers[0];
+    let dest = s.state.selected_layers[1];
+    let comp = Arc::make_mut(&mut s.project).comp_mut(cid).unwrap();
+    let rate = comp.frame_rate;
+    comp.layer_mut(source).unwrap().props.prop_mut("transform/scale").unwrap().value = Value::Vec3([200., 100., 100.]);
+    let layer = comp.layer_mut(dest).unwrap();
+    layer.start_time = rate.tick_of(-2);
+    let base = [51., 83., 7.];
+    layer.props.prop_mut("transform/position").unwrap().value = Value::Vec3(base);
+    let before = s.project.clone();
+    assert!(s.tracking_offer().is_err());
+    let mut run = position_run(&s);
+    let original = run.pins().unwrap();
+    let raw = run.offer.preview_positions(&original).unwrap();
+    run.correct(0, 0, Some([0.; 2])).unwrap();
+    run.correct(2, 0, Some([4., 0.])).unwrap();
+    let expected = run.offer.preview_positions(&run.pins().unwrap()).unwrap();
+    assert_eq!(expected[0], base);
+    assert!(raw[2][0] > base[0] + 6.);
+    let correction = run.output(2).unwrap()[0][0] - original[2][0][0];
+    assert!(correction > 3.);
+    assert!((expected[2][0] - raw[2][0] - correction / 2.).abs() < 1e-6);
+    assert!(Arc::ptr_eq(&before, &s.project));
+    s.apply_tracking(run).unwrap();
+    let reopened = Project::from_json(&s.project.to_file_json().unwrap()).unwrap();
+    let comp = reopened.comp(cid).unwrap();
+    assert_eq!(comp.layer(source), before.comp(cid).unwrap().layer(source));
+    let layer = comp.layer(dest).unwrap();
+    assert!(layer.effects().unwrap().groups().next().is_none());
+    let keys = &layer.props.prop("transform/position").unwrap().keys;
+    assert_eq!(keys.len(), REGION.count);
+    for (i, (key, point)) in keys.iter().zip(expected).enumerate() {
+        assert_eq!(key.time, rate.tick_of(i as i64 + 2));
+        assert!(!key.spatial_auto);
+        let Value::Vec3(value) = key.value else { panic!() };
+        assert!(value.iter().zip(point).all(|(v, p)| (*v - p).abs() < 1e-6));
+    }
+    assert!(s.undo());
+    assert_eq!(s.active_comp(), before.comp(cid));
+}
+
+#[test]
+fn position_refuses_conflicts_expressions_cycles_and_stabilization_before_reads() {
+    assert!(fixture(true, false).0.position_tracking_offer().is_err());
+    for case in 0..5 {
+        let (mut s, reads) = fixture(false, false);
+        let cid = s.active_comp_id().unwrap();
+        let src = s.state.selected_layers[0];
+        let dst = s.state.selected_layers[1];
+        let comp = Arc::make_mut(&mut s.project).comp_mut(cid).unwrap();
+        match case {
+            0 => {
+                let p = comp.layer_mut(dst).unwrap().props.prop_mut("transform/position").unwrap();
+                p.keys.push(Keyframe::new(Tick::ZERO, p.value.clone()));
+            }
+            1 | 2 => {
+                let id = if case == 1 { src } else { dst };
+                comp.layer_mut(id).unwrap().props.prop_mut("transform/position").unwrap().expr =
+                    Some(effectcraft_project::Expression { enabled: false, text: "value".into() });
+            }
+            3 => {
+                comp.layer_mut(src).unwrap().parent = Some(dst);
+                comp.layer_mut(dst).unwrap().parent = Some(src);
+            }
+            _ => comp.layer_mut(dst).unwrap().switches.locked = true,
+        }
+        assert!(s.position_tracking_offer().is_err());
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
+fn position_approval_cannot_be_retargeted_or_substituted_for_corner_pin() {
+    let (mut s, _) = fixture(false, false);
+    let before = s.project.clone();
+    let mut corner = complete(&s);
+    corner.offer = s.position_tracking_offer().unwrap();
+    assert!(s.apply_tracking(corner).is_err());
+    let cancelled = position_run(&s);
+    cancelled.grant.cancel();
+    assert!(s.apply_tracking(cancelled).is_err());
+    let stale = position_run(&s);
+    s.state.selected_layers.reverse();
+    assert!(s.apply_tracking(stale).is_err());
+    assert!(Arc::ptr_eq(&before, &s.project));
+}
+
+#[test]
+fn imported_corrections_follow_a_different_sized_solid_without_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("follow.json");
+    let (mut s, reads) = fixture(false, false);
+    let mut run = complete(&s);
+    run.correct(0, 0, Some([0.; 2])).unwrap();
+    run.correct(2, 0, Some([4., 0.])).unwrap();
+    let export = s.review_track_export(&run, &path).unwrap();
+    s.save_track_file(&run, export).unwrap();
+    drop(run);
+    let source = s.state.selected_layers[0];
+    let other = s.active_comp().unwrap().layers.iter().find(|l| !s.state.selected_layers.contains(&l.id)).unwrap().id;
+    s.state.selected_layers = vec![source, other];
+    assert!(s.tracking_offer().is_err());
+    let offer = s.position_tracking_offer().unwrap();
+    let preview = s.preview_track_file(offer.clone(), &path).unwrap();
+    let expected = offer.preview_positions(preview.pins()).unwrap();
+    assert!(expected[2][0] > expected[0][0] + 4.);
+    s.apply_track_file(preview).unwrap();
+    assert_eq!(reads.load(Ordering::Relaxed), REGION.count);
+    let keys = &s.active_comp().unwrap().layer(other).unwrap().props.prop("transform/position").unwrap().keys;
+    assert_eq!(keys[2].value, Value::Vec3(expected[2]));
+}
+
+#[test]
+fn editing_either_layer_invalidates_position_before_bake() {
+    for index in [0, 1] {
+        let (mut s, _) = fixture(false, false);
+        let run = position_run(&s);
+        let cid = s.active_comp_id().unwrap();
+        let id = s.state.selected_layers[index];
+        let layer = Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().layer_mut(id).unwrap();
+        layer.props.prop_mut("transform/position").unwrap().value = Value::Vec3([17., 31., 0.]);
+        let edited = s.project.clone();
+        assert!(s.apply_tracking(run).is_err());
+        assert!(Arc::ptr_eq(&edited, &s.project));
+    }
+}
