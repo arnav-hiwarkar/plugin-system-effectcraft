@@ -243,7 +243,16 @@ fn corrected_track_file_bakes_preview_without_decoding_and_reopens() {
         if !stabilize {
             assert_eq!(expected, run.pins().unwrap());
         } else {
-            assert!(expected[2][1][0] < expected[0][1][0]);
+            let [w, h] = [f64::from(W), f64::from(H)];
+            let corners = [[0., 0.], [w, 0.], [w, h], [0., h]];
+            let reference = run.output(0).unwrap();
+            for (quad, tracked) in expected.iter().zip(run.pins().unwrap()) {
+                let stabilize = pin::fit(corners, *quad).unwrap().placement;
+                for (current, anchor) in tracked.into_iter().zip(reference) {
+                    let result = stabilize.map(current).unwrap();
+                    assert!((result[0] - anchor[0]).abs() < 1e-6 && (result[1] - anchor[1]).abs() < 1e-6);
+                }
+            }
         }
         assert!(Arc::ptr_eq(&before, &s.project));
         s.apply_track_file(preview).unwrap();
