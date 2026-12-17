@@ -237,3 +237,33 @@ fn emitter_reads_only_the_selected_closed_outline_in_composition_pixels() {
     let over = fixture(Command::Emitter(Emitter { burst: 257, rate: 0, lifetime: 1, ..Default::default() }));
     assert!(over.scene_offer().is_err());
 }
+
+#[test]
+fn stretched_reflected_source_maps_controls_once_and_preserves_open_handles() {
+    use craft_plugin_review::art::{Affine, Art, Knot, Origin, SCHEMA_ID, Subpath};
+    let mut s = fixture(Command::Art { fit: true });
+    s.state.selected_layers.truncate(1);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("reflected.json");
+    let mut first = Knot::from_relative([3., 6.], [2., -4.], [-1., 8.]);
+    first.smooth = true;
+    let source = Art {
+        schema: SCHEMA_ID.into(),
+        origin: Origin::PhotoCraft,
+        canvas: [64, 256],
+        to_canvas: Affine([-1., 0., 0., 1., 30., 12.]),
+        subpaths: vec![Subpath { closed: false, knots: vec![first, Knot::from_relative([5., 7.], [0.; 2], [4., 2.])] }],
+    };
+    std::fs::write(&path, source.write().unwrap()).unwrap();
+    let (p, v) = transfer(&s, &path, false);
+    assert!(v.summary.contains("1 smooth"));
+    s.apply_scene(p, v).unwrap();
+    let t = s.scene_target().unwrap();
+    let uid = art::layer(&t).unwrap().props.sub("masks").unwrap().children[0].uid();
+    let vertices = [crate::VertexRef { layer: t.layer, mask: uid, index: 0 }];
+    let exported = art::selected(&t, &vertices, &|| false).unwrap().mapped(Affine::IDENTITY).unwrap();
+    assert!(!exported[0].closed);
+    assert_eq!(exported[0].knots[0].anchor, [54., 9.]);
+    assert_eq!(exported[0].knots[0].tangents(), [[-4., -2.], [2., 4.]]);
+    assert_eq!(exported[0].knots[1].tangents()[1], [-8., 1.]);
+}

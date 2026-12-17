@@ -82,6 +82,7 @@ pub(crate) enum Flow {
 pub(crate) enum Picker {
     Package,
     Mesh(Box<Flow>),
+    Art(Box<scene::Dialog>, bool),
     Folder,
 }
 
@@ -226,12 +227,15 @@ fn choose(app: &mut EffectcraftApp, picker: Picker) {
     use std::sync::atomic::AtomicU64;
     static PICK: AtomicU64 = AtomicU64::new(1);
     let serial = PICK.fetch_add(1, Ordering::Relaxed);
+    let export = matches!(&picker, Picker::Art(_, true));
+    let art = matches!(&picker, Picker::Art(..));
     let extension = match &picker {
         Picker::Package => {
             app.session.plugin_review_clear();
             Some("craftplugin")
         }
         Picker::Mesh(_) => Some("obj"),
+        Picker::Art(..) => Some("json"),
         Picker::Folder => None,
     };
     app.dialog = Some(Dialog::PluginPackage);
@@ -240,7 +244,13 @@ fn choose(app: &mut EffectcraftApp, picker: Picker) {
         let tx = app.dialog_answers.0.clone();
         app.file_dialogs.opened();
         spawn(
-            extension.map_or(FileDialog::Folder, |ext| FileDialog::Open { exts: vec![ext.into()], many: false }),
+            if export {
+                FileDialog::Save { default: "Outlines.json".into(), ext: "json".into(), project: false }
+            } else if art {
+                FileDialog::Open { exts: vec!["json".into(), "craftart".into()], many: false }
+            } else {
+                extension.map_or(FileDialog::Folder, |ext| FileDialog::Open { exts: vec![ext.into()], many: false })
+            },
             Box::new(move |paths| {
                 let _ = tx.send(DialogAnswer { command: CHOOSE.into(), key: "path", params: serde_json::Value::from(serial), paths });
             }),
@@ -248,6 +258,8 @@ fn choose(app: &mut EffectcraftApp, picker: Picker) {
         return;
     }
     let paths = match extension {
+        _ if export => app.hooks.save_dialog("Outlines.json").map(|path| path.into_iter().collect()),
+        _ if art => app.hooks.pick_files.as_ref().map(|pick| pick(&["json", "craftart"])),
         Some(ext) => app.hooks.pick_files.as_ref().map(|pick| pick(&[ext])),
         None => app.hooks.pick_folder.as_ref().map(|pick| pick().into_iter().collect()),
     };
@@ -274,6 +286,15 @@ pub(crate) fn answered(app: &mut EffectcraftApp, serial: Option<u64>, paths: Res
             app.plugin_package = Some(Flow::Choose { error: Some(error) });
             app.dialog = Some(Dialog::PluginPackage);
         }
+        return;
+    }
+    if let Picker::Art(mut dialog, export) = picker {
+        if blocked(app) {
+            app.dialog = None;
+            return;
+        }
+        dialog.picked(app, export, paths);
+        app.plugin_package = Some(Flow::Scene(dialog));
         return;
     }
     if let Picker::Mesh(previous) = picker {
@@ -304,6 +325,7 @@ pub(crate) fn answered(app: &mut EffectcraftApp, serial: Option<u64>, paths: Res
 enum Act {
     Choose,
     ChooseMesh,
+    ChooseArt(bool),
     Browse,
     Bundled,
     Grade,
@@ -644,6 +666,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 ui.label(tr(match picker {
                     Picker::Package => "Waiting for a package…",
                     Picker::Mesh(_) => "Waiting for an OBJ…",
+                    Picker::Art(..) => "Waiting for a path file…",
                     Picker::Folder => "Waiting for a folder…",
                 }));
                 None
@@ -856,6 +879,13 @@ fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
             app.show_panel(WORKSPACE);
         }
         Some(Act::Choose) => choose(app, Picker::Package),
+        Some(Act::ChooseArt(export)) => {
+            if !blocked(app)
+                && let Some(Flow::Scene(dialog)) = app.plugin_package.take()
+            {
+                choose(app, Picker::Art(dialog, export));
+            }
+        }
         Some(Act::ChooseMesh) => {
             if matches!(&app.plugin_package, Some(Flow::Offered { offer, .. }) if matches!(offer.settings, Settings::Formation(_)))
                 && let Some(previous) = app.plugin_package.take()

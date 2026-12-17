@@ -55,17 +55,7 @@ impl Dialog {
             let import = ui.button(tr("Choose and Read Path File")).clicked();
             let export = ui.button(tr("Choose New File for Selected Masks")).clicked();
             if (import || export) && !blocked(app) {
-                let path = if export {
-                    app.hooks.save_dialog("Outlines.json").flatten()
-                } else {
-                    app.hooks.pick_files.as_ref().and_then(|pick| {
-                        let mut paths = pick(&["json", "craftart"]);
-                        if paths.len() == 1 { paths.pop() } else { None }
-                    })
-                };
-                self.scene = path
-                    .ok_or_else(|| tr("Choose one file to continue.").to_string())
-                    .and_then(|path| app.session.choose_scene_art(scene.clone(), path.into(), export));
+                *act = Some(Act::ChooseArt(export));
             }
             return None;
         }
@@ -150,6 +140,13 @@ impl Dialog {
             }
         }
         self.error.clone()
+    }
+
+    pub(super) fn picked(&mut self, app: &EffectcraftApp, export: bool, paths: Result<Vec<String>, String>) {
+        self.scene = paths.and_then(|paths| {
+            let [path] = paths.as_slice() else { return Err(tr("Choose one file to continue.").to_string()) };
+            app.session.choose_scene_art(self.scene.clone()?, path.into(), export)
+        });
     }
 
     pub(super) fn apply(&mut self, app: &mut EffectcraftApp) -> Result<(), String> {
