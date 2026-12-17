@@ -14,6 +14,10 @@
 
 <h1 align="center">EffectCraft</h1>
 
+> **Plugin development build** · This independent repository builds on [Storytold’s EffectCraft](https://github.com/storytold/effectcraft). Use the `plugin-system` branch for the features described in the [editor guide](docs/plugins.md). The upstream download links below refer to standard releases.
+>
+> [Plugin workspace](https://github.com/arnav-hiwarkar/plugin-system) · [SDK and Studio](https://github.com/arnav-hiwarkar/plugin-system-sdk) · [Try the showcase](https://github.com/arnav-hiwarkar/plugin-system-sdk/blob/plugin-system/docs/showcase.md#effectcraft)
+
 <p align="center">
   <b>Motion graphics and visual effects; an open-source, professional motion graphics and visual effects studio, built in pure Rust.</b>
 </p>
