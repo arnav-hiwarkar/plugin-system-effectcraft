@@ -12,9 +12,7 @@ pub(super) fn describe(t: &LayerTarget, command: &Command) -> Result<String, Str
         return Err(SCOPE.into());
     };
     let c = t.project.comp(t.comp).ok_or(SCOPE)?;
-    let [l] = c.layers.as_slice() else {
-        return Err(SCOPE.into());
-    };
+    let l = c.layers.first().filter(|_| c.layers.len() == 1).ok_or(SCOPE)?;
     if t.layers.as_ref() != [l.id]
         || t.layer != l.id
         || c.renderer != Renderer::Advanced3D
