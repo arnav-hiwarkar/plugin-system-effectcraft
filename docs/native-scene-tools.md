@@ -45,3 +45,34 @@ Position and Opacity keys at 120 Hz. Layer markers list deaths before births,
 then ascending IDs within each kind. Playback and scrubbing evaluate native
 keys without dispatching callbacks. Undo removes the whole layer. Reopening
 requires neither an installed tool nor access to a source mask.
+
+## Connected Reveal
+
+Select one visible, unlocked 2D solid or PNG still. Draw static masks if
+needed. Place the playhead on a frame in the work area with at least three
+frames remaining. Choose a Reveal package in Effect → Plugin Package… or
+the local library. Check the layer, PNG path if present, seed positions,
+threshold, feather and timing. Choose **Approve This Source and Its Masks**
+and preview the first, middle and last samples before applying.
+
+The CPU effect reads layer alpha after masks, before transforms and blending.
+Seed coordinates run from zero to one from the upper left. Each seed must
+land on positive alpha at or above the threshold. The reveal travels through
+horizontal and vertical neighbors. It leaves disconnected regions without
+seeds transparent, preserves fractional alpha and scales premultiplied color
+with it. Feather controls the front width. Start and end are fractions of
+Progress. Preview thumbnails show the isolated layer in sRGB.
+
+**Add Connected Reveal** creates two editable Progress keys from the
+playhead to the last frame inside both the work area and the layer. Undo
+removes the effect in one step. The project saves the settings and keys.
+Playback and export recompute coverage from current layer pixels without
+the package. Keep linked PNGs available. Recheck seeds after changing masks
+or resolution, since thin connections can disappear at reduced scale.
+
+Use square pixels, at most 4096 pixels per side and 4,194,304 pixels total,
+up to 64 masks and a PNG of at most 64 MiB. Use built-in sRGB, Rec. 709 or
+unmanaged gamma 2.2. Remove proxies, existing effects, expressions, links,
+motion blur, frame blending and time stretch. Movies, sequences, adjustment
+layers and nested sources are unavailable. The desktop checks PNG size and
+modification time at approval, preview and application.

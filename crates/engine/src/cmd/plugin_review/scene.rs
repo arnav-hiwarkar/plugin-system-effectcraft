@@ -11,6 +11,7 @@ pub use cues::{BeatEdit, BeatOptions, BeatSpeed, CueKind, VerifiedCue};
 mod mix;
 mod particles;
 pub mod picture;
+mod reveal;
 mod shake;
 mod surface;
 mod wipe;
@@ -36,6 +37,10 @@ pub struct Scene {
 }
 
 impl Scene {
+    pub fn is_reveal(&self) -> bool {
+        matches!(self.offer.tool.command, Command::Reveal(_))
+    }
+
     pub fn is_duplicate(&self) -> bool {
         matches!(self.offer.tool.command, Command::Duplicate { .. })
     }
@@ -83,6 +88,9 @@ impl Scene {
         matches!(self.offer.tool.command, Command::Art { .. }) && self.transfer.is_none()
     }
     pub fn apply_label(&self) -> &'static str {
+        if self.is_reveal() {
+            return "Add Connected Reveal";
+        }
         if self.is_duplicate() {
             return "Duplicate Compositions";
         }
@@ -129,6 +137,7 @@ pub struct Permission {
     grant: ToolGrant<LayerTarget>,
     change_blur: bool,
     movie: Option<flow::Stamp>,
+    reveal_file: Option<effectcraft_render::reads::FileStamp>,
     wipe_files: Option<wipe::Approvals>,
     scene: Scene,
 }
@@ -196,6 +205,7 @@ impl Session {
         let plan = match &offer.tool.command {
             Command::Duplicate { depth } => Some(duplicate::describe(&target, *depth)?),
             Command::CloneKeys { offset_frames } => Some(clone_keys::describe(&target, *offset_frames)?),
+            Command::Reveal(settings) => Some(reveal::describe(&target, settings)?),
             Command::Filter(settings) => Some(filter::describe(&target, *settings)?),
             Command::Delivery(_) if self.is_rendering() => return Err("Wait for the render queue to finish.".into()),
             Command::Delivery(request) => Some(delivery::describe(&target, request)?),
@@ -411,7 +421,8 @@ impl Session {
             Command::Flow(settings) => Some(flow::stamp(&scene.target, settings)?),
             _ => None,
         };
-        Ok(Permission { grant, movie, wipe_files: wipe::Approvals::for_scene(scene)?, scene: scene.clone(), change_blur: false })
+        let reveal_file = if scene.is_reveal() { reveal::approve(&scene.target)? } else { None };
+        Ok(Permission { grant, movie, reveal_file, wipe_files: wipe::Approvals::for_scene(scene)?, scene: scene.clone(), change_blur: false })
     }
 
     pub fn enable_shake_with_blur_change(&self, scene: &Scene) -> Result<Permission, String> {
@@ -435,22 +446,10 @@ impl Session {
             return Err("Approve both wipe files in the desktop dialog.".into());
         }
         let ticket = p.grant.begin(&self.plugin_review, &self.scene_target()?)?;
-        if let Command::Filter(settings) = p.scene.offer.tool.command {
-            let target = p.scene.target.clone();
-            let cancel = p.grant.cancellation();
-            let job = filter::job(self, target, settings);
-            return PreviewTask::start_interruptible(
-                move |stop| {
-                    let request = cancel.for_request(stop.clone())?;
-                    let stopped = || request.is_cancelled() || ticket.is_cancelled();
-                    let (wipe::Staged { project, frames, images, summary }, filter_files) = job(stop, &stopped)?;
-                    if stopped() {
-                        return Err("Filter preview cancelled.".into());
-                    }
-                    Ok(Preview { filter_files, ticket, project, frames, images, summary, output: None })
-                },
-                wake,
-            );
+        match &p.scene.offer.tool.command {
+            Command::Reveal(settings) => return filter::preview(p, ticket, reveal::job(self, p.scene.target.clone(), settings.clone(), p.reveal_file), wake),
+            Command::Filter(settings) => return filter::preview(p, ticket, filter::job(self, p.scene.target.clone(), *settings), wake),
+            _ => {}
         }
         let scene = p.scene.clone();
         let change_blur = p.change_blur;
@@ -524,6 +523,9 @@ impl Session {
         self.check_scene(&p.scene, Some(&p))?;
         if let Command::Flow(settings) = p.scene.offer.tool.command {
             p.movie.ok_or("Missing approved movie.")?.verify(&p.scene.target, settings)?;
+        }
+        if p.scene.is_reveal() && reveal::approve(&p.scene.target)? != p.reveal_file {
+            return Err("Reveal source changed. Reload and review again.".into());
         }
         p.grant.finish(&self.plugin_review, &self.scene_target()?, &preview.ticket)?;
         let label = match &p.scene.transfer {

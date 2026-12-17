@@ -207,7 +207,9 @@ impl Dialog {
             return None;
         }
         if self.permission.is_none() {
-            let label = if scene.is_shake() {
+            let label = if scene.is_reveal() {
+                "Approve This Source and Its Masks"
+            } else if scene.is_shake() {
                 "Enable Shake Keys Only"
             } else if scene.is_duplicate() || scene.is_surface() || scene.is_delivery() || scene.is_guides() {
                 "Enable for This Composition"
@@ -239,7 +241,9 @@ impl Dialog {
             }
             return self.error.clone();
         }
-        ui.strong(tr(if scene.is_shake() {
+        ui.strong(tr(if scene.is_reveal() {
+            "Approved for this source and its masks"
+        } else if scene.is_shake() {
             if self.permission.as_ref()?.changes_blur() { "Enabled for shake keys and the displayed blur change" } else { "Enabled for shake keys only" }
         } else if scene.is_duplicate() || scene.is_surface() || scene.is_delivery() || scene.is_guides() {
             "Enabled for this composition"

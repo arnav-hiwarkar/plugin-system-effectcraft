@@ -21,6 +21,12 @@ pub(super) fn label(filter: Filter) -> &'static str {
 }
 
 fn source(t: &LayerTarget, filter: Filter) -> Result<[f64; 2], String> {
+    let [w, h] = layer_size(t)?;
+    filter.cost(w as usize, h as usize)?;
+    Ok([f64::from(w), f64::from(h)])
+}
+
+pub(super) fn layer_size(t: &LayerTarget) -> Result<[u32; 2], String> {
     const SELECT: &str = "Select one unlocked, visible 2D solid or footage layer with effects enabled at the playhead.";
     let comp = t.project.comp(t.comp).ok_or(SELECT)?;
     let layer = comp.layer(t.layer).ok_or(SELECT)?;
@@ -57,8 +63,7 @@ fn source(t: &LayerTarget, filter: Filter) -> Result<[f64; 2], String> {
     }
     let size = [f64::from(w), f64::from(h)];
     admit(&t.project.settings, sw.adjustment, size)?;
-    filter.cost(w as usize, h as usize)?;
-    Ok(size)
+    Ok([w, h])
 }
 
 pub(super) fn describe(t: &LayerTarget, filter: Filter) -> Result<String, String> {
@@ -130,28 +135,7 @@ pub(super) fn job(
         if buf.scale != 1. || filter.cost(w, h)?.pixels != img.data.len() {
             return Err("Full-resolution layer unavailable.".into());
         }
-        let scale = (288. / w as f64).min(162. / h as f64).min(1.);
-        let size = [w, h].map(|n| (n as f64 * scale).round().max(1.) as usize);
-        let pipe = renderer.pipe();
-        let curve = pipe.space.unwrap_or(ColorSpace::Srgb);
-        let mut rgba = Vec::with_capacity(size[0] * size[1] * 4);
-        let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
-        for y in 0..size[1] {
-            check()?;
-            for x in 0..size[0] {
-                let sample = |i: usize, n: usize, m: usize| ((i as f64 + 0.5) * n as f64 / m as f64).floor() as usize;
-                let [r, g, b, a] = img.data[sample(y, h, size[1]) * w + sample(x, w, size[0])];
-                rgba.extend([r, g, b].map(|v| {
-                    if a <= 0. {
-                        return 0;
-                    }
-                    let linear = if pipe.linear { v / a } else { curve.decode(v / a) };
-                    byte(ColorSpace::Srgb.encode(linear))
-                }));
-                rgba.push(byte(a));
-            }
-        }
-        check()?;
+        let image = thumbnail(&renderer, &buf, stopped)?;
         let frame =
             Frame {
                 seconds: t.time.seconds(), particles: vec![], lines: vec![], detail: format!("{name} · {w} × {h} · layer before styles and compositing")
@@ -160,7 +144,7 @@ pub(super) fn job(
             wipe::Staged {
                 project,
                 frames: vec![frame],
-                images: vec![wipe::Image { size, rgba }],
+                images: vec![image],
                 summary: "Full-resolution CPU filter · sRGB thumbnail with alpha · edit Strength in Effect Controls after applying".into(),
             },
             files,
@@ -168,9 +152,59 @@ pub(super) fn job(
     }
 }
 
+pub(super) fn thumbnail(renderer: &Renderer<'_>, buf: &effectcraft_effects::Buf, stopped: &dyn Fn() -> bool) -> Result<wipe::Image, String> {
+    let check = || if stopped() { Err("Preview cancelled.") } else { Ok(()) };
+    let img = &buf.img;
+    let (w, h) = (img.width as usize, img.height as usize);
+    let scale = (288. / w as f64).min(162. / h as f64).min(1.);
+    let size = [w, h].map(|n| (n as f64 * scale).round().max(1.) as usize);
+    let pipe = renderer.pipe();
+    let curve = pipe.space.unwrap_or(ColorSpace::Srgb);
+    let mut rgba = Vec::with_capacity(size[0] * size[1] * 4);
+    let byte = |v: f32| (v.clamp(0., 1.) * 255.).round() as u8;
+    for y in 0..size[1] {
+        check()?;
+        for x in 0..size[0] {
+            let sample = |i: usize, n: usize, m: usize| ((i as f64 + 0.5) * n as f64 / m as f64).floor() as usize;
+            let [r, g, b, a] = img.data[sample(y, h, size[1]) * w + sample(x, w, size[0])];
+            rgba.extend([r, g, b].map(|v| {
+                if a <= 0. {
+                    return 0;
+                }
+                let linear = if pipe.linear { v / a } else { curve.decode(v / a) };
+                byte(ColorSpace::Srgb.encode(linear))
+            }));
+            rgba.push(byte(a));
+        }
+    }
+    check()?;
+    Ok(wipe::Image { size, rgba })
+}
+
+pub(super) fn preview(
+    p: &Permission,
+    ticket: super::Ticket,
+    job: impl FnOnce(Arc<AtomicBool>, &dyn Fn() -> bool) -> Result<(wipe::Staged, ReadFiles), String> + Send + 'static,
+    wake: impl FnOnce() + Send + 'static,
+) -> Result<PreviewTask<Preview>, String> {
+    let cancel = p.grant.cancellation();
+    PreviewTask::start_interruptible(
+        move |stop| {
+            let request = cancel.for_request(stop.clone())?;
+            let stopped = || request.is_cancelled() || ticket.is_cancelled();
+            let (wipe::Staged { project, frames, images, summary }, filter_files) = job(stop, &stopped)?;
+            if stopped() {
+                return Err("Preview cancelled.".into());
+            }
+            Ok(Preview { filter_files, ticket, project, frames, images, summary, output: None })
+        },
+        wake,
+    )
+}
+
 const CHANGED: &str = "Filter source changed or unavailable. Reload footage and review again.";
 
-fn verify(files: &ReadFiles, stopped: &dyn Fn() -> bool) -> Result<(), String> {
+pub(super) fn verify(files: &ReadFiles, stopped: &dyn Fn() -> bool) -> Result<(), String> {
     if !files.is_complete() {
         return Err(CHANGED.into());
     }
@@ -218,7 +252,10 @@ impl FilterApply {
 
 impl Session {
     pub fn apply_filter(&self, p: Permission, preview: Preview, wake: impl FnOnce() + Send + 'static) -> Result<FilterApply, String> {
-        if self.command_gate.is_some() || !matches!(p.scene.offer.tool.command, super::Command::Filter(_)) || !preview.needs_filter_check() {
+        if self.command_gate.is_some()
+            || !matches!(p.scene.offer.tool.command, super::Command::Filter(_) | super::Command::Reveal(_))
+            || !preview.needs_filter_check()
+        {
             return Err("Review the filter in the desktop dialog.".into());
         }
         self.check_scene(&p.scene, Some(&p))?;
