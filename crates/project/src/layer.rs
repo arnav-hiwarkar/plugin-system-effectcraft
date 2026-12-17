@@ -64,23 +64,19 @@ struct Geometry {
     vertices: Vec<[f32; 3]>,
     triangles: Vec<[u16; 3]>,
     #[serde(default, deserialize_with = "read_surface_recipe", skip_serializing_if = "Option::is_none")]
-    surface_recipe: Option<String>,
+    surface_recipe: Option<serde_json::Value>,
 }
 
 const MAX_SURFACE_RECIPE: usize = 2048;
 
-// Discard unusable editing hints without rejecting the native buffers.
-fn read_surface_recipe<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Hint {
-        Text(String),
-        Other(serde::de::IgnoredAny),
-    }
-    Ok(match Hint::deserialize(d)? {
-        Hint::Text(text) if text.len() <= MAX_SURFACE_RECIPE => Some(text),
-        _ => None,
-    })
+fn read_surface_recipe<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<serde_json::Value>, D::Error> {
+    let hint = serde_json::Value::deserialize(d)?;
+    let keep = match &hint {
+        serde_json::Value::String(text) => text.len() <= MAX_SURFACE_RECIPE,
+        serde_json::Value::Object(_) | serde_json::Value::Array(_) => serde_json::to_writer(&mut [0_u8; MAX_SURFACE_RECIPE][..], &hint).is_ok(),
+        _ => false,
+    };
+    Ok(keep.then_some(hint))
 }
 
 fn deserialize_geometry<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Geometry, D::Error> {
@@ -102,15 +98,19 @@ impl EmbeddedMesh {
         Ok(Self(Geometry { vertices, triangles, surface_recipe: None }))
     }
 
+    pub fn has_surface_recipe(&self) -> bool {
+        self.0.surface_recipe.is_some()
+    }
+
     pub fn surface_recipe(&self) -> Option<&str> {
-        self.0.surface_recipe.as_deref()
+        self.0.surface_recipe.as_ref()?.as_str()
     }
 
     pub fn set_surface_recipe(&mut self, recipe: String) -> Result<(), &'static str> {
         if recipe.len() > MAX_SURFACE_RECIPE {
             return Err("Surface settings are too large.");
         }
-        self.0.surface_recipe = Some(recipe);
+        self.0.surface_recipe = Some(serde_json::Value::String(recipe));
         Ok(())
     }
 

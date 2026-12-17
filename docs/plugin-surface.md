@@ -39,6 +39,12 @@ copies, manually changed geometry, unsupported records and different packages
 cannot regenerate in place. If the project, selection, playhead or reviewed
 package changes during review, start again.
 
+Opening a project clears the previous review and its permission. Saving again
+keeps unsupported text records and opaque JSON objects or arrays up to 2 KiB
+(compact JSON size for objects and arrays). **Inspect Saved Results** flags
+them as unsupported. Larger records are discarded on open. In each case the
+mesh keeps its vertices and triangles.
+
 ## Upgrade a saved surface
 
 Select the original unlocked mesh alone and choose **Inspect Saved Results**.

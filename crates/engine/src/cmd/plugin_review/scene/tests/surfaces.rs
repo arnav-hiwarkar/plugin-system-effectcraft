@@ -34,6 +34,14 @@ fn created() -> (Session, Tool) {
     (s, scene.offer.tool)
 }
 
+fn reopen(s: &mut Session, path: &std::path::Path) {
+    s.execute("file.closeProject", json!({})).unwrap();
+    assert!(s.plugin_review_status().is_none());
+    s.execute("file.open", json!({"path":path})).unwrap();
+    assert!(s.plugin_review_status().is_none());
+    s.state.selected_layers = vec![s.active_comp().unwrap().layers[0].id];
+}
+
 #[test]
 fn reopened_ribbon_resets_only_geometry_and_undo_restores_the_adjusted_instance() {
     let (mut s, tool) = created();
@@ -109,6 +117,17 @@ fn copies_locks_changed_packages_and_manual_vertices_are_never_replaced() {
     std::fs::write(dir.path().join("new.craftplugin"), tool.pack().unwrap()).unwrap();
     let catalog = craft_plugin_review::library::Catalog::scan(dir.path(), || false).unwrap();
     assert!(inventory.review_upgrade(0, &mut s, Some(&catalog)).is_err());
+    let changed = s.active_comp().unwrap().layers[0].source.clone();
+    let path = dir.path().join("edited.ecproj");
+    s.execute("file.saveAs", json!({"path":path})).unwrap();
+    reopen(&mut s, &path);
+    assert!(!inventory.current(&s));
+    assert_eq!(s.active_comp().unwrap().layers[0].source, changed);
+    let inventory = saved::Inventory::inspect(&s).unwrap();
+    assert!(matches!(inventory.state(0, &s, Some(&catalog)), saved::State::Note(note) if note.contains("Changed geometry")));
+    assert!(inventory.review_upgrade(0, &mut s, Some(&catalog)).is_err());
+    s.plugin_review_import(&original).unwrap();
+    assert!(s.scene_offer().is_err());
 }
 
 #[test]
@@ -156,6 +175,55 @@ fn missing_oversized_and_future_hints_leave_the_native_mesh_readable() {
         Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().layers[0].source = LayerSource::Mesh { geometry: mesh.into() };
         assert!(s.scene_offer().is_err());
     }
+}
+
+#[test]
+fn unknown_surface_records_round_trip_without_becoming_editable() {
+    use craft_plugin_review::library::Catalog;
+    use saved::{Inventory, State};
+    let (mut s, mut tool) = created();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("surface.ecproj");
+    let package = tool.pack().unwrap();
+    std::fs::write(dir.path().join("original.craftplugin"), &package).unwrap();
+    tool.version = [2, 0, 0];
+    std::fs::write(dir.path().join("new.craftplugin"), tool.pack().unwrap()).unwrap();
+    let catalog = Catalog::scan(dir.path(), || false).unwrap();
+    let LayerSource::Mesh { geometry } = &s.active_comp().unwrap().layers[0].source else { panic!() };
+    let original = geometry.clone();
+    let text = original.surface_recipe().unwrap();
+    let record: serde_json::Value = serde_json::from_str(text).unwrap();
+    let mut future = record.clone();
+    future["schema"] = json!(99);
+    let fields = ["schema", "id", "version", "digest", "comp", "layer", "settings", "output"];
+    let positional = serde_json::Value::Array(fields.into_iter().map(|k| record[k].clone()).collect());
+    let project = s.project.to_file_json().unwrap();
+    let marker = serde_json::to_string(text).unwrap();
+    let mut limit = json!({"extra":""});
+    let room = 2048 - limit.to_string().len();
+    limit["extra"] = json!("ø".repeat(room / 2));
+    for hint in [record, json!(future.to_string()), future, json!(positional.to_string()), positional, limit] {
+        std::fs::write(&path, project.replacen(&marker, &hint.to_string(), 1)).unwrap();
+        reopen(&mut s, &path);
+        s.execute("file.save", json!({})).unwrap();
+        reopen(&mut s, &path);
+        let LayerSource::Mesh { geometry } = &s.active_comp().unwrap().layers[0].source else { panic!() };
+        assert_eq!(original.vertices(), geometry.vertices());
+        assert_eq!(original.triangles(), geometry.triangles());
+        assert_eq!(serde_json::to_value(geometry).unwrap()["surface_recipe"], hint);
+        let inventory = Inventory::inspect(&s).unwrap();
+        assert!(matches!(inventory.state(0, &s, Some(&catalog)), State::Note(note) if note.contains("Unsupported")));
+        assert!(inventory.review_upgrade(0, &mut s, Some(&catalog)).is_err());
+        s.plugin_review_import(&package).unwrap();
+        assert!(s.scene_offer().is_err());
+    }
+    let oversized = json!({"extra":"ø".repeat(1024)});
+    std::fs::write(&path, project.replacen(&marker, &oversized.to_string(), 1)).unwrap();
+    reopen(&mut s, &path);
+    let LayerSource::Mesh { geometry } = &s.active_comp().unwrap().layers[0].source else { panic!() };
+    assert!(!geometry.has_surface_recipe());
+    assert_eq!(original.vertices(), geometry.vertices());
+    assert_eq!(original.triangles(), geometry.triangles());
 }
 
 #[test]
@@ -328,13 +396,22 @@ fn upgrade_ranks_only_compatible_shapes_without_opening_files_during_discovery()
 fn upgrade_can_keep_geometry_and_save_only_the_new_identity() {
     use craft_plugin_review::library::Catalog;
     let (mut s, mut tool) = created();
-    let before = s.project.clone();
     let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("upgraded.ecproj");
+    let layer = s.state.selected_layers[0].0;
+    s.execute("prop.set", json!({"layer":layer,"path":"materialOptions/roughness","value":17})).unwrap();
+    s.execute("file.saveAs", json!({"path":project})).unwrap();
+    reopen(&mut s, &project);
+    let before = s.project.clone();
+    let inventory = saved::Inventory::inspect(&s).unwrap();
+    let empty = Catalog::scan(dir.path(), || false).unwrap();
+    assert!(matches!(inventory.state(0, &s, Some(&empty)), saved::State::Note(note) if note.contains("Missing")));
     let path = dir.path().join("candidate.craftplugin");
     tool.version = [1, 0, 1];
     std::fs::write(&path, tool.pack().unwrap()).unwrap();
     let catalog = Catalog::scan(dir.path(), || false).unwrap();
-    let inventory = saved::Inventory::inspect(&s).unwrap();
+    assert!(matches!(inventory.state(0, &s, Some(&catalog)), saved::State::Note(note) if note.contains("Changed")));
+    assert!(s.plugin_review_status().is_none());
     let scene = inventory.review_upgrade(0, &mut s, Some(&catalog)).unwrap();
     let p = inventory.enable(0, &path, &s, Some(&catalog), &scene).unwrap();
     let (p, v) = approved_preview(&s, p);
@@ -349,6 +426,17 @@ fn upgrade_can_keep_geometry_and_save_only_the_new_identity() {
     assert_eq!(original.triangles(), upgraded.triangles());
     assert_ne!(original.surface_recipe(), upgraded.surface_recipe());
     assert_eq!(s.scene_offer().unwrap().surface_settings(), Some(&ribbon(0.25)));
+    let updated = upgraded.clone();
+    s.execute("file.save", json!({})).unwrap();
+    reopen(&mut s, &project);
+    assert!(!inventory.current(&s));
+    let LayerSource::Mesh { geometry } = &s.active_comp().unwrap().layers[0].source else { panic!() };
+    assert_eq!(geometry, &updated);
+    assert_eq!(s.active_comp().unwrap().layers[0].props, before.comp(s.active_comp_id().unwrap()).unwrap().layers[0].props);
+    let inventory = saved::Inventory::inspect(&s).unwrap();
+    assert!(matches!(inventory.state(0, &s, Some(&catalog)), saved::State::Review(_)));
+    assert!(inventory.upgrade(0, &s, Some(&catalog)).is_none());
+    assert!(s.scene_offer().is_err());
 }
 
 #[test]

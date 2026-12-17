@@ -18,6 +18,16 @@ struct Record {
     output: [u8; 32],
 }
 
+impl Record {
+    fn read(mesh: &EmbeddedMesh) -> Option<Self> {
+        let text = mesh.surface_recipe()?;
+        if !text.trim_start().starts_with('{') {
+            return None;
+        }
+        serde_json::from_str(text).ok()
+    }
+}
+
 // Bind the editing hint to the exact native buffers without regenerating a
 // surface on open or depending on identical trigonometry across platforms.
 fn fingerprint(mesh: &EmbeddedMesh, settings: &Surface) -> Result<[u8; 32], String> {
@@ -80,7 +90,7 @@ impl Plan {
             return Ok(Self { settings: default.clone(), replace: false, upgrade: None });
         };
         let missing = "Missing or unsupported surface settings. Deselect the layer to add a new mesh.";
-        let record: Record = serde_json::from_str(mesh.surface_recipe().ok_or(missing)?).map_err(|_| missing)?;
+        let record = Record::read(mesh).ok_or(missing)?;
         if record.schema != saved_schema(&record.settings) || record.comp != t.comp.0 || record.layer != t.layer.0 {
             return Err("Only the original surface layer can be regenerated. Deselect it to add a new mesh.".into());
         }

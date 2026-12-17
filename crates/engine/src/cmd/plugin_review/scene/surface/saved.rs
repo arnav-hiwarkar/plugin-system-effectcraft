@@ -120,10 +120,10 @@ impl Inventory {
                 result.rows.len() == MAX_ROWS
             };
             if let LayerSource::Mesh { geometry } = &layer.source
-                && let Some(text) = geometry.surface_recipe()
+                && geometry.has_surface_recipe()
             {
-                let source = match serde_json::from_str::<Record>(text) {
-                    Ok(r) if supported(&r) => {
+                let source = match Record::read(geometry) {
+                    Some(r) if supported(&r) => {
                         if r.comp != comp.0 || r.layer != layer.id.0 {
                             Source::Fixed("Native only · Select the original surface layer to regenerate.")
                         } else if fingerprint(geometry, &r.settings).ok() != Some(r.output) {
