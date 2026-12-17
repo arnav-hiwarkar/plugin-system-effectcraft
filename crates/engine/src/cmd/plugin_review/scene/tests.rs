@@ -1,3 +1,4 @@
+mod cleanup;
 mod cloning;
 mod duplicate;
 mod inspection;

@@ -45,6 +45,28 @@ Clear large selections before review if prompted. A package’s lower layer or
 pixel target produces a finding. It never shortens the scan. Nothing monitors
 the composition or writes a report to disk.
 
+## Remove one draft marker
+
+Open the composition and choose a marker removal package in **Effect → Plugin Package…**.
+Check the composition number and the package’s literal prefix, for example `Draft ·`.
+The prefix is case-sensitive and contains 1–32 printable characters, including any spaces.
+It cannot be blank. **Inspect** stays read-only and grants no removal permission.
+
+Choose **Enable Marker Review**. **Previous** and **Next** browse eligible points
+without selecting one. Press **Choose This Marker**, check its composition marker
+number, entire quoted comment and exact tick time, then choose **Confirm Removal**.
+Control characters appear as escapes. **Review Again** clears the choice. **Cancel**
+or Escape leaves the project alone. Automation cannot see or confirm this preview.
+Undo restores the marker in one step. Saving keeps the edit only.
+
+Only in-range composition points with comments up to 512 bytes qualify. Layer markers,
+protected points, ranges, chapters, links, frame targets and cue points stay untouched.
+Review stops if any layer uses the composition or any project property has an
+expression, even a disabled one. Review checks at most 4,096 project items,
+4,096 layers in total, 4,096 composition markers and 262,144 property nodes
+down to 64 groups below each root. A change to the reviewed target or package
+requires a fresh review. Confirmation checks the original file or suite again.
+
 ## Find saved results after reopening
 
 Open the composition and choose **Inspect Saved Results** in Plugin Workspace with no

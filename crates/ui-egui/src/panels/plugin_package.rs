@@ -33,6 +33,7 @@
 //! `dialog.pluginPackage.units<N>`, `dialog.pluginPackage.keySpacing`, `dialog.pluginPackage.keyEase`.
 
 mod card;
+mod cleanup;
 mod inspection;
 mod paint;
 mod scene;
@@ -62,6 +63,7 @@ const PREVIEW_SIDE: u32 = 360;
 
 /// The review dialog or its enabled workspace.
 pub(crate) enum Flow {
+    Cleanup(Box<cleanup::Dialog>),
     Inspection(Box<inspection::Dialog>),
     Scene(Box<scene::Dialog>),
     Track(Box<track::Dialog>),
@@ -195,6 +197,9 @@ fn offered(app: &EffectcraftApp) -> Flow {
         let title = format!("{} · {} · {a}.{b}.{c}\n{}\n{} · {}", tool.title, tool.id, offer.status.digest, tool.command.name(), tool.command.permission());
         if app.session.inspection_package() {
             return Flow::Inspection(Box::new(inspection::Dialog::new(title, app.session.inspection_offer())));
+        }
+        if app.session.cleanup_package() {
+            return Flow::Cleanup(Box::new(cleanup::Dialog::new(title, app.session.cleanup_offer())));
         }
         if app.session.tracking_package() {
             return Flow::Track(Box::new(track::Dialog::new(title, app.session.tracking_offer(), app.session.position_tracking_offer())));
@@ -384,6 +389,7 @@ enum Act {
     Drift,
     Enable,
     ReviewAgain,
+    ConfirmRemoval,
     Reset,
     Apply,
     Cancel,
@@ -836,12 +842,13 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                 ui.label(tr("Saved results are private and hidden during automation."));
                 return;
             }
-            if matches!(flow, Flow::Inspection(_)) {
-                ui.label(tr("Inspection findings are private and hidden during automation."));
+            if matches!(flow, Flow::Inspection(_) | Flow::Cleanup(_)) {
+                ui.label(tr("Private composition details are hidden during automation."));
                 return;
             }
         }
         let error = match &mut flow {
+            Flow::Cleanup(dialog) => dialog.show(app, ui, &mut act),
             Flow::Inspection(dialog) => dialog.show(app, ui, &mut act),
             Flow::Scene(scene) => scene.show(app, ui, &mut act),
             Flow::Track(track) => track.show(app, ui, &mut act),
@@ -1010,7 +1017,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             };
             match &flow {
                 Flow::Choose { .. } | Flow::Picking(..) => {}
-                Flow::Card(_) | Flow::Scene(_) | Flow::Track(_) | Flow::Inspection(_) => {}
+                Flow::Card(_) | Flow::Scene(_) | Flow::Track(_) | Flow::Inspection(_) | Flow::Cleanup(_) => {}
                 Flow::Offered { offer, error, camera } => {
                     if error.is_some() || offer.layer_name().is_err() {
                         button(ui, "dialog.pluginPackage.review", "Review Again", false, true, Act::ReviewAgain);
@@ -1042,7 +1049,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
     });
     if automated {
         act = None;
-    } else if act.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    } else if (act.is_none() || matches!(flow, Flow::Cleanup(_))) && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         act = Some(Act::Cancel);
     }
     app.plugin_package = Some(flow);
@@ -1124,6 +1131,21 @@ fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
         Some(Act::Bundled) => {
             let result = app.session.plugin_review_import_bundled_beacon();
             imported(app, result);
+        }
+        Some(Act::ConfirmRemoval) => {
+            if !blocked(app)
+                && app.dialog == Some(Dialog::PluginPackage)
+                && matches!(app.plugin_package, Some(Flow::Cleanup(_)))
+                && let Some(Flow::Cleanup(dialog)) = app.plugin_package.take()
+            {
+                match dialog.confirm(app) {
+                    Ok(()) => {
+                        app.ui.status = tr("Composition marker removed. Undo restores it.").to_string();
+                        app.dialog = None;
+                    }
+                    Err(error) => app.plugin_package = Some(Flow::Choose { error: Some(error) }),
+                }
+            }
         }
         Some(Act::Apply) if matches!(app.plugin_package, Some(Flow::Track(_))) => {
             if let Some(Flow::Track(mut track)) = app.plugin_package.take() {
@@ -1641,6 +1663,29 @@ mod tests {
         open(&mut app);
         enable(&mut app);
         (app, id)
+    }
+
+    #[test]
+    fn automated_or_closed_dialog_cannot_confirm_marker_removal() {
+        for synthetic in [false, true] {
+            let mut app = EffectcraftApp::new(Session::default());
+            app.dialog = Some(Dialog::PluginPackage);
+            app.synthetic_in_flight = synthetic;
+            app.agent_in_flight = !synthetic;
+            app.plugin_package = Some(Flow::Cleanup(Box::new(cleanup::Dialog::new("Private".into(), Err("Private error".into())))));
+            let tokens = app.tokens;
+            let ctx = egui::Context::default();
+            let _ = ctx.run_ui(Default::default(), |_| show(&mut app, &ctx, &tokens));
+            assert!(app.auto.find("dialog.pluginPackage.choose").is_none());
+            dispatch(&mut app, Some(Act::ConfirmRemoval));
+            assert!(matches!(app.plugin_package, Some(Flow::Cleanup(_))));
+            app.synthetic_in_flight = false;
+            app.agent_in_flight = false;
+            app.dialog = None;
+            dispatch(&mut app, Some(Act::ConfirmRemoval));
+            sync(&mut app);
+            assert!(app.plugin_package.is_none());
+        }
     }
 
     #[test]

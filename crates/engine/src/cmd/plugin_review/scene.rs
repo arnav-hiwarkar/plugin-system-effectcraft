@@ -226,6 +226,9 @@ impl Session {
         if matches!(offer.tool.command, Command::Inspect(_)) {
             return Err("Use Inspect for a read-only composition check.".into());
         }
+        if matches!(offer.tool.command, Command::RemoveMarker { .. }) {
+            return Err("Choose one composition marker in the private removal dialog.".into());
+        }
         let target = self.scene_target()?;
         let comp = target.project.comp(target.comp).ok_or("Missing composition.")?;
         let plan = match &offer.tool.command {

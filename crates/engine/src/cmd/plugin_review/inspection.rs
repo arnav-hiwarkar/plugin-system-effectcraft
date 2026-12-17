@@ -10,8 +10,8 @@ use craft_plugin_review::{
 use effectcraft_project::{ItemId, LayerId, Uid};
 
 #[derive(Clone, PartialEq)]
-struct Target {
-    scene: LayerTarget,
+pub(super) struct Target {
+    pub(super) scene: LayerTarget,
     vertices: Vec<VertexRef>,
     props: Vec<(LayerId, Uid)>,
     project_selection: Vec<ItemId>,
@@ -31,6 +31,10 @@ pub struct Page<'a> {
 }
 
 impl Session {
+    pub(crate) fn private_composition_package(&self) -> bool {
+        self.plugin_review.tool_offer(Host::EffectCraft).is_ok_and(|offer| matches!(offer.tool.command, Command::Inspect(_) | Command::RemoveMarker { .. }))
+    }
+
     pub fn inspection_package(&self) -> bool {
         self.plugin_review.tool_offer(Host::EffectCraft).is_ok_and(|offer| matches!(offer.tool.command, Command::Inspect(_)))
     }
@@ -42,11 +46,11 @@ impl Session {
             .all(|n| n <= MAX_ITEMS)
     }
 
-    fn inspection_target(&self) -> Result<Target, String> {
+    pub(super) fn inspection_target(&self) -> Result<Target, String> {
         let s = &self.state;
         // scene_target snapshots the ordered selection. Bound those copies too.
         if !self.inspection_selection_fits() {
-            return Err("Clear the large selection before reviewing this inspection.".into());
+            return Err("Clear the large selection before reviewing this composition.".into());
         }
         Ok(Target {
             scene: self.scene_target()?,
