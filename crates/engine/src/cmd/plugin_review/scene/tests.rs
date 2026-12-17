@@ -272,6 +272,16 @@ fn stretched_reflected_source_maps_controls_once_and_preserves_open_handles() {
 }
 
 #[test]
+fn new_project_retires_scene_tickets_before_adoption() {
+    let mut s = fixture(Command::Rig(rig::Rig::default()));
+    let (permission, preview) = proposal(&s);
+    s.execute("file.newProject", json!({})).unwrap();
+    assert!(preview.ticket.is_cancelled());
+    assert!(s.apply_scene(permission, preview).is_err());
+    assert!(s.plugin_review_status().is_none());
+}
+
+#[test]
 fn identical_scene_replacement_requires_new_review_before_enable() {
     let mut s = fixture(Command::Rig(rig::Rig::default()));
     let old = s.scene_offer().unwrap();

@@ -410,6 +410,35 @@ fn formation_links_join_solids_within_their_budgets() {
     assert!(plain.budget(Solid::Sphere, Formation::MOTION_LIMIT, true, false).keys <= KEY_BUDGET, "unlinked moving solids stay inside the key budget");
 }
 
+#[test]
+fn reopening_in_place_keeps_native_edits_and_retires_both_queued_frames() {
+    let mut s = Session::default();
+    s.execute("comp.new", json!({"name":"Main","width":64,"height":64,"frameRate":30,"duration":1})).unwrap();
+    let id = s.execute("layer.newSolid", json!({"color":"#808080","width":64,"height":64})).unwrap()["layer"].as_u64().unwrap();
+    s.state.selected_layers = vec![LayerId(id)];
+    s.plugin_review_import_bundled_beacon().unwrap();
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let look = LayerLook::from_grant(&offer, &grant);
+    s.plugin_layer_apply(grant, &look).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("native.ecproj");
+    s.execute("file.saveAs", json!({"path":path})).unwrap();
+    s.state.selected_layers = vec![LayerId(id)];
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let edited = s.plugin_layer_job(&grant, &look, 32).unwrap();
+    let original = s.plugin_layer_original_job(&grant, &look, 32).unwrap();
+    assert!(s.execute("file.open", json!({"path":dir.path().join("missing.ecproj")})).is_err());
+    assert!(s.plugin_review_status().is_some());
+    s.execute("file.open", json!({"path":path})).unwrap();
+    assert!(s.plugin_review_status().is_none());
+    assert_eq!(beacons(&s, id), 1);
+    assert!(edited(Default::default()).is_err());
+    assert!(original(Default::default()).is_err());
+    assert!(s.plugin_layer_apply(grant, &look).is_err());
+}
+
 fn reopen_reviewed_project(s: &mut Session) -> Session {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("native.ecproj");

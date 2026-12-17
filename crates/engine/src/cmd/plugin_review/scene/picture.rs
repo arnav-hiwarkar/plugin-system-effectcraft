@@ -371,4 +371,36 @@ mod tests {
         drop(job);
         assert!(!path.exists());
     }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn close_after_staging_cannot_publish_the_file() {
+        let mut s = fixture();
+        let dir = tempfile::tempdir_in(std::env::home_dir().unwrap()).unwrap();
+        let path = dir.path().join("pending.qoi");
+        let scene = s.scene_offer().unwrap();
+        let destination = s.choose_picture(&scene, path.clone()).unwrap();
+        let (wake, ready) = mpsc::channel();
+        let rendered = wake.clone();
+        let task = s
+            .preview_picture(&scene, destination, move || {
+                let _ = rendered.send(());
+            })
+            .unwrap();
+        ready.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        let mut closed = s
+            .publish_picture(&scene, task.poll().unwrap().unwrap(), move || {
+                let _ = wake.send(());
+            })
+            .unwrap();
+        ready.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+        assert!(!path.exists());
+
+        s.execute("file.closeProject", json!({})).unwrap();
+        assert!(closed.writer.cancellation().is_cancelled());
+        assert!(closed.poll(&s).unwrap().is_err());
+        drop(closed);
+        assert!(!path.exists());
+        assert!(dir.path().read_dir().unwrap().next().is_none());
+    }
 }

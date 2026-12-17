@@ -70,6 +70,18 @@ fn library_card_requires_fresh_consent_and_a_missing_file_invalidates_the_previe
 }
 
 #[test]
+fn replacing_the_project_interrupts_card_reads_and_rejects_finished_pixels() {
+    let (mut s, _, _) = fixture(false);
+    let p = grant(&s);
+    let preview = render(&s, &p);
+    let stop = Arc::new(std::sync::atomic::AtomicBool::default());
+    let _request = p.grant.cancellation().for_request(stop.clone()).unwrap();
+    s.replace_project((*s.project).clone(), None);
+    assert!(stop.load(std::sync::atomic::Ordering::Acquire));
+    assert!(s.apply_card_instance(p, preview).is_err());
+}
+
+#[test]
 fn private_frame_and_one_native_history_step_survive_removal() {
     let (mut s, master, sibling) = fixture(false);
     let before = s.project.clone();

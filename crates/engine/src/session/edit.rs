@@ -219,6 +219,9 @@ impl Session {
 
     /// Replace the whole project (open/new), resetting history and state.
     pub fn replace_project(&mut self, mut p: Project, path: Option<String>) {
+        // Retire the SDK import before any teardown waits. Grants and tickets hold weak
+        // references to it, including workers and staged writes held outside the session.
+        self.plugin_review_clear();
         // Work still running for the closed project stops reading it (see `project_closed`).
         self.project_closed.store(true, std::sync::atomic::Ordering::SeqCst);
         self.project_closed = Arc::default();

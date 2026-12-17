@@ -64,6 +64,17 @@ fn begin(s: &Session) -> Run {
     r.step(s.footage.as_ref(), Some(CENTERS), || false).unwrap()
 }
 
+#[test]
+fn closing_interrupts_tracking_before_another_read() {
+    let (mut s, reads) = fixture(false, false);
+    let run = begin(&s);
+    let count = reads.load(Ordering::Relaxed);
+    s.execute("file.closeProject", json!({})).unwrap();
+    assert!(run.ticket.is_cancelled());
+    assert!(run.step(s.footage.as_ref(), None, || false).is_err());
+    assert_eq!(reads.load(Ordering::Relaxed), count);
+}
+
 fn complete(s: &Session) -> Run {
     let mut r = begin(s);
     while r.following() {
