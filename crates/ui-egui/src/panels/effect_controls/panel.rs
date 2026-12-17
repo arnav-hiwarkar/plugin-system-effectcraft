@@ -468,7 +468,7 @@ pub fn show(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: Rect) {
             effectcraft_engine::effects::optics::ID => {
                 effectcraft_engine::effects::optics::admit(&ectx.project.settings, layer.switches.adjustment, ectx.effect_bounds(&layer).0).err()
             }
-            effectcraft_engine::effects::reviewed_filter::ID => {
+            effectcraft_engine::effects::reviewed_filter::ID | effectcraft_engine::effects::tile_motion::ID => {
                 effectcraft_engine::effects::reviewed_filter::admit(&ectx.project.settings, layer.switches.adjustment, ectx.effect_bounds(&layer).0).err()
             }
             _ => None,

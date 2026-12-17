@@ -991,7 +991,7 @@ impl<'a> Renderer<'a> {
                 }
             }
             k += 1;
-            if spec.id == effectcraft_effects::reviewed_filter::ID
+            if matches!(spec.id, effectcraft_effects::reviewed_filter::ID | effectcraft_effects::tile_motion::ID)
                 && let Err(reason) = effectcraft_effects::reviewed_filter::admit(&self.project.settings, adjustment || layer.switches.adjustment, layer_size)
             {
                 FxHost { index: i, ..host }.effect_refused(reason);

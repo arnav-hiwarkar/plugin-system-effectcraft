@@ -141,6 +141,7 @@ impl Inventory {
                 let kind = match effect.match_id.as_str() {
                     optics::ID => "Optical Stack",
                     reviewed_filter::ID => "Reviewed Filter",
+                    effectcraft_effects::tile_motion::ID => "Looping Texture",
                     beacon::ID => "Beacon",
                     drift::ID => "Drift",
                     _ => continue,

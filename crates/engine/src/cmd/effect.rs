@@ -90,7 +90,7 @@ fn warning(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let reason = match g.match_id.as_str() {
         effectcraft_effects::optics::ID => effectcraft_effects::optics::admit(&s.project.settings, layer.switches.adjustment, ctx.effect_bounds(layer).0).err(),
-        effectcraft_effects::reviewed_filter::ID => {
+        effectcraft_effects::reviewed_filter::ID | effectcraft_effects::tile_motion::ID => {
             effectcraft_effects::reviewed_filter::admit(&s.project.settings, layer.switches.adjustment, ctx.effect_bounds(layer).0).err()
         }
         _ => None,

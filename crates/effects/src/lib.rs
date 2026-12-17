@@ -47,6 +47,7 @@ pub mod reveal;
 pub mod reviewed_filter;
 #[cfg(test)]
 mod tests_4368;
+pub mod tile_motion;
 
 mod file_cache;
 pub mod migrate;
@@ -282,6 +283,9 @@ pub fn warning(g: &PropGroup, eval: &mut dyn FnMut(&Property) -> Value) -> Optio
     }
     if effect == reveal::ID {
         return reveal::warning(&flatten_params(g, eval));
+    }
+    if effect == tile_motion::ID {
+        return tile_motion::warning(&flatten_params(g, eval));
     }
     if effect == reviewed_filter::ID {
         return reviewed_filter::warning(&flatten_params(g, eval));
@@ -788,6 +792,7 @@ pub fn registry() -> &'static [EffectSpec] {
         v.extend(beacon::specs());
         v.push(optics::spec());
         v.push(reviewed_filter::spec());
+        v.push(tile_motion::spec());
         v.extend(drift::specs());
         v.extend(distort2::specs());
         v.extend(perspective::specs());
@@ -845,7 +850,7 @@ pub fn find(id: &str) -> Option<&'static EffectSpec> {
 /// Effects that come from a plugin package: a new one is added only after the user enables the
 /// package for the reviewed selection, never from menus, search, presets or `effect.apply`.
 pub fn needs_consent(id: &str) -> bool {
-    id == beacon::ID || id == drift::ID || id == optics::ID || id == smooth_wipe::ID || id == reviewed_filter::ID || id == reveal::ID
+    id == beacon::ID || id == drift::ID || id == optics::ID || id == smooth_wipe::ID || id == reviewed_filter::ID || id == reveal::ID || id == tile_motion::ID
 }
 
 /// Every effect menus, search and `effect.apply` offer: the built-ins ([`registry`]) without
@@ -1277,6 +1282,7 @@ pub const READS_COMP_SCENE: &[&str] = &[
 /// parameters). The renderer's layer cache folds the layer time into the key for these.
 /// The `time_dependence_is_declared` test checks the list against every registered effect.
 pub const TIME_DEPENDENT: &[&str] = &[
+    tile_motion::ID,
     "ec.distort.wavewarp",
     // Paint Beads' beads wobble with time.
     "ec.generate.ccgluegun",
