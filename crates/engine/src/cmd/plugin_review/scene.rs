@@ -66,7 +66,7 @@ impl Preview {
 }
 
 impl Session {
-    fn scene_target(&self) -> Result<LayerTarget, String> {
+    pub(super) fn scene_target(&self) -> Result<LayerTarget, String> {
         let layers = self.state.selected_layers.as_slice();
         if layers.len() > bodies::MAX_BODIES {
             return Err("Select at most sixteen layers.".into());

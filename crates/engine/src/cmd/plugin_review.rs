@@ -37,6 +37,7 @@ mod motion;
 mod preview;
 pub mod scene;
 mod timing;
+pub mod track;
 mod view;
 pub use camera::{CameraLook, CameraOffer};
 pub use craft_plugin_review::recipe::Solid;
