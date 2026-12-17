@@ -436,10 +436,8 @@ impl Accelerator for Gpu {
         let mut e = Enc::new(&self.ctx);
         let img = walk::render(&mut e, r, comp, t)?;
         let buffer = yuv::record_output(&mut e, yp, &img, bg, layout)?;
-        e.last_submission()?;
-        let picture = pool.transfer(&self.ctx.device, &self.ctx.queue, &buffer, [w, h])?;
-        self.ctx.check_health().ok()?;
-        Some(picture)
+        drop(img);
+        yuv::transfer(&self.ctx, pool, buffer, [w, h])
     }
 
     fn comp_frame_yuv420(&self, r: &Renderer, comp: ItemId, t: Tick, bg: [f32; 3]) -> Option<Vec<u8>> {

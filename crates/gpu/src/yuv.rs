@@ -86,7 +86,7 @@ pub(crate) fn fits_limits(w: u32, h: u32, limits: &wgpu::Limits) -> bool {
 /// [`planes_len`] bytes and submit it. `None`: the size is not [`supported`], exceeds the
 /// device's buffer limits, or buffer allocation failed.
 pub(crate) fn record(e: &mut Enc, yp: &YuvPipe, img: &GpuImage, bg: [f32; 3]) -> Option<wgpu::Buffer> {
-    record_output(e, yp, img, bg, Layout::Planar)
+    Some(record_output(e, yp, img, bg, Layout::Planar)?.0)
 }
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Layout {
@@ -104,7 +104,9 @@ pub(crate) fn output_stride(w: u32, h: u32, layout: Layout, limits: &wgpu::Limit
     (stride.checked_mul(h).is_some() && fits_limits(stride, h, limits)).then_some(stride)
 }
 
-pub(crate) fn record_output(e: &mut Enc, yp: &YuvPipe, img: &GpuImage, bg: [f32; 3], layout: Layout) -> Option<wgpu::Buffer> {
+type Recorded = (wgpu::Buffer, Option<(wgpu::Buffer, wgpu::SubmissionIndex)>);
+
+pub(crate) fn record_output(e: &mut Enc, yp: &YuvPipe, img: &GpuImage, bg: [f32; 3], layout: Layout) -> Option<Recorded> {
     let (w, h) = (img.width, img.height);
     let g = e.g;
     let stride = output_stride(w, h, layout, &g.device.limits())?;
@@ -197,12 +199,38 @@ pub(crate) fn record_output(e: &mut Enc, yp: &YuvPipe, img: &GpuImage, bg: [f32;
         }
     }
     e.submit();
-    if let Some((_, read)) = check
-        && e.g.read_buffer_after(&read, e.last_submission(), 4, 4, 1).ok()?.as_slice() != [0; 4]
-    {
+    let submission = e.last_submission()?;
+    Some((stg.unwrap_or(out), check.map(|(_, read)| (read, submission))))
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn transfer(
+    g: &crate::context::GpuContext,
+    pool: &craft_videotoolbox::metal::SurfacePool,
+    (buffer, validity): Recorded,
+    size: [u32; 2],
+) -> Option<craft_videotoolbox::metal::Surface> {
+    if validity.is_some() != (pool.input() == craft_videotoolbox::VtInput::P010) {
         return None;
     }
-    Some(stg.unwrap_or(out))
+    let pending = validity.map(|(read, submission)| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        g.map_readback(&read, 4, 4, 1, move |result| {
+            let _ = tx.send(result);
+        });
+        (rx, submission)
+    });
+    let picture = pool.transfer(&g.device, &g.queue, &buffer, size);
+    if let Some((rx, submission)) = pending {
+        if picture.is_none() {
+            g.poll_readbacks(wgpu::PollType::Wait { submission_index: Some(submission), timeout: Some(crate::readback::TIMEOUT) }).ok()?;
+        }
+        if rx.recv_timeout(crate::readback::TIMEOUT).ok()?.ok()?.as_slice() != [0; 4] {
+            return None;
+        }
+    }
+    g.check_health().ok()?;
+    picture
 }
 
 /// Convert `img` over `bg` and read the planes back, waiting for the device.
@@ -304,10 +332,10 @@ pub(crate) mod tests {
         let pool = first.surface_pool().unwrap();
         let yp = super::YuvPipe::new(&g.ctx.device).expect("conversion");
         let image = g.ctx.upload_image(&noise(320, 180, 198)).unwrap();
-        let buf = super::record_output(&mut crate::context::Enc::new(&g.ctx), &yp, &image, [0.; 3], super::Layout::Nv12).unwrap();
+        let (buf, validity) = super::record_output(&mut crate::context::Enc::new(&g.ctx), &yp, &image, [0.; 3], super::Layout::Nv12).unwrap();
         assert!(!buf.usage().contains(wgpu::BufferUsages::MAP_READ));
         assert!(pool.transfer(&g.ctx.device, &g.ctx.queue, &buf, [318, 180]).is_none());
-        let picture = pool.transfer(&g.ctx.device, &g.ctx.queue, &buf, [320, 180]).unwrap();
+        let picture = super::transfer(&g.ctx, &pool, (buf, validity), [320, 180]).unwrap();
         assert!(second.encode_surface(0, &picture).is_err());
         assert!(first.encode_surface(1, &picture).is_err());
         let mut frames = first.encode_surface(0, &picture).unwrap();
@@ -347,7 +375,7 @@ pub(crate) mod tests {
             let src = g.ctx.upload_image(img)?;
             super::record_output(&mut crate::context::Enc::new(&g.ctx), &yp, &src, [0.; 3], super::Layout::P010)
         };
-        let buf = record(&pixels).expect("valid P010");
+        let (buf, validity) = record(&pixels).expect("valid P010");
         assert_eq!(buf.size(), 768 * 270);
         let stage = g.ctx.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("check packed P010"),
@@ -378,13 +406,17 @@ pub(crate) mod tests {
                 }
             }
         }
-        let picture = pool.transfer(&g.ctx.device, &g.ctx.queue, &buf, [320, 180]).unwrap();
+        assert!(super::transfer(&g.ctx, &pool, (buf.clone(), None), [320, 180]).is_none());
+        let picture = super::transfer(&g.ctx, &pool, (buf, validity), [320, 180]).unwrap();
         let mut frames = session.encode_surface(0, &picture).unwrap();
         frames.extend(session.flush().unwrap());
         assert_eq!(frames.len(), 1);
         assert!(frames[0].key && !frames[0].data.is_empty());
+        assert!(super::transfer(&g.ctx, &pool, record(&pixels).unwrap(), [318, 180]).is_none());
         pixels.data[37][1] = f32::NAN;
-        assert!(record(&pixels).is_none());
+        assert!(super::transfer(&g.ctx, &pool, record(&pixels).unwrap(), [320, 180]).is_none());
+        pixels.data[37][1] = 0.25;
+        assert!(super::transfer(&g.ctx, &pool, record(&pixels).unwrap(), [320, 180]).is_some());
     }
 
     #[test]
