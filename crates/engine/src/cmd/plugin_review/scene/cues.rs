@@ -1,7 +1,7 @@
 //! File choice is a separate read consent. The immutable Scene in Permission
 //! binds that file's bytes and role to the SDK grant and its latest ticket.
 mod wave;
-use super::{Command, Frame, LayerSource, LayerTarget, Project, Scene, Session, Tick, Value};
+use super::{Command, Frame, LayerSource, LayerTarget, PreviewTask, Project, Scene, Session, Tick, Value};
 use craft_plugin_review::field::cues::{Captions, CueError, MAX_SRT_BYTES};
 use effectcraft_keyframe::{Justify, TextDoc};
 use effectcraft_project::{Marker, build};
@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     io::Read,
     path::{Path, PathBuf},
+    sync::atomic::Ordering,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,9 @@ impl CueKind {
         }
     }
     fn read(self, path: &Path, stop: &dyn Fn() -> bool) -> Result<(Vec<u8>, String), String> {
+        if stop() {
+            return Err("Cancelled.".into());
+        }
         if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(self.extension())) || !path.is_file() {
             return Err(format!("Choose one regular .{} file.", self.extension()));
         }
@@ -73,7 +77,7 @@ impl CueKind {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Source {
     kind: CueKind,
     path: PathBuf,
@@ -90,17 +94,55 @@ impl Source {
     }
 }
 
+/// Only a successful worker can pair a preview with its freshly verified source.
+pub struct VerifiedCue {
+    source: Source,
+    preview: super::Preview,
+}
+
 impl Session {
-    pub fn choose_scene_cue(&self, mut scene: Scene, path: PathBuf) -> Result<Scene, String> {
+    pub fn choose_scene_cue(&self, mut scene: Scene, path: PathBuf, wake: impl FnOnce() + Send + 'static) -> Result<PreviewTask<Scene>, String> {
         self.check_scene(&scene, None)?;
         if self.command_gate.is_some() {
             return Err("Choose the cue source on the desktop.".into());
         }
         let kind = scene.needs_cue().ok_or("Review a fresh cue tool.")?;
-        let (bytes, digest) = kind.read(&path, &|| false)?;
-        scene.description.push_str(&format!("\n{} · {} bytes · SHA-256 {digest}", path.display(), bytes.len()));
-        scene.cue = Some(Source { kind, path, digest });
-        Ok(scene)
+        PreviewTask::start_interruptible(
+            move |stop| {
+                let (bytes, digest) = kind.read(&path, &|| stop.load(Ordering::Acquire))?;
+                scene.description.push_str(&format!("\n{} · {} bytes · SHA-256 {digest}", path.display(), bytes.len()));
+                scene.cue = Some(Source { kind, path, digest });
+                Ok(scene)
+            },
+            wake,
+        )
+    }
+
+    pub fn verify_scene_cue(
+        &self,
+        p: &super::Permission,
+        preview: super::Preview,
+        wake: impl FnOnce() + Send + 'static,
+    ) -> Result<PreviewTask<VerifiedCue>, String> {
+        if self.command_gate.is_some() {
+            return Err("Apply from the desktop dialog.".into());
+        }
+        self.check_scene(&p.scene, Some(p))?;
+        let source = p.scene.cue.clone().ok_or("Choose a cue source first.")?;
+        PreviewTask::start_interruptible(
+            move |stop| {
+                source.checked_bytes(&|| stop.load(Ordering::Acquire) || preview.ticket.is_cancelled())?;
+                Ok(VerifiedCue { source, preview })
+            },
+            wake,
+        )
+    }
+
+    pub fn apply_verified_cue(&mut self, p: super::Permission, verified: VerifiedCue) -> Result<(), String> {
+        if p.scene.cue.as_ref() != Some(&verified.source) {
+            return Err("Cue source changed. Review again.".into());
+        }
+        self.commit_scene(p, verified.preview)
     }
 }
 

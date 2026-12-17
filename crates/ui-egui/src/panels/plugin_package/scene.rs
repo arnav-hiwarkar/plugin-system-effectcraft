@@ -2,7 +2,7 @@ mod picture;
 use super::{Act, EffectcraftApp, blocked, tr};
 use effectcraft_engine::commands::plugin_review::{
     PreviewTask,
-    scene::{Permission, Preview, Scene},
+    scene::{Permission, Preview, Scene, VerifiedCue},
 };
 
 pub(crate) struct Dialog {
@@ -10,6 +10,9 @@ pub(crate) struct Dialog {
     title: String,
     scene: Result<Scene, String>,
     permission: Option<Permission>,
+    reading: Option<PreviewTask<Scene>>,
+    verifying: Option<PreviewTask<VerifiedCue>>,
+    verified: Option<VerifiedCue>,
     pending: Option<PreviewTask<Preview>>,
     shown: Option<Preview>,
     bounds: egui::Rect,
@@ -33,6 +36,9 @@ impl Dialog {
             title,
             scene,
             permission: None,
+            reading: None,
+            verifying: None,
+            verified: None,
             pending: None,
             shown: None,
             bounds: egui::Rect::NOTHING,
@@ -53,8 +59,53 @@ impl Dialog {
             self.shown = None;
             self.wipe = None;
             self.pending = None;
+            self.reading = None;
+            self.verifying = None;
+            self.verified = None;
             self.picture = picture::State::default();
             self.scene = Err(e);
+        }
+        if let Some(reading) = &self.reading {
+            let Some(result) = reading.poll() else {
+                ui.label(tr("Reading cue source…"));
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                return None;
+            };
+            self.reading = None;
+            self.scene = result.and_then(|scene| {
+                app.session.check_scene(&scene, None)?;
+                Ok(scene)
+            });
+        }
+        if blocked(app) && (self.verifying.is_some() || self.verified.is_some()) {
+            if let Some(p) = self.permission.take() {
+                p.cancel();
+            }
+            self.verifying = None;
+            self.verified = None;
+            self.scene = Err(tr("Apply from the desktop dialog.").to_string());
+        }
+        if let Some(task) = &self.verifying {
+            let Some(result) = task.poll() else {
+                ui.label(tr("Checking cue source…"));
+                return None;
+            };
+            self.verifying = None;
+            match result {
+                Ok(verified) => self.verified = Some(verified),
+                Err(e) => {
+                    if let Some(p) = self.permission.take() {
+                        p.cancel();
+                    }
+                    self.scene = Err(e);
+                }
+            }
+        }
+        if self.verified.is_some() {
+            if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                *act = Some(Act::Apply);
+            }
+            return None;
         }
         let scene = match &self.scene {
             Ok(s) => s,
@@ -198,7 +249,15 @@ impl Dialog {
             let apply = ui.button(tr(scene.apply_label()));
             app.auto.add("dialog.pluginPackage.scene.apply", apply.rect, scene.apply_label());
             if apply.clicked() && !blocked(app) {
-                *act = Some(Act::Apply);
+                if scene.cue_kind().is_some() {
+                    let ctx = ui.ctx().clone();
+                    match app.session.verify_scene_cue(self.permission.as_ref()?, self.shown.take()?, move || ctx.request_repaint()) {
+                        Ok(task) => self.verifying = Some(task),
+                        Err(e) => self.error = Some(e),
+                    }
+                } else {
+                    *act = Some(Act::Apply);
+                }
             }
         } else {
             let label = if scene.is_wipe() {
@@ -227,10 +286,13 @@ impl Dialog {
     }
 
     pub(super) fn picked_cue(&mut self, app: &EffectcraftApp, paths: Result<Vec<String>, String>) {
-        self.scene = paths.and_then(|paths| {
+        match paths.and_then(|paths| {
             let [path] = paths.as_slice() else { return Err(tr("Choose one file to continue.").to_string()) };
-            app.session.choose_scene_cue(self.scene.clone()?, path.into())
-        });
+            app.session.choose_scene_cue(self.scene.clone()?, path.into(), || {})
+        }) {
+            Ok(task) => self.reading = Some(task),
+            Err(e) => self.scene = Err(e),
+        }
     }
 
     pub(super) fn picked(&mut self, app: &EffectcraftApp, export: bool, paths: Result<Vec<String>, String>) {
@@ -243,6 +305,9 @@ impl Dialog {
     pub(super) fn apply(&mut self, app: &mut EffectcraftApp) -> Result<(), String> {
         if blocked(app) {
             return Err("Apply from the desktop dialog.".into());
+        }
+        if let Some(verified) = self.verified.take() {
+            return app.session.apply_verified_cue(self.permission.take().ok_or("Enable first.")?, verified);
         }
         let preview = self.shown.take().ok_or("Preview first.")?;
         let permission = self.permission.take().ok_or("Enable first.")?;

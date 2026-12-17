@@ -11,7 +11,9 @@ previews show literal text and the exclusive end time. Marker previews show
 the sample offset and comment. This is a timing and content review. Check font
 fit and contrast in the composition after applying.
 
-Cancel discards the preview. Applying adds all entries in one undo step.
+File selection, Preview and Apply read and hash the source in the background.
+Cancel stops the pending review, including during the final file check.
+Apply rechecks permission and the current preview before adding all entries in one undo step.
 Moving the playhead, changing selection, editing the project or replacing
 the package invalidates the review. Preview and Apply both check file contents.
 Choose the source again if it changes. The project keeps ordinary editable

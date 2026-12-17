@@ -2,7 +2,7 @@ mod art;
 mod cues;
 mod delivery;
 mod guides;
-pub use cues::CueKind;
+pub use cues::{CueKind, VerifiedCue};
 mod particles;
 pub mod picture;
 mod shake;
@@ -344,7 +344,8 @@ impl Session {
         }
         let current = self.scene_target()?;
         if matches!(scene.offer.tool.command, Command::Art { .. } | Command::Emitter(_)) && scene.vertices != self.state.selected_vertices
-            || ((scene.is_picture() || scene.is_delivery() || scene.is_guides()) && self.plugin_review_status().as_ref() != Some(&scene.offer.status))
+            || ((scene.is_picture() || scene.is_delivery() || scene.is_guides() || scene.cue_kind().is_some())
+                && self.plugin_review_status().as_ref() != Some(&scene.offer.status))
             || current != scene.target
             || !scene.offer.is_current(&self.plugin_review)
         {
@@ -409,13 +410,17 @@ impl Session {
     }
 
     pub fn apply_scene(&mut self, p: Permission, preview: Preview) -> Result<(), String> {
+        if p.scene.cue.is_some() {
+            return Err("Verify the cue source before applying.".into());
+        }
+        self.commit_scene(p, preview)
+    }
+
+    fn commit_scene(&mut self, p: Permission, preview: Preview) -> Result<(), String> {
         if self.command_gate.is_some() {
             return Err("Apply from the desktop dialog.".into());
         }
         self.check_scene(&p.scene, Some(&p))?;
-        if let Some(source) = &p.scene.cue {
-            source.checked_bytes(&|| preview.ticket.is_cancelled())?;
-        }
         p.grant.finish(&self.plugin_review, &self.scene_target()?, &preview.ticket)?;
         let label = match &p.scene.transfer {
             Some(art::Transfer::Export(path)) => return art::save(path, preview.output.as_deref().ok_or("Missing export preview.")?),

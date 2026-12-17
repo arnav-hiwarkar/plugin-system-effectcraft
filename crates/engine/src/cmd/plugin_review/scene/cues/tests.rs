@@ -13,10 +13,26 @@ fn fixture(command: Command) -> Session {
     s
 }
 
+fn worker<T: Send + 'static>(start: impl FnOnce(Box<dyn FnOnce() + Send>) -> Result<PreviewTask<T>, String>) -> Result<T, String> {
+    // Cue tests share the SDK's bounded preview slots with other editor tests.
+    static CUE_WORKER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = CUE_WORKER.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let task = start(Box::new(move || {
+        let _ = tx.send(());
+    }))?;
+    rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
+    task.poll().unwrap()
+}
+
+fn verify(s: &Session, p: &Permission, v: Preview) -> Result<VerifiedCue, String> {
+    worker(|wake| s.verify_scene_cue(p, v, wake))
+}
+
 fn choose(s: &Session, path: &Path) -> Scene {
     let scene = s.scene_offer().unwrap();
     assert!(s.enable_scene(&scene).is_err());
-    s.choose_scene_cue(scene, path.to_owned()).unwrap()
+    worker(|wake| s.choose_scene_cue(scene, path.to_owned(), wake)).unwrap()
 }
 
 fn preview(s: &Session, scene: &Scene) -> Result<(Permission, Preview), String> {
@@ -37,7 +53,8 @@ fn captions_preserve_lines_offsets_and_exclusive_end_in_one_edit() {
     let (p, v) = preview(&s, &scene).unwrap();
     assert_eq!(v.frames().len(), 2);
     assert!(Arc::ptr_eq(&before, &s.project));
-    s.apply_scene(p, v).unwrap();
+    let verified = verify(&s, &p, v).unwrap();
+    s.apply_verified_cue(p, verified).unwrap();
     let comp = s.active_comp().unwrap();
     assert_eq!(comp.layers.len(), 2);
     let mut layers = comp.layers.iter();
@@ -60,18 +77,23 @@ fn stale_bytes_selection_cancel_and_superseded_ticket_cannot_commit() {
     let before = s.project.clone();
     let scene = choose(&s, &path);
     let (p, v) = preview(&s, &scene).unwrap();
+    let verified = verify(&s, &p, v).unwrap();
     p.cancel();
-    assert!(s.apply_scene(p, v).is_err());
+    assert!(s.apply_verified_cue(p, verified).is_err());
     let (p, v) = preview(&s, &scene).unwrap();
+    let verified = verify(&s, &p, v).unwrap();
     let _new = p.grant.begin(&s.plugin_review, &scene.target).unwrap();
+    assert!(s.apply_verified_cue(p, verified).is_err());
+    let (p, v) = preview(&s, &scene).unwrap();
     assert!(s.apply_scene(p, v).is_err());
     let (p, v) = preview(&s, &scene).unwrap();
     std::fs::write(&path, SRT.replace("Sea", "Bay")).unwrap();
-    assert!(s.apply_scene(p, v).is_err());
+    assert!(verify(&s, &p, v).is_err());
     assert!(preview(&s, &scene).is_err());
     let (p, v) = preview(&s, &choose(&s, &path)).unwrap();
+    let verified = verify(&s, &p, v).unwrap();
     s.state.selected_layers.push(effectcraft_project::LayerId(999));
-    assert!(s.apply_scene(p, v).is_err());
+    assert!(s.apply_verified_cue(p, verified).is_err());
     assert!(Arc::ptr_eq(&before, &s.project));
 }
 
@@ -117,10 +139,24 @@ fn stereo_average_block_boundary_collision_and_undo() {
     let scene = choose(&s, &path);
     let (p, v) = preview(&s, &scene).unwrap();
     assert_eq!(v.frames().len(), 3);
-    s.apply_scene(p, v).unwrap();
+    let verified = verify(&s, &p, v).unwrap();
+    s.apply_verified_cue(p, verified).unwrap();
     let times: Vec<_> = s.active_comp().unwrap().markers.iter().map(|m| m.time).collect();
     assert_eq!(times, [Tick::ZERO, Tick::from_units(1600, 8000), Tick::from_units(4800, 8000)]);
     assert!(preview(&s, &choose(&s, &path)).is_err());
     assert!(s.undo());
     assert!(s.active_comp().unwrap().markers.is_empty());
+}
+
+#[test]
+fn cancellation_interrupts_a_multiblock_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("in.wav");
+    std::fs::write(&path, wav()).unwrap();
+    let probes = std::cell::Cell::new(0);
+    let result = CueKind::Audio.read(&path, &|| {
+        probes.set(probes.get() + 1);
+        probes.get() >= 3
+    });
+    assert!(result.is_err());
 }
