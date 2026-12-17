@@ -1,3 +1,4 @@
+mod art;
 use super::{LayerTarget, PreviewTask, preview};
 use crate::Session;
 use craft_plugin_review::{
@@ -12,7 +13,22 @@ use effectcraft_time::Tick;
 pub struct Scene {
     offer: ToolOffer,
     target: LayerTarget,
+    vertices: Vec<crate::VertexRef>,
+    transfer: Option<art::Transfer>,
     pub description: String,
+}
+
+impl Scene {
+    pub fn needs_file(&self) -> bool {
+        matches!(self.offer.tool.command, Command::Art { .. }) && self.transfer.is_none()
+    }
+    pub fn apply_label(&self) -> &'static str {
+        match self.transfer {
+            Some(art::Transfer::Export(_)) => "Export Outlines to New File",
+            Some(art::Transfer::Import(..)) => "Append Add Masks",
+            None => "Apply Scene Keys",
+        }
+    }
 }
 
 pub struct Permission {
@@ -34,6 +50,7 @@ pub struct Frame {
 
 pub struct Preview {
     ticket: Ticket,
+    output: Option<Vec<u8>>,
     project: Project,
     frames: Vec<Frame>,
     pub summary: String,
@@ -74,6 +91,23 @@ impl Session {
             return Err("Choose a square-pixel composition.".into());
         }
         let start = target.time;
+        if let Command::Art { fit } = offer.tool.command {
+            let l = art::layer(&target)?;
+            if start < Tick::ZERO || start >= comp.duration {
+                return Err("Move the playhead inside the composition.".into());
+            }
+            let description = format!(
+                "Composition #{} · {} × {} · {} (#{}) · {:.4} s. Import placement: {}. Export samples whole masks with selected vertices. No styling, feather, inversion, timing or links transfer.",
+                target.comp.0,
+                comp.width,
+                comp.height,
+                l.name,
+                target.layer.0,
+                start.seconds(),
+                if fit { "stretch to canvas" } else { "preserve pixels" }
+            );
+            return Ok(Scene { offer, target, description, vertices: self.state.selected_vertices.clone(), transfer: None });
+        }
         let (roles, end, settings) = match &offer.tool.command {
             Command::Rig(r) => {
                 if target.layers.len() != 5 {
@@ -161,12 +195,49 @@ impl Session {
             }
             description.push_str(&format!("\n{i} · {} · {} (#{})", roles.map_or("Solid", |r| r[i]), l.name, id.0));
         }
-        Ok(Scene { offer, target, description })
+        Ok(Scene { offer, target, description, vertices: vec![], transfer: None })
+    }
+
+    pub fn choose_scene_art(&self, mut scene: Scene, path: std::path::PathBuf, export: bool) -> Result<Scene, String> {
+        self.check_scene(&scene, None)?;
+        if !scene.needs_file() || self.command_gate.is_some() {
+            return Err("Choose a fresh path transfer on the desktop.".into());
+        }
+        scene.transfer = Some(if export {
+            let mut ids = Vec::new();
+            for v in &scene.vertices {
+                if !ids.contains(&v.mask) {
+                    ids.push(v.mask);
+                }
+                if ids.len() > 64 {
+                    return Err("Choose at most 64 masks.".into());
+                }
+            }
+            if ids.is_empty() {
+                return Err("Select at least one mask vertex first.".into());
+            }
+            scene.description.push_str(&format!("\nExport masks {ids:?} to a new file · {}", path.display()));
+            art::Transfer::Export(path)
+        } else {
+            let input = art::read(&path)?;
+            scene.description.push_str(&format!(
+                "\nAppend Add masks from {} · {:?} · {:?} · SHA-256 {}",
+                path.display(),
+                input.art().origin,
+                input.art().canvas,
+                input.digest()
+            ));
+            art::Transfer::Import(path, std::sync::Arc::new(input), self.prefs.appearance.cycle_mask_colors)
+        });
+        Ok(scene)
     }
 
     pub fn check_scene(&self, scene: &Scene, permission: Option<&Permission>) -> Result<(), String> {
         let current = self.scene_target()?;
-        if current != scene.target || !self.plugin_review_status().is_some_and(|s| s.digest == scene.offer.status.digest) {
+        if matches!(scene.offer.tool.command, Command::Art { .. }) && scene.vertices != self.state.selected_vertices
+            || current != scene.target
+            || !self.plugin_review_status().is_some_and(|s| s.digest == scene.offer.status.digest)
+        {
             return Err("Selection, project, playhead or package changed. Review again.".into());
         }
         if let Some(p) = permission {
@@ -177,29 +248,52 @@ impl Session {
 
     pub fn enable_scene(&self, scene: &Scene) -> Result<Permission, String> {
         self.check_scene(scene, None)?;
+        if scene.needs_file() || self.command_gate.is_some() {
+            return Err("Choose and enable the tool from the desktop.".into());
+        }
         let grant = self.plugin_review.enable_tool(&scene.offer, scene.target.clone())?;
         Ok(Permission { grant, scene: scene.clone() })
     }
 
     pub fn preview_scene(&self, p: &Permission, wake: impl FnOnce() + Send + 'static) -> Result<PreviewTask<Preview>, String> {
+        self.check_scene(&p.scene, Some(p))?;
         let ticket = p.grant.begin(&self.plugin_review, &self.scene_target()?)?;
         let scene = p.scene.clone();
         PreviewTask::start_interruptible(
             move |stop| {
                 let stopped = || ticket.is_cancelled() || stop.load(std::sync::atomic::Ordering::Acquire);
-                let (project, frames, summary) = stage(&scene.target, &scene.offer.tool.command, &stopped)?;
+                let (project, frames, summary, output) = if scene.transfer.is_some() {
+                    art::stage(&scene, &stopped)?
+                } else {
+                    let (project, frames, summary) = stage(&scene.target, &scene.offer.tool.command, &stopped)?;
+                    (project, frames, summary, None)
+                };
                 if stopped() {
                     return Err("Cancelled.".into());
                 }
-                Ok(Preview { ticket, project, frames, summary })
+                Ok(Preview { ticket, project, frames, summary, output })
             },
             wake,
         )
     }
 
     pub fn apply_scene(&mut self, p: Permission, preview: Preview) -> Result<(), String> {
+        if self.command_gate.is_some() {
+            return Err("Apply from the desktop dialog.".into());
+        }
+        self.check_scene(&p.scene, Some(&p))?;
         p.grant.finish(&self.plugin_review, &self.scene_target()?, &preview.ticket)?;
-        self.edit("Bake Scene Keys", None, |project, _| {
+        let label = match &p.scene.transfer {
+            Some(art::Transfer::Export(path)) => return art::save(path, preview.output.as_deref().ok_or("Missing export preview.")?),
+            Some(art::Transfer::Import(path, input, _)) => {
+                if art::read(path)?.digest() != input.digest() {
+                    return Err("Path file changed. Review again.".into());
+                }
+                "Append Add Masks"
+            }
+            None => "Bake Scene Keys",
+        };
+        self.edit(label, None, |project, _| {
             *project = preview.project;
             Ok(())
         })

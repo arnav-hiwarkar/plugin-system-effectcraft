@@ -883,7 +883,7 @@ fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
             if let Some(Flow::Scene(mut scene)) = app.plugin_package.take() {
                 match scene.apply(app) {
                     Ok(()) => {
-                        app.ui.status = tr("Scene keys added. Undo removes the bake.").to_string();
+                        app.ui.status = tr("Scene operation completed.").to_string();
                         app.dialog = None;
                     }
                     Err(error) => app.plugin_package = Some(Flow::Choose { error: Some(error) }),

@@ -26,7 +26,7 @@ fn proposal(s: &Session) -> (Permission, Preview) {
     let p = s.enable_scene(&scene).unwrap();
     let ticket = p.grant.begin(&s.plugin_review, &scene.target).unwrap();
     let (project, frames, summary) = stage(&scene.target, &scene.offer.tool.command, &|| false).unwrap();
-    (p, Preview { ticket, project, frames, summary })
+    (p, Preview { ticket, project, frames, summary, output: None })
 }
 
 #[test]
@@ -129,4 +129,53 @@ fn library_replacement_revokes_even_identical_bytes_and_failed_reads() {
     assert!(s.plugin_review_entry(entry).is_err());
     assert!(s.apply_scene(grant, preview).is_err());
     assert!(s.plugin_review_status().is_none());
+}
+
+fn transfer(s: &Session, path: &std::path::Path, export: bool) -> (Permission, Preview) {
+    let scene = s.choose_scene_art(s.scene_offer().unwrap(), path.into(), export).unwrap();
+    let p = s.enable_scene(&scene).unwrap();
+    let ticket = p.grant.begin(&s.plugin_review, &scene.target).unwrap();
+    let (project, frames, summary, output) = art::stage(&scene, &|| false).unwrap();
+    (p, Preview { ticket, project, frames, summary, output })
+}
+
+#[test]
+fn mask_transfer_is_bound_to_vertices_bytes_and_new_destination() {
+    let mut s = fixture(Command::Art { fit: false });
+    s.state.selected_layers.truncate(1);
+    let id = s.state.selected_layers[0];
+    let cid = s.active_comp_id().unwrap();
+    let uid =
+        s.execute("mask.new", json!({"vertices":[[1,2],[4,5]],"inTangents":[[-2,-3],[-1,-1]],"outTangents":[[3,4],[5,6]]})).unwrap()["mask"].as_u64().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("outline.json");
+    let before = s.project.clone();
+    let (p, v) = transfer(&s, &path, true);
+    let selection = std::mem::take(&mut s.state.selected_vertices);
+    assert!(s.apply_scene(p, v).is_err());
+    assert!(!path.exists());
+    s.state.selected_vertices = selection;
+    let (p, v) = transfer(&s, &path, true);
+    s.apply_scene(p, v).unwrap();
+    assert!(Arc::ptr_eq(&before, &s.project));
+    let bytes = std::fs::read(&path).unwrap();
+    let (p, v) = transfer(&s, &path, true);
+    assert!(s.apply_scene(p, v).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let (p, v) = transfer(&s, &path, false);
+    let mut changed = bytes.clone();
+    changed.push(b' ');
+    std::fs::write(&path, changed).unwrap();
+    assert!(s.apply_scene(p, v).is_err());
+    assert!(Arc::ptr_eq(&before, &s.project));
+    let (p, v) = transfer(&s, &path, false);
+    s.apply_scene(p, v).unwrap();
+    let reopened = Project::from_json(&s.project.to_file_json().unwrap()).unwrap();
+    let masks = reopened.comp(cid).unwrap().layer(id).unwrap().props.sub("masks").unwrap();
+    assert_eq!(masks.children.len(), 2);
+    assert_ne!(masks.children[1].uid(), uid);
+    let path_value = |i: usize| masks.children[i].as_group().unwrap().get("path").unwrap().value.clone();
+    assert_eq!(path_value(0), path_value(1));
+    assert!(s.undo());
+    assert_eq!(s.active_comp(), before.comp(cid));
 }

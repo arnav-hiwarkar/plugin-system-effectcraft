@@ -49,8 +49,26 @@ impl Dialog {
                 return Some(e.clone());
             }
         };
-        ui.label(tr("Read the following transforms in selection order. Apply adds editable keys to the listed channels in one undo step."));
+
         ui.label(&scene.description);
+        if scene.needs_file() {
+            let import = ui.button(tr("Choose and Read Path File")).clicked();
+            let export = ui.button(tr("Choose New File for Selected Masks")).clicked();
+            if (import || export) && !blocked(app) {
+                let path = if export {
+                    app.hooks.save_dialog("Outlines.json").flatten()
+                } else {
+                    app.hooks.pick_files.as_ref().and_then(|pick| {
+                        let mut paths = pick(&["json", "craftart"]);
+                        if paths.len() == 1 { paths.pop() } else { None }
+                    })
+                };
+                self.scene = path
+                    .ok_or_else(|| tr("Choose one file to continue.").to_string())
+                    .and_then(|path| app.session.choose_scene_art(scene.clone(), path.into(), export));
+            }
+            return None;
+        }
         if self.permission.is_none() {
             let enable = ui.button(tr("Enable for This Selection"));
             app.auto.add("dialog.pluginPackage.scene.enable", enable.rect, "Enable for This Selection");
@@ -86,7 +104,7 @@ impl Dialog {
             }
         }
         if self.pending.is_some() {
-            ui.label(tr("Solving motion…"));
+            ui.label(tr("Preparing preview…"));
         } else if let Some(preview) = &self.shown {
             ui.label(&preview.summary);
             ui.add(egui::Slider::new(&mut self.index, 0..=preview.frames().len().saturating_sub(1)).text(tr("Preview sample")));
@@ -106,14 +124,14 @@ impl Dialog {
                 }
             }
             ui.label(format!("{:.4} s · {}", frame.seconds, frame.detail));
-            let apply = ui.button(tr("Apply Scene Keys"));
-            app.auto.add("dialog.pluginPackage.scene.apply", apply.rect, "Apply Scene Keys");
+            let apply = ui.button(tr(scene.apply_label()));
+            app.auto.add("dialog.pluginPackage.scene.apply", apply.rect, scene.apply_label());
             if apply.clicked() && !blocked(app) {
                 *act = Some(Act::Apply);
             }
         } else {
-            let preview = ui.button(tr("Preview Motion"));
-            app.auto.add("dialog.pluginPackage.scene.preview", preview.rect, "Preview Motion");
+            let preview = ui.button(tr("Preview Scene"));
+            app.auto.add("dialog.pluginPackage.scene.preview", preview.rect, "Preview Scene");
             if preview.clicked() && !blocked(app) {
                 let ctx = ui.ctx().clone();
                 self.error = None;
