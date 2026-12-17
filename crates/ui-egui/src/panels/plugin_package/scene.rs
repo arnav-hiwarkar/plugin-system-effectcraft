@@ -1,4 +1,5 @@
 mod beats;
+mod particles;
 mod picture;
 mod surface;
 use super::{Act, EffectcraftApp, blocked, tr};
@@ -9,6 +10,7 @@ use effectcraft_engine::commands::plugin_review::{
 
 pub(crate) struct Dialog {
     beats: beats::Controls,
+    particles: particles::Controls,
     picture: picture::State,
     title: String,
     scene: Result<Scene, String>,
@@ -41,6 +43,7 @@ impl Dialog {
     pub(super) fn new(title: String, scene: Result<Scene, String>) -> Self {
         Self {
             beats: beats::Controls::default(),
+            particles: particles::Controls::default(),
             picture: picture::State::default(),
             title,
             scene,
@@ -218,8 +221,21 @@ impl Dialog {
             }
             return None;
         }
+        let emitter = scene.particle_defaults();
+        if let Some(defaults) = emitter
+            && self.particles.edit(ui, defaults)
+        {
+            if let Some(p) = self.permission.take() {
+                p.cancel();
+            }
+            self.pending = None;
+            self.shown = None;
+            self.error = None;
+        }
         if self.permission.is_none() {
-            let label = if scene.is_reveal() {
+            let label = if emitter.is_some() {
+                "Enable This Source and Motion"
+            } else if scene.is_reveal() {
                 "Approve This Source and Its Masks"
             } else if scene.is_shake() {
                 "Enable Shake Keys Only"
@@ -243,7 +259,13 @@ impl Dialog {
                 blur.clicked()
             };
             if (enable.clicked() || change_blur) && !blocked(app) {
-                let result = if change_blur { app.session.enable_shake_with_blur_change(scene) } else { app.session.enable_scene(scene) };
+                let result = if let Some(motion) = self.particles.motion.filter(|_| emitter.is_some()) {
+                    app.session.enable_particles(scene, motion)
+                } else if change_blur {
+                    app.session.enable_shake_with_blur_change(scene)
+                } else {
+                    app.session.enable_scene(scene)
+                };
                 match result {
                     Ok(p) => {
                         self.permission = Some(p);
@@ -257,7 +279,9 @@ impl Dialog {
             }
             return self.error.clone();
         }
-        ui.strong(tr(if scene.is_reveal() {
+        ui.strong(tr(if emitter.is_some() {
+            "Enabled for this source and motion"
+        } else if scene.is_reveal() {
             "Approved for this source and its masks"
         } else if scene.is_shake() {
             if self.permission.as_ref()?.changes_blur() { "Enabled for shake keys and the displayed blur change" } else { "Enabled for shake keys only" }
@@ -316,7 +340,7 @@ impl Dialog {
                             self.bounds.extend_with(egui::pos2(x as f32, y as f32));
                         }
                     }
-                    self.index = preview.frames().len() / 2;
+                    self.index = if emitter.is_some() { self.particles.index_bake(scene, &preview, self.bounds) } else { preview.frames().len() / 2 };
                     self.shown = Some(preview);
                 }
                 Err(e) => self.error = Some(e),
@@ -330,7 +354,9 @@ impl Dialog {
             ui.label(tr("Preparing preview…"));
         } else if let Some(preview) = &self.shown {
             ui.label(&preview.summary);
-            if !scene.is_duplicate() && !scene.is_delivery() && !scene.is_guides() && !scene.is_mix() {
+            if emitter.is_some() {
+                self.particles.seek(ui, &mut self.index, preview.frames().len().saturating_sub(1));
+            } else if !scene.is_duplicate() && !scene.is_delivery() && !scene.is_guides() && !scene.is_mix() {
                 ui.add(egui::Slider::new(&mut self.index, 0..=preview.frames().len().saturating_sub(1)).text(tr("Preview sample")));
             }
             let frame = preview.frames().get(self.index);
@@ -343,7 +369,10 @@ impl Dialog {
                     ui.add(egui::Image::from_texture(texture).alt_text(frame.detail.clone()));
                 }
             } else if let Some(frame) = frame.filter(|_| scene.cue_kind().is_none()) {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.), egui::Sense::hover());
+                let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.), egui::Sense::hover());
+                if emitter.is_some() {
+                    crate::a11y::graphic(ui, response.id.with("particle_centers"), rect, &format!("{} · {}", tr("Particle positions"), frame.detail));
+                }
                 let scale = ((rect.width() - 12.) / self.bounds.width().max(1.)).min((rect.height() - 12.) / self.bounds.height().max(1.));
                 let color = ui.visuals().text_color();
                 for line in &frame.lines {
@@ -362,6 +391,14 @@ impl Dialog {
                 if !frame.particles.is_empty() {
                     let canvas = egui::Rect::from_center_size(rect.center(), self.bounds.size() * scale);
                     let painter = ui.painter().with_clip_rect(rect.intersect(canvas));
+                    // Keep actual radii and fades. A separate ring locates the
+                    // center reported in the readout even for subpixel dots.
+                    if let Some(([x, y], _, _)) = frame.particles.first() {
+                        let center = rect.center() + (egui::pos2(*x as f32, *y as f32) - self.bounds.center()) * scale;
+                        if canvas.contains(center) {
+                            painter.circle_stroke(center, 5., egui::Stroke::new(1., color));
+                        }
+                    }
                     for &([x, y], radius, opacity) in &frame.particles {
                         let point = rect.center() + (egui::pos2(x as f32, y as f32) - self.bounds.center()) * scale;
                         painter.circle_filled(point, radius * scale, color.gamma_multiply(opacity));
@@ -369,7 +406,11 @@ impl Dialog {
                 }
             }
             if let Some(frame) = frame {
-                if scene.is_guides() {
+                if emitter.is_some() {
+                    egui::ScrollArea::vertical().id_salt("particle_events").max_height(48.).show(ui, |ui| {
+                        ui.label(format!("{:.4} s · {}", frame.seconds, frame.detail));
+                    });
+                } else if scene.is_guides() {
                     ui.label(&frame.detail);
                 } else {
                     ui.label(format!("{:.4} s · {}", frame.seconds, frame.detail));

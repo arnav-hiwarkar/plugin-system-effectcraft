@@ -34,10 +34,22 @@ manual mask. The source rules above apply. The filled outline is sampled at
 the playhead with antialiased nonzero coverage, ignoring mask appearance.
 The mask grid supports up to 8192 pixels per side and 4,194,304 pixels total.
 
-Review the source, seed, motion, radius and timing before enabling. Preview
-Scene shows the composition boundary, particle centers, radii and fades in
-the theme foreground. Scrub the samples to inspect events, then choose Add
-Particle Layer. The bake must fit from the playhead through the last death.
+Review the source and package defaults. Set Seed to repeat a particular spread.
+Wind X and Gravity Y are acceleration in canvas widths and heights per second
+squared. Positive values point right and down. Drag slows motion. Reset motion
+restores all four package values. Changing a value cancels approval and clears
+any pending or displayed bake. Choose Enable This Source and Motion, then
+Preview Scene. Source, timing, jitter, initial velocity and radius stay fixed.
+
+Preview opens on a tick with the most particle centers inside the composition.
+The ring locates the first live particle when its center is on canvas. Its ID
+and pixel position appear below the preview. The ring is a review aid only.
+Use Tick at 120 Hz, Start, Previous event or Next event. Each event stop is
+one layer marker, including simultaneous deaths and births. The final death
+shows an empty frame. Seeking reuses the staged frames without moving the
+playhead or sampling the mask again. Add Particle Layer commits the complete
+reviewed bake regardless of the displayed tick. The bake must fit from the
+playhead through the last death.
 The editor limits each edit to 256 births and 32,768 live particle samples.
 
 The new top shape layer contains white editable ellipses. Each group has held

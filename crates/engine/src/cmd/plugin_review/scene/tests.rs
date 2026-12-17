@@ -335,3 +335,55 @@ fn surface_requires_advanced_3d_and_round_trips_without_an_anchor_layer() {
     assert!(s.undo());
     assert_eq!(before.comp(cid), s.active_comp());
 }
+
+#[test]
+fn particle_motion_is_grant_bound_and_scrubs_the_same_native_bake() {
+    use craft_plugin_review::field::emitter::Emitter;
+    let source = Emitter { burst: 1, rate: 2, duration: 61, lifetime: 60, ..Default::default() };
+    let mut s = fixture(Command::Emitter(source));
+    let before = s.project.clone();
+    let scene = s.scene_offer().unwrap();
+    let defaults = scene.particle_defaults().unwrap();
+    let motion = ParticleMotion { seed: u32::MAX, acceleration: [-1., 2.], drag: 0. };
+    assert!(s.enable_particles(&scene, ParticleMotion { drag: f32::NAN, ..motion }).is_err());
+    let bake = |s: &Session, p: &Permission| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let job = s
+            .preview_scene(p, move || {
+                let _ = tx.send(());
+            })
+            .unwrap();
+        rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        job.poll().unwrap().unwrap()
+    };
+    let p = s.enable_particles(&scene, defaults).unwrap();
+    let original = bake(&s, &p);
+    let reference = original.frames()[40].particles.clone();
+    p.cancel();
+    assert!(s.apply_scene(p, original).is_err());
+    let p = s.enable_particles(&scene, motion).unwrap();
+    let older = bake(&s, &p);
+    let current = bake(&s, &p);
+    assert!(older.ticket.is_cancelled());
+    assert_eq!(scene.particle_event_ticks(&current), vec![0, 60, 120]);
+    for i in [60, 0, 119, 59, 120, 60] {
+        assert_eq!(current.frames()[i].particles, older.frames()[i].particles);
+    }
+    assert!(s.apply_scene(p, older).is_err());
+    assert!(Arc::ptr_eq(&before, &s.project));
+    let reset = s.enable_particles(&scene, defaults).unwrap();
+    let restored = bake(&s, &reset);
+    assert_eq!(restored.frames()[40].particles, reference);
+    assert_ne!(restored.frames()[0].particles, current.frames()[0].particles);
+    assert!(s.apply_scene(reset, current).is_err());
+    let p = s.enable_particles(&scene, motion).unwrap();
+    let staged = bake(&s, &p);
+    let expected = staged.frames()[40].particles[0].0;
+    s.apply_scene(p, staged).unwrap();
+    let comp = s.active_comp().unwrap();
+    assert!(comp.layers.iter().skip(1).eq(before.comp(scene.target.comp).unwrap().layers.iter()));
+    let group = comp.layers[0].props.sub("contents").unwrap().children[0].as_group().unwrap();
+    assert_eq!(group.prop("transform/position").unwrap().value_at(Tick::from_units(40, 120)), Value::Vec2(expected));
+    assert!(s.undo());
+    assert_eq!(before.comp(scene.target.comp), s.active_comp());
+}

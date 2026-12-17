@@ -11,6 +11,7 @@ mod lighting;
 pub use cues::{BeatEdit, BeatOptions, BeatSpeed, CueKind, VerifiedCue};
 mod mix;
 mod particles;
+pub use particles::ParticleMotion;
 pub mod picture;
 mod reveal;
 mod shake;
@@ -153,6 +154,7 @@ impl Scene {
 pub struct Permission {
     grant: ToolGrant<LayerTarget>,
     change_blur: bool,
+    particle_motion: Option<ParticleMotion>,
     movie: Option<flow::Stamp>,
     reveal_file: Option<effectcraft_render::reads::FileStamp>,
     wipe_files: Option<wipe::Approvals>,
@@ -447,7 +449,15 @@ impl Session {
             _ => None,
         };
         let reveal_file = if scene.is_reveal() { reveal::approve(&scene.target)? } else { None };
-        Ok(Permission { grant, movie, reveal_file, wipe_files: wipe::Approvals::for_scene(scene)?, scene: scene.clone(), change_blur: false })
+        Ok(Permission {
+            grant,
+            movie,
+            reveal_file,
+            wipe_files: wipe::Approvals::for_scene(scene)?,
+            scene: scene.clone(),
+            change_blur: false,
+            particle_motion: None,
+        })
     }
 
     pub fn enable_shake_with_blur_change(&self, scene: &Scene) -> Result<Permission, String> {
@@ -478,6 +488,7 @@ impl Session {
         }
         let scene = p.scene.clone();
         let change_blur = p.change_blur;
+        let particle_motion = p.particle_motion;
         let movie = p.movie;
         let wipe_files = p.wipe_files.clone();
         let footage = self.review_footage();
@@ -518,7 +529,8 @@ impl Session {
                 } else if scene.transfer.is_some() {
                     art::stage(&scene, &stopped)?
                 } else if let Command::Emitter(e) = &scene.offer.tool.command {
-                    let (project, frames, summary) = particles::stage(&scene, e, &stopped)?;
+                    let adjusted = particle_motion.map(|motion| motion.resolve(e));
+                    let (project, frames, summary) = particles::stage(&scene, adjusted.as_ref().unwrap_or(e), &stopped)?;
                     (project, frames, summary, None)
                 } else {
                     let (project, frames, summary) = scene.stage_command(change_blur, &stopped)?;
