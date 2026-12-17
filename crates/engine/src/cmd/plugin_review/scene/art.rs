@@ -8,7 +8,7 @@ use effectcraft_project::{
     build::{self, Ids},
 };
 use std::{
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -29,8 +29,7 @@ pub(super) fn read(path: &Path) -> Result<Import, String> {
 }
 
 pub(super) fn save(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let mut file = std::fs::File::create_new(path).map_err(|_| "Choose a new writable filename. Existing files are never replaced.")?;
-    file.write_all(bytes).and_then(|()| file.sync_all()).map_err(|_| "Export failed. The new file may be incomplete.".into())
+    Art::save_new(path, bytes)
 }
 
 pub(super) fn layer(t: &LayerTarget) -> Result<&Layer, String> {
