@@ -9,6 +9,7 @@ use crate::context::{Enc, GpuImage};
 pub(crate) struct YuvPipe {
     bgl: wgpu::BindGroupLayout,
     pipe: wgpu::ComputePipeline,
+    unused_status: wgpu::Buffer,
 }
 
 impl YuvPipe {
@@ -40,6 +41,7 @@ impl YuvPipe {
                         count: None,
                     },
                     wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::COMPUTE, ty: storage, count: None },
+                    wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::COMPUTE, ty: storage, count: None },
                 ],
             });
             let layout =
@@ -52,7 +54,13 @@ impl YuvPipe {
                 compilation_options: Default::default(),
                 cache: None,
             });
-            YuvPipe { bgl, pipe }
+            let unused_status = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("SDR conversion placeholder"),
+                size: 4,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            YuvPipe { bgl, pipe, unused_status }
         })
     }
 }
@@ -78,17 +86,32 @@ pub(crate) fn fits_limits(w: u32, h: u32, limits: &wgpu::Limits) -> bool {
 /// [`planes_len`] bytes and submit it. `None`: the size is not [`supported`], exceeds the
 /// device's buffer limits, or buffer allocation failed.
 pub(crate) fn record(e: &mut Enc, yp: &YuvPipe, img: &GpuImage, bg: [f32; 3]) -> Option<wgpu::Buffer> {
-    record_output(e, yp, img, bg, false)
+    record_output(e, yp, img, bg, Layout::Planar)
 }
-pub(crate) fn record_output(e: &mut Enc, yp: &YuvPipe, img: &GpuImage, bg: [f32; 3], nv12: bool) -> Option<wgpu::Buffer> {
-    let (w, h) = (img.width, img.height);
-    let g = e.g;
-    if !supported(w, h) || !fits_limits(w, h, &g.device.limits()) {
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Layout {
+    Planar,
+    Nv12,
+    P010,
+}
+
+pub(crate) fn output_stride(w: u32, h: u32, layout: Layout, limits: &wgpu::Limits) -> Option<u32> {
+    if !supported(w, h) {
         return None;
     }
+    let row = if layout == Layout::P010 { w.checked_mul(2)? } else { w };
+    let stride = if layout == Layout::Planar { row } else { row.checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)? };
+    (stride.checked_mul(h).is_some() && fits_limits(stride, h, limits)).then_some(stride)
+}
+
+pub(crate) fn record_output(e: &mut Enc, yp: &YuvPipe, img: &GpuImage, bg: [f32; 3], layout: Layout) -> Option<wgpu::Buffer> {
+    let (w, h) = (img.width, img.height);
+    let g = e.g;
+    let stride = output_stride(w, h, layout, &g.device.limits())?;
     let cw = w / 2;
-    let stride = if nv12 { w.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) } else { w };
-    if !fits_limits(stride, h, &g.device.limits()) {
+    let surface = layout != Layout::Planar;
+    let hdr = layout == Layout::P010;
+    if hdr && !bg.iter().all(|c| c.is_finite()) {
         return None;
     }
     let size = planes_len(stride, h);
@@ -97,15 +120,29 @@ pub(crate) fn record_output(e: &mut Enc, yp: &YuvPipe, img: &GpuImage, bg: [f32;
     for (i, v) in [w, h, cw, stride * h / 4].into_iter().enumerate() {
         params[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
-    for (i, v) in [bg[0], bg[1], bg[2], if nv12 { stride as f32 } else { 0.0 }].into_iter().enumerate() {
+    for (i, v) in [
+        bg[0],
+        bg[1],
+        bg[2],
+        if hdr {
+            -(stride as f32)
+        } else if surface {
+            stride as f32
+        } else {
+            0.0
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
         params[16 + i * 4..16 + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
-    let direct = nv12 || g.device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
-    let (out, stg, ub) = match crate::context::init_resource(&g.device, "yuv420 buffers", || {
+    let direct = surface || g.device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
+    let (out, stg, ub, check) = match crate::context::init_resource(&g.device, "yuv420 buffers", || {
         let out = g.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("yuv420 out"),
             size,
-            usage: wgpu::BufferUsages::STORAGE | if direct && !nv12 { wgpu::BufferUsages::MAP_READ } else { wgpu::BufferUsages::COPY_SRC },
+            usage: wgpu::BufferUsages::STORAGE | if direct && !surface { wgpu::BufferUsages::MAP_READ } else { wgpu::BufferUsages::COPY_SRC },
             mapped_at_creation: false,
         });
         let stg = (!direct).then(|| {
@@ -121,7 +158,11 @@ pub(crate) fn record_output(e: &mut Enc, yp: &YuvPipe, img: &GpuImage, bg: [f32;
             contents: &params,
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        (out, stg, ub)
+        let check = hdr.then(|| {
+            let small = |usage| g.device.create_buffer(&wgpu::BufferDescriptor { label: Some("P010 validity"), size: 4, usage, mapped_at_creation: false });
+            (small(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC), small(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ))
+        });
+        (out, stg, ub, check)
     }) {
         Ok(buffers) => buffers,
         Err(err) => {
@@ -137,6 +178,7 @@ pub(crate) fn record_output(e: &mut Enc, yp: &YuvPipe, img: &GpuImage, bg: [f32;
             wgpu::BindGroupEntry { binding: 0, resource: ub.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
             wgpu::BindGroupEntry { binding: 2, resource: out.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: check.as_ref().map_or(&yp.unused_status, |(status, _)| status).as_entire_binding() },
         ],
     });
     {
@@ -147,11 +189,19 @@ pub(crate) fn record_output(e: &mut Enc, yp: &YuvPipe, img: &GpuImage, bg: [f32;
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups((w / 8).div_ceil(8), (h / 2).div_ceil(8), 1);
         }
+        if let Some((status, read)) = &check {
+            enc.copy_buffer_to_buffer(status, 0, read, 0, 4);
+        }
         if let Some(staging) = &stg {
             enc.copy_buffer_to_buffer(&out, 0, staging, 0, size);
         }
     }
     e.submit();
+    if let Some((_, read)) = check
+        && e.g.read_buffer_after(&read, e.last_submission(), 4, 4, 1).ok()?.as_slice() != [0; 4]
+    {
+        return None;
+    }
     Some(stg.unwrap_or(out))
 }
 
@@ -254,7 +304,7 @@ pub(crate) mod tests {
         let pool = first.surface_pool().unwrap();
         let yp = super::YuvPipe::new(&g.ctx.device).expect("conversion");
         let image = g.ctx.upload_image(&noise(320, 180, 198)).unwrap();
-        let buf = super::record_output(&mut crate::context::Enc::new(&g.ctx), &yp, &image, [0.; 3], true).unwrap();
+        let buf = super::record_output(&mut crate::context::Enc::new(&g.ctx), &yp, &image, [0.; 3], super::Layout::Nv12).unwrap();
         assert!(!buf.usage().contains(wgpu::BufferUsages::MAP_READ));
         assert!(pool.transfer(&g.ctx.device, &g.ctx.queue, &buf, [318, 180]).is_none());
         let picture = pool.transfer(&g.ctx.device, &g.ctx.queue, &buf, [320, 180]).unwrap();
@@ -264,6 +314,77 @@ pub(crate) mod tests {
         frames.extend(first.flush().unwrap());
         assert_eq!(frames.len(), 1);
         assert!(frames[0].key && !frames[0].data.is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn metal_encoder_main10_keeps_high_bits_and_refuses_invalid_input() {
+        use craft_videotoolbox::{VtConfig, VtEncoder, VtProfile, VtRate};
+        if std::env::var_os("EFFECTCRAFT_REQUIRE_VT").is_none() {
+            return;
+        }
+        let g = crate::tests::gpu().expect("Metal required");
+        let config = VtConfig {
+            width: 320,
+            height: 180,
+            timescale: 24,
+            frame_duration: 1,
+            keyframe_interval: 12,
+            profile: VtProfile::HevcMain10,
+            rate: VtRate::Quality { percent: 78 },
+        };
+        let mut session = VtEncoder::with_p010_input(config, 16).unwrap();
+        assert!(session.surface_pool().is_none());
+        let pool = session.p010_surface_pool().unwrap();
+        let yp = super::YuvPipe::new(&g.ctx.device).unwrap();
+        let mut pixels = Image::new(320, 180);
+        // Alternate saturated pairs and neutral values across rows, including the last padded row.
+        let colors = [[0.5, 0.5, 0.5, 1.0], [1., 0., 0., 1.], [0., 0., 1., 1.], [0., 1., 0., 1.]];
+        for (i, pixel) in pixels.data.iter_mut().enumerate() {
+            *pixel = colors[(i / 2 + i / 640) % 4];
+        }
+        let record = |img: &Image| {
+            let src = g.ctx.upload_image(img)?;
+            super::record_output(&mut crate::context::Enc::new(&g.ctx), &yp, &src, [0.; 3], super::Layout::P010)
+        };
+        let buf = record(&pixels).expect("valid P010");
+        assert_eq!(buf.size(), 768 * 270);
+        let stage = g.ctx.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("check packed P010"),
+            size: buf.size(),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut copy = g.ctx.device.create_command_encoder(&Default::default());
+        copy.copy_buffer_to_buffer(&buf, 0, &stage, 0, buf.size());
+        let id = g.ctx.queue.submit([copy.finish()]);
+        let bytes = g.ctx.read_buffer_after(&stage, Some(id), 768, 768, 270).unwrap();
+        let word = |x: usize, y: usize| {
+            let i = y * 768 + 2 * x;
+            u16::from_le_bytes([bytes[i], bytes[i + 1]])
+        };
+        for y in 0..180 {
+            for x in (0..320).step_by(2) {
+                let [r, g, b, _] = pixels.data[y * 320 + x];
+                let l = 0.2627 * r + 0.6780 * g + 0.0593 * b;
+                let yy = (64. + 876. * l).round() as u16;
+                assert_eq!(word(x, y), yy << 6);
+                assert_eq!(word(x + 1, y), yy << 6);
+                if y % 2 == 0 {
+                    let u = (512. + (b - l) * (448. / (1. - 0.0593))).round() as u16;
+                    let v = (512. + (r - l) * (448. / (1. - 0.2627))).round() as u16;
+                    assert_eq!(word(x, 180 + y / 2), u << 6);
+                    assert_eq!(word(x + 1, 180 + y / 2), v << 6);
+                }
+            }
+        }
+        let picture = pool.transfer(&g.ctx.device, &g.ctx.queue, &buf, [320, 180]).unwrap();
+        let mut frames = session.encode_surface(0, &picture).unwrap();
+        frames.extend(session.flush().unwrap());
+        assert_eq!(frames.len(), 1);
+        assert!(frames[0].key && !frames[0].data.is_empty());
+        pixels.data[37][1] = f32::NAN;
+        assert!(record(&pixels).is_none());
     }
 
     #[test]

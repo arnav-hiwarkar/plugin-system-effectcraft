@@ -443,12 +443,24 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
     // Deferred readbacks (a browser worker) keep their pass-based path: no blocking there.
     let gpu_yuv = yuv && channels == Channels::Rgb && !job.deferred();
     #[cfg(target_os = "macos")]
+    let gpu_yuv = gpu_yuv || (main10 && channels == Channels::Rgb && !job.deferred() && std::env::var_os("EFFECTCRAFT_DISABLE_SHARED_P010").is_none());
+    #[cfg(target_os = "macos")]
     if gpu_yuv
-        && std::env::var_os("EFFECTCRAFT_DISABLE_SHARED_NV12").is_none()
+        && (main10 || std::env::var_os("EFFECTCRAFT_DISABLE_SHARED_NV12").is_none())
         && let Some(pool) = venc.pool()
     {
         let _ = job.surfaces.set(pool);
     }
+    // At most two batches overlap. Budget 96 MiB each for aligned surfaces,
+    // allowing one picture even if it alone exceeds that target.
+    #[cfg(target_os = "macos")]
+    let batch = if job.surfaces.get().is_some() {
+        let stride = (u64::from(w) * if main10 { 2 } else { 1 }).next_multiple_of(256);
+        let bytes = stride * (u64::from(h) + u64::from(h).div_ceil(2));
+        batch.min(((96 << 20) / bytes.max(1)).max(1))
+    } else {
+        batch
+    };
     let batch_frames =
         async |ks: Vec<u64>| -> Vec<Pixels> { if gpu_yuv { job.h264_frames(comp, ks, w, h, |p| p, render) } else { job.frames(comp, ks, render).await } };
     let encode = |venc: &mut Box<dyn VideoEncoder>, px: &Pixels, index: u64| match px {
@@ -472,15 +484,14 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
     let (pending, mut ready) = job
         .beside(beside, batch_frames((first_end..next_end).collect()), || -> Result<Vec<Packet>> {
             let mut pending = Vec::new();
-            for (k, px) in first.iter().enumerate() {
-                pending.extend(job.timed(Stage::Encode, || encode(&mut venc, px, k as u64))?);
+            for (k, px) in first.into_iter().enumerate() {
+                pending.extend(job.timed(Stage::Encode, || encode(&mut venc, &px, k as u64))?);
             }
             Ok(pending)
         })
         .await?;
     let pending = pending?;
     job.check_effects()?;
-    drop(first);
     st.advance(first_end)?;
 
     let path = job.place(job.path, 1);
@@ -580,8 +591,8 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
         let frames = std::mem::take(&mut ready);
         let (done, next) = job
             .beside(beside, batch_frames((end..next_end).collect()), || -> Result<()> {
-                for (k, px) in frames.iter().enumerate() {
-                    let ps = job.timed(Stage::Encode, || encode(&mut venc, px, i + k as u64))?;
+                for (k, px) in frames.into_iter().enumerate() {
+                    let ps = job.timed(Stage::Encode, || encode(&mut venc, &px, i + k as u64))?;
                     job.timed(Stage::Write, || write_video(&mut mux, ps))?;
                 }
                 audio_until(&mut mux, frame_end_time(end), &mut cursor)

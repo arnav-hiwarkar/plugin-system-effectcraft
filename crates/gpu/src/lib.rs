@@ -426,13 +426,16 @@ impl Accelerator for Gpu {
             return None;
         }
         let (w, h) = walk::frame_size(r, comp, t)?;
-        if !yuv::supported(w, h) || !yuv::fits_limits(w, h, &self.ctx.device.limits()) {
-            return None;
-        }
+        let layout = match pool.input() {
+            craft_videotoolbox::VtInput::P010 if self.ctx.device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM) => yuv::Layout::P010,
+            craft_videotoolbox::VtInput::Nv12 => yuv::Layout::Nv12,
+            _ => return None,
+        };
+        yuv::output_stride(w, h, layout, &self.ctx.device.limits())?;
         let yp = self.ctx.yuv_pipe()?;
         let mut e = Enc::new(&self.ctx);
         let img = walk::render(&mut e, r, comp, t)?;
-        let buffer = yuv::record_output(&mut e, yp, &img, bg, true)?;
+        let buffer = yuv::record_output(&mut e, yp, &img, bg, layout)?;
         e.last_submission()?;
         let picture = pool.transfer(&self.ctx.device, &self.ctx.queue, &buffer, [w, h])?;
         self.ctx.check_health().ok()?;

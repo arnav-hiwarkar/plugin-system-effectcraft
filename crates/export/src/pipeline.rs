@@ -313,6 +313,8 @@ pub(crate) struct Cx<'a> {
     gpu_planes: std::sync::atomic::AtomicU64,
     #[cfg(target_os = "macos")]
     pub(crate) surfaces: std::sync::OnceLock<craft_videotoolbox::metal::SurfacePool>,
+    #[cfg(target_os = "macos")]
+    surface_failures: std::sync::atomic::AtomicUsize,
     shared_frames: std::sync::atomic::AtomicU64,
     pub(crate) encoder_input: std::sync::OnceLock<&'static str>,
     /// Auto's CPU frames in flight once settled ([`Cx::auto_cpu_frames`]; `Some(None)`: not
@@ -457,6 +459,8 @@ impl<'a> Cx<'a> {
             gpu_planes: Default::default(),
             #[cfg(target_os = "macos")]
             surfaces: Default::default(),
+            #[cfg(target_os = "macos")]
+            surface_failures: Default::default(),
             shared_frames: Default::default(),
             encoder_input: Default::default(),
             cpu_frames: Mutex::new(None),
@@ -603,7 +607,11 @@ impl<'a> Cx<'a> {
         let mut d = describe_choice(c);
         let shared = self.shared_frames.load(std::sync::atomic::Ordering::Relaxed);
         if shared > 0 {
-            d.push_str(&format!("; Metal shared NV12 surfaces on {shared} frames"));
+            #[cfg(target_os = "macos")]
+            let depth = if self.surfaces.get().is_some_and(|pool| pool.input() == craft_videotoolbox::VtInput::P010) { "P010" } else { "NV12" };
+            #[cfg(not(target_os = "macos"))]
+            let depth = "NV12";
+            d.push_str(&format!("; Metal shared {depth} surfaces on {shared} frames"));
         }
         let planes = self.gpu_planes.load(std::sync::atomic::Ordering::Relaxed);
         if planes > 0 {
@@ -1001,7 +1009,11 @@ impl<'a> Cx<'a> {
         // Above 8 bpc the colour is dithered on its way to 8 bits (`Cx::pixels`), which the
         // accelerator's conversion doesn't do: those frames render as usual so H.264 doesn't
         // band (#2022). The project's depth already includes Render Settings ▸ Color Depth.
-        if self.project.settings.bit_depth != BitDepth::Bpc8 {
+        #[cfg(target_os = "macos")]
+        let p010 = self.surfaces.get().is_some_and(|pool| pool.input() == craft_videotoolbox::VtInput::P010);
+        #[cfg(not(target_os = "macos"))]
+        let p010 = false;
+        if !p010 && (self.project.settings.bit_depth != BitDepth::Bpc8 || self.project.settings.rec2100_output()) {
             return None;
         }
         let om = self.job.output;
@@ -1014,6 +1026,9 @@ impl<'a> Cx<'a> {
         let r = self.renderer_on(on);
         let a = r.active_accel()?;
         let packed = || {
+            if p010 {
+                return None;
+            }
             let planes = a.comp_frame_yuv420(&r, self.job.comp, t, comp.background)?;
             let (cw, ch) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
             (planes.len() == w as usize * h as usize + 2 * cw * ch).then_some(crate::encode::Pixels::Yuv420(crate::encode::Yuv420::Packed(planes)))
@@ -1022,7 +1037,15 @@ impl<'a> Cx<'a> {
         let planes = self
             .surfaces
             .get()
-            .and_then(|pool| a.comp_frame_surface(&r, self.job.comp, t, comp.background, pool))
+            .filter(|_| self.surface_failures.load(std::sync::atomic::Ordering::Relaxed) < 2)
+            .and_then(|pool| {
+                let surface = a.comp_frame_surface(&r, self.job.comp, t, comp.background, pool);
+                // Give transient failures one retry. Never pay a full failed render every frame.
+                if surface.is_none() {
+                    self.surface_failures.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                surface
+            })
             .map(crate::encode::Pixels::Surface)
             .or_else(packed)?;
         #[cfg(not(target_os = "macos"))]

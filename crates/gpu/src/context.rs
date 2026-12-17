@@ -1443,6 +1443,10 @@ impl GpuContext {
         if adapter.get_info().device_type == wgpu::DeviceType::IntegratedGpu {
             descriptor.required_features |= adapter.features() & wgpu::Features::MAPPABLE_PRIMARY_BUFFERS;
         }
+        #[cfg(target_os = "macos")]
+        {
+            descriptor.required_features |= adapter.features() & wgpu::Features::TEXTURE_FORMAT_16BIT_NORM;
+        }
         let (device, queue) = adapter.request_device(&descriptor).await.map_err(|e| match by_name {
             true => format!("no device on {} (picked by WGPU_ADAPTER_NAME): {e}", adapter.get_info().name),
             false => format!("no device: {e}"),

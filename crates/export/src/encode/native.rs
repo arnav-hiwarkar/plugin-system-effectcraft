@@ -106,7 +106,7 @@ impl Native {
 
 impl VideoEncoder for Native {
     fn pool(&self) -> Option<craft_videotoolbox::metal::SurfacePool> {
-        self.session.surface_pool()
+        self.session.surface_pool().or_else(|| self.session.p010_surface_pool())
     }
     fn encode_surface(&mut self, surface: &craft_videotoolbox::metal::Surface, index: u64) -> Result<Vec<Packet>> {
         self.check()?;

@@ -49,6 +49,35 @@ fn y8(l: f32) -> u32 {
     return u32(clamp(round_pos(16.0 + 219.0 * l), 1.0, 254.0));
 }
 
+@group(0) @binding(3) var<storage, read_write> invalid: atomic<u32>;
+
+// Rec.2100 transfer is already applied. Each lane owns a whole 2x2 chroma group.
+// Y rows and the following UV rows have a common byte pitch, including padding.
+fn write_p010(gid: vec3u) {
+    let stride = u32(-Y.bg.w) / 4u;
+    let base = vec2u(gid.x * 8u, gid.y * 2u);
+    for (var pair = 0u; pair < 4u; pair++) {
+        let word = base.x / 2u + pair;
+        var chroma = vec2f(0.0);
+        for (var dy = 0u; dy < 2u; dy++) {
+            var yy = 0u;
+            for (var dx = 0u; dx < 2u; dx++) {
+                let p = textureLoad(frame, vec2u(word * 2u + dx, base.y + dy), 0);
+                if any((bitcast<vec4u>(p) & vec4u(0x7f800000u)) == vec4u(0x7f800000u)) {
+                    atomicStore(&invalid, 1u);
+                }
+                let rgb = clamp(p.rgb + Y.bg.rgb * (1.0 - clamp(p.a, 0.0, 1.0)), vec3f(0.0), vec3f(1.0));
+                let l = 0.2627 * rgb.r + 0.6780 * rgb.g + 0.0593 * rgb.b;
+                yy |= u32(round_pos(64.0 + 876.0 * l)) << (6u + dx * 16u);
+                chroma += rgb.br - vec2f(l);
+            }
+            outw[(base.y + dy) * stride + word] = yy;
+        }
+        let uv = clamp(vec2f(512.0) + chroma * vec2f(112.0 / (1.0 - 0.0593), 112.0 / (1.0 - 0.2627)), vec2f(64.0), vec2f(960.0));
+        outw[Y.size.w + gid.y * stride + word] = (u32(round_pos(uv.x)) << 6u) | (u32(round_pos(uv.y)) << 22u);
+    }
+}
+
 // One invocation: 4 chroma samples = 8 × 2 pixels.
 @compute @workgroup_size(8, 8)
 fn yuv420(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -58,6 +87,7 @@ fn yuv420(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (gid.x * 4u >= cw || gid.y * 2u >= h) {
         return;
     }
+    if (Y.bg.w < 0.0) { write_p010(gid); return; }
     let x0 = gid.x * 8u;
     let cy = gid.y;
     var uw = 0u;
