@@ -35,4 +35,4 @@ wasm-bindgen = "=0.2.129"
 js-sys = "0.3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-craft-videotoolbox = { git = "https://github.com/arnav-hiwarkar/plugin-system-sdk", rev = "241a2880c267bfb39d33c5c9ac62f2a535c4809d", features = ["metal"] }
+craft-videotoolbox = { git = "https://github.com/arnav-hiwarkar/plugin-system-sdk", rev = "9c94ac36b2b9344e544548badc1ea3c040c175b7", features = ["metal"] }
