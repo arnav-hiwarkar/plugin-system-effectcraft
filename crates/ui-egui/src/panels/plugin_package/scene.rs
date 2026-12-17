@@ -211,6 +211,8 @@ impl Dialog {
                 "Approve This Source and Its Masks"
             } else if scene.is_shake() {
                 "Enable Shake Keys Only"
+            } else if scene.is_lighting() {
+                "Enable for This Material and Composition"
             } else if scene.is_duplicate() || scene.is_surface() || scene.is_delivery() || scene.is_guides() {
                 "Enable for This Composition"
             } else if scene.cue_kind().is_some() {
@@ -245,6 +247,8 @@ impl Dialog {
             "Approved for this source and its masks"
         } else if scene.is_shake() {
             if self.permission.as_ref()?.changes_blur() { "Enabled for shake keys and the displayed blur change" } else { "Enabled for shake keys only" }
+        } else if scene.is_lighting() {
+            "Enabled for the selected material and composition lights"
         } else if scene.is_duplicate() || scene.is_surface() || scene.is_delivery() || scene.is_guides() {
             "Enabled for this composition"
         } else if scene.cue_kind().is_some() {
@@ -389,6 +393,8 @@ impl Dialog {
                 "Preview Key Copies"
             } else if scene.is_mix() {
                 "Preview Layer Blend"
+            } else if scene.is_lighting() {
+                "Preview Lights and Material"
             } else if scene.is_wipe() {
                 "Preview Wipe"
             } else if scene.is_delivery() {

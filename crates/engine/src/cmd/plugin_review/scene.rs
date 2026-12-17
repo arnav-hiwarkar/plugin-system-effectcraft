@@ -7,6 +7,7 @@ mod filter;
 pub use filter::FilterApply;
 mod flow;
 mod guides;
+mod lighting;
 pub use cues::{BeatEdit, BeatOptions, BeatSpeed, CueKind, VerifiedCue};
 mod mix;
 mod particles;
@@ -66,6 +67,10 @@ impl Scene {
         matches!(self.offer.tool.command, Command::Flow(_))
     }
 
+    pub fn is_lighting(&self) -> bool {
+        matches!(self.offer.tool.command, Command::Lighting { .. })
+    }
+
     pub fn is_mix(&self) -> bool {
         matches!(self.offer.tool.command, Command::Mix(_))
     }
@@ -102,6 +107,9 @@ impl Scene {
         }
         if self.is_flow() {
             return "Bake Movie Motion";
+        }
+        if self.is_lighting() {
+            return "Apply Lights and Material";
         }
         if self.is_mix() {
             return "Apply Layer Blend";
@@ -210,6 +218,7 @@ impl Session {
             Command::Delivery(_) if self.is_rendering() => return Err("Wait for the render queue to finish.".into()),
             Command::Delivery(request) => Some(delivery::describe(&target, request)?),
             Command::Flow(settings) => Some(flow::describe(&target, *settings)?),
+            Command::Lighting { .. } => Some(lighting::describe(&target, &offer.tool.command)?),
             Command::Mix(settings) => Some(mix::describe(&target, *settings)?),
             Command::Guides(settings) => Some(guides::describe(&target, settings)?),
             _ => None,
@@ -466,6 +475,11 @@ impl Session {
                     let _request = cancellation.for_request(stop.clone())?;
                     let reader = effectcraft_render::CancellableFootage { inner: footage.as_ref(), cancel: stop.clone() };
                     let staged = flow::stage(&scene.target, *settings, stamp, &reader, &stopped)?;
+                    images = staged.images;
+                    (staged.project, staged.frames, staged.summary, None)
+                } else if scene.is_lighting() {
+                    let request = cancellation.for_request(stop.clone())?;
+                    let staged = lighting::stage(&scene.target, &scene.offer.tool.command, &|| stopped() || request.is_cancelled())?;
                     images = staged.images;
                     (staged.project, staged.frames, staged.summary, None)
                 } else if let Command::Mix(settings) = &scene.offer.tool.command {

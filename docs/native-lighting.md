@@ -1,0 +1,9 @@
+# Lighting and material
+
+Create a square-pixel Advanced 3D composition with a single sphere, other native primitive or embedded mesh. Select it and put the playhead on it. Use default unmanaged color or sRGB working space and sRGB output. Keep the layer static, unlocked and visible with default switches and Accepts Lights on. Use at most 128 segments and rings and 32,768 mesh triangles. Imported models, proxies, nested use, extra layers (including existing lights), animation, expressions and shadow-only materials are refused.
+
+Open a lighting package from the package picker or local library. Check the composition and layer IDs, span, colors and intensities. Choose **Enable for This Material and Composition**, then **Preview Lights and Material**. The active camera renders twice on CPU at thumbnail size. Sample 0 shows the original and sample 1 shows the proposed result. An empty frame or indistinguishable thumbnails prevent applying. Cancel discards the staged copy. Cancellation is checked between bounded renders and during pixel conversion. A render already in progress can finish.
+
+**Apply Lights and Material** changes Base Color and Roughness on the selected instance only. Tint is sRGB, converted for linear rendering. Roughness is 100 minus gloss in percent. Geometry and metallic values stay intact. Key, Fill and Rim are white point lights positioned relative to the object and trimmed to its span. Zero intensity leaves an editable light at zero. These lights also affect any light-receiving 3D layers added later to this composition.
+
+Edit the result in Material Options and Light Options. One Undo restores the original composition. Saved projects retain native layers and properties without the package. If the project, selection, playhead or reviewed package changes, review again.
