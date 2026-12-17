@@ -35,19 +35,32 @@ impl Dialog {
         let [a, b, c] = card.version;
         ui.strong(format!("{} · {} · {a}.{b}.{c}", card.title, card.id));
         ui.label(format!("{} · {}", tr("Digest"), self.offer.status.digest));
-        let live = app.session.plugin_review.card_offer().is_ok_and(|offer| offer.status.digest == self.offer.status.digest);
-        let instance = match &self.instance {
-            Ok(instance) if live && app.session.card_instance().as_ref() == Ok(instance) => instance,
-            result => {
+        if let Ok(instance) = &self.instance {
+            let live = app.session.plugin_review.card_offer().is_ok_and(|offer| offer.status.digest == self.offer.status.digest);
+            let stale = if !live || app.session.card_instance().as_ref() != Ok(instance) {
+                Some(tr("The package or selection changed. Review again.").to_string())
+            } else {
+                self.permission.as_ref().and_then(|permission| app.session.check_card_instance(permission).err())
+            };
+            if let Some(error) = stale {
                 if let Some(permission) = self.permission.take() {
                     permission.cancel()
                 }
                 self.pending = None;
                 self.shown = None;
+                self.headline = None;
+                self.badge = None;
+                self.values = card.defaults();
+                self.instance = Err(error);
+            }
+        }
+        let instance = match &self.instance {
+            Ok(instance) => instance,
+            Err(error) => {
                 if ui.button(tr("Review Again")).clicked() {
                     *act = Some(Act::ReviewAgain)
                 }
-                return Some(result.as_ref().err().cloned().unwrap_or_else(|| tr("The package or selection changed. Review again.").to_string()));
+                return Some(error.clone());
             }
         };
         ui.strong(&instance.label);
@@ -86,14 +99,6 @@ impl Dialog {
             return self.error.clone();
         }
         let permission = self.permission.as_ref()?;
-        if let Err(e) = app.session.check_card_instance(permission) {
-            self.pending = None;
-            self.shown = None;
-            if ui.button(tr("Review Again")).clicked() {
-                *act = Some(Act::ReviewAgain)
-            }
-            return Some(e);
-        }
         let label = ui.label(format!("{} · {} · {}/{} bytes", card.headline.label, tr("Single line"), self.values.headline.len(), card.headline.max_bytes));
         let text = ui.text_edit_singleline(&mut self.values.headline).labelled_by(label.id);
         let badge = ui.checkbox(&mut self.values.badge, card.badge.label.as_str());

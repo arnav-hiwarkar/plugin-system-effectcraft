@@ -503,6 +503,7 @@ pub struct EffectcraftApp {
     pub(crate) dialog_state: panels::dialogs::DialogState,
     /// Shared review and workspace state. Only the dock layout is persisted.
     pub(crate) plugin_package: Option<panels::plugin_package::Flow>,
+    pub(crate) plugin_library: effectcraft_engine::commands::plugin_review::library::Library,
     pub integrated_titlebar: bool,
     /// Audio preview while playing (audio clock drives playback).
     pub audio: Option<audio::AudioPlayback>,

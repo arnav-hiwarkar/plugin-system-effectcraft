@@ -1,4 +1,4 @@
-//! Effect ▸ Plugin Package… (`plugin.package.open`): the only way to add a new Beacon.
+//! Effect ▸ Plugin Package… and the Plugin Workspace library share the same review.
 //!
 //! 1. **Choose**: pick a `.craftplugin` file in the native chooser, or import the Beacon package
 //!    bundled with this build. Both are explicit imports through the shared plugin kit; each one
@@ -37,7 +37,9 @@ mod paint;
 mod view;
 use effectcraft_engine::commands::plugin_review::{
     CameraLook, DRIFT_LIMIT, Form, KEY_BUDGET, KeyEase, KeySpacing, LayerFrame, LayerGrant, LayerLook, Links, MOTION_KEYS, MOTION_LIMIT, MotionUnits, Offer,
-    PreviewTask, Settings, SolidLook, Status, drift_capacity, motion_refusal,
+    PreviewTask, Settings, SolidLook, Status, drift_capacity,
+    library::{self, Host, Route},
+    library_panel, motion_refusal,
 };
 use effectcraft_engine::project::LayerId;
 use egui::{Color32, vec2};
@@ -62,7 +64,7 @@ pub(crate) enum Flow {
     Choose {
         error: Option<String>,
     },
-    Picking(u64, Option<Box<Flow>>),
+    Picking(u64, Picker),
     /// A package reviewed and offered as a layer effect, switched off. `camera`: the user
     /// chose to let a Formation read the active camera when they enable it.
     Offered {
@@ -73,6 +75,12 @@ pub(crate) enum Flow {
     /// Enabled for one layer.
     Enabled(Box<Enabled>),
     Stale(String),
+}
+
+pub(crate) enum Picker {
+    Package,
+    Mesh(Box<Flow>),
+    Folder,
 }
 
 /// A held grant with its controls and preview.
@@ -206,47 +214,61 @@ fn imported(app: &mut EffectcraftApp, result: Result<Status, String>) {
     app.plugin_package = Some(flow);
 }
 
-/// Show the native chooser for a `.craftplugin` file.
-fn choose(app: &mut EffectcraftApp, mesh: bool) {
+fn choose(app: &mut EffectcraftApp, picker: Picker) {
     use std::sync::atomic::AtomicU64;
     static PICK: AtomicU64 = AtomicU64::new(1);
     let serial = PICK.fetch_add(1, Ordering::Relaxed);
-    let previous = if mesh {
-        if !matches!(&app.plugin_package, Some(Flow::Offered { offer, .. }) if matches!(offer.settings, Settings::Formation(_))) {
-            return;
+    let extension = match &picker {
+        Picker::Package => {
+            app.session.plugin_review_clear();
+            Some("craftplugin")
         }
-        app.plugin_package.take().map(Box::new)
-    } else {
-        app.session.plugin_review_clear();
-        None
+        Picker::Mesh(_) => Some("obj"),
+        Picker::Folder => None,
     };
-    let extension = if mesh { "obj" } else { "craftplugin" };
-    app.plugin_package = Some(Flow::Picking(serial, previous));
+    app.dialog = Some(Dialog::PluginPackage);
+    app.plugin_package = Some(Flow::Picking(serial, picker));
     if let Some(spawn) = app.hooks.file_dialog_async.as_ref() {
         let tx = app.dialog_answers.0.clone();
         app.file_dialogs.opened();
         spawn(
-            FileDialog::Open { exts: vec![extension.into()], many: false },
+            extension.map_or(FileDialog::Folder, |ext| FileDialog::Open { exts: vec![ext.into()], many: false }),
             Box::new(move |paths| {
                 let _ = tx.send(DialogAnswer { command: CHOOSE.into(), key: "path", params: serde_json::Value::from(serial), paths });
             }),
         );
         return;
     }
-    let Some(pick) = app.hooks.pick_files.as_ref() else {
-        answered(app, Some(serial), Err(tr("No file chooser is available here.").to_string()));
-        return;
+    let paths = match extension {
+        Some(ext) => app.hooks.pick_files.as_ref().map(|pick| pick(&[ext])),
+        None => app.hooks.pick_folder.as_ref().map(|pick| pick().into_iter().collect()),
     };
-    let paths = pick(&[extension]);
-    answered(app, Some(serial), Ok(paths));
+    answered(app, Some(serial), paths.ok_or_else(|| tr("No file chooser is available here.").to_string()));
 }
 
-/// The native chooser answered: import the picked file (nothing when cancelled).
 pub(crate) fn answered(app: &mut EffectcraftApp, serial: Option<u64>, paths: Result<Vec<String>, String>) {
     if app.dialog != Some(Dialog::PluginPackage) || !matches!(&app.plugin_package, Some(Flow::Picking(current, _)) if Some(*current) == serial) {
         return;
     }
-    if let Some(Flow::Picking(_, Some(previous))) = app.plugin_package.take() {
+    let Some(Flow::Picking(_, picker)) = app.plugin_package.take() else { return };
+    if matches!(picker, Picker::Folder) {
+        app.dialog = None;
+        if blocked(app) || !app.ui.dock.is_open(WORKSPACE) {
+            return;
+        }
+        let result = paths.and_then(|paths| match paths.as_slice() {
+            [] => Ok(()),
+            [path] if !path.is_empty() => app.plugin_library.start(path.into()),
+            _ => Err(tr("Choose one folder.").to_string()),
+        });
+        if let Err(error) = result {
+            app.ui.status = error.clone();
+            app.plugin_package = Some(Flow::Choose { error: Some(error) });
+            app.dialog = Some(Dialog::PluginPackage);
+        }
+        return;
+    }
+    if let Picker::Mesh(previous) = picker {
         app.plugin_package = Some(*previous);
         if let Some(Flow::Offered { offer, error, .. }) = &mut app.plugin_package {
             match paths {
@@ -261,11 +283,12 @@ pub(crate) fn answered(app: &mut EffectcraftApp, serial: Option<u64>, paths: Res
     app.plugin_package = Some(Flow::Choose { error: None });
     match paths {
         Err(e) => app.plugin_package = Some(Flow::Choose { error: Some(e) }),
-        Ok(paths) => {
-            let Some(path) = paths.into_iter().next() else { return };
-            let result = app.session.plugin_review_import_file(std::path::Path::new(&path));
+        Ok(paths) if paths.is_empty() => {}
+        Ok(paths) if paths.len() == 1 => {
+            let result = app.session.plugin_review_import_file(std::path::Path::new(&paths[0]));
             imported(app, result);
         }
+        Ok(_) => app.plugin_package = Some(Flow::Choose { error: Some(tr("Choose one package.").to_string()) }),
     }
 }
 
@@ -273,6 +296,7 @@ pub(crate) fn answered(app: &mut EffectcraftApp, serial: Option<u64>, paths: Res
 enum Act {
     Choose,
     ChooseMesh,
+    Browse,
     Bundled,
     Grade,
     Formation,
@@ -299,6 +323,13 @@ fn check_selection(app: &mut EffectcraftApp) {
 }
 
 pub(crate) fn sync(app: &mut EffectcraftApp) {
+    if matches!(app.plugin_package, Some(Flow::Picking(_, Picker::Folder))) && !app.ui.dock.is_open(WORKSPACE) {
+        app.plugin_package = None;
+        if app.dialog == Some(Dialog::PluginPackage) {
+            app.dialog = None;
+        }
+        return;
+    }
     if matches!(app.plugin_package, Some(Flow::Enabled(_) | Flow::Stale(_))) {
         if !app.ui.dock.is_open(WORKSPACE) {
             app.plugin_package = None;
@@ -307,6 +338,21 @@ pub(crate) fn sync(app: &mut EffectcraftApp) {
         }
     } else if app.dialog != Some(Dialog::PluginPackage) {
         app.plugin_package = None;
+    }
+}
+
+fn library_action(app: &mut EffectcraftApp, action: library::Action) {
+    if blocked(app) || app.dialog.is_some() {
+        return;
+    }
+    match action {
+        library::Action::ChooseFolder => choose(app, Picker::Folder),
+        library::Action::Review(entry) => {
+            app.plugin_package = None;
+            let result = app.session.plugin_review_entry(&entry);
+            imported(app, result);
+            app.dialog = Some(Dialog::PluginPackage);
+        }
     }
 }
 
@@ -350,6 +396,13 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
                 && let Err(error) = crate::menus::invoke(app, ui.ctx(), "plugin.review.clear", serde_json::json!({}))
             {
                 app.ui.status = error;
+            }
+        }
+        ui.separator();
+        if !disabled && app.dialog.is_none() {
+            let ui = &mut ui;
+            if let Some(action) = library_panel!(ui, &mut app.plugin_library, Host::EffectCraft, &[Route::Layer, Route::Card]) {
+                library_action(app, action);
             }
         }
         return;
@@ -541,6 +594,11 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
         app.dialog = None;
         return;
     };
+    if let Flow::Offered { offer, .. } = &flow
+        && !app.session.plugin_review_status().is_some_and(|status| status.digest == offer.status.digest)
+    {
+        flow = Flow::Choose { error: Some(tr("The package changed. Choose a package to review again.").to_string()) };
+    }
     let automated = blocked(app);
     let mut act: Option<Act> = None;
     let height = match &flow {
@@ -554,8 +612,12 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
         }
         let error = match &mut flow {
             Flow::Card(card) => card.show(app, ui, &mut act),
-            Flow::Picking(_, previous) => {
-                ui.label(tr(if previous.is_some() { "Waiting for an OBJ…" } else { "Waiting for a package…" }));
+            Flow::Picking(_, picker) => {
+                ui.label(tr(match picker {
+                    Picker::Package => "Waiting for a package…",
+                    Picker::Mesh(_) => "Waiting for an OBJ…",
+                    Picker::Folder => "Waiting for a folder…",
+                }));
                 None
             }
             Flow::Choose { error } => {
@@ -728,6 +790,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             }
             if !matches!(flow, Flow::Picking(..)) {
                 button(ui, "dialog.pluginPackage.choose", "Choose Package...", matches!(flow, Flow::Choose { .. }), true, Act::Choose);
+                button(ui, "dialog.pluginPackage.browse", "Browse Plugin Library", false, true, Act::Browse);
             }
             button(ui, "dialog.pluginPackage.cancel", "Cancel", false, true, Act::Cancel);
             if matches!(flow, Flow::Picking(..)) {
@@ -749,14 +812,29 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
 }
 
 fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
+    if matches!(act, Some(Act::Drift | Act::Formation | Act::Grade | Act::Bundled)) {
+        app.plugin_package = None;
+        app.session.plugin_review_clear();
+    }
     match act {
         None => {}
         Some(Act::Cancel) => {
             app.plugin_package = None;
             app.dialog = None;
         }
-        Some(Act::Choose) => choose(app, false),
-        Some(Act::ChooseMesh) => choose(app, true),
+        Some(Act::Browse) => {
+            app.plugin_package = None;
+            app.dialog = None;
+            app.show_panel(WORKSPACE);
+        }
+        Some(Act::Choose) => choose(app, Picker::Package),
+        Some(Act::ChooseMesh) => {
+            if matches!(&app.plugin_package, Some(Flow::Offered { offer, .. }) if matches!(offer.settings, Settings::Formation(_)))
+                && let Some(previous) = app.plugin_package.take()
+            {
+                choose(app, Picker::Mesh(Box::new(previous)));
+            }
+        }
         Some(Act::Drift) => {
             let result = app.session.plugin_review_import_bundled_drift();
             imported(app, result);
@@ -1264,6 +1342,32 @@ mod tests {
         open(&mut app);
         enable(&mut app);
         (app, id)
+    }
+
+    #[test]
+    fn browse_opens_the_workspace_and_only_the_current_folder_answer_starts_discovery() {
+        let mut app = EffectcraftApp::new(Session::default());
+        app.set_workspace("Default");
+        app.session.plugin_review_import_bundled_beacon().unwrap();
+        open(&mut app);
+        dispatch(&mut app, Some(Act::Browse));
+        assert!(crate::menus::panel_shown(&app, WORKSPACE));
+        assert!(app.dialog.is_none());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().display().to_string();
+        app.hooks.file_dialog_async = Some(Box::new(move |dialog, done| {
+            assert_eq!(dialog, FileDialog::Folder);
+            done(Ok(vec![path.clone()]));
+        }));
+        library_action(&mut app, library::Action::ChooseFolder);
+        dispatch(&mut app, Some(Act::Cancel));
+        app.run_dialog_answers();
+        assert!(app.plugin_library.folder().is_none());
+        library_action(&mut app, library::Action::ChooseFolder);
+        app.run_dialog_answers();
+        assert_eq!(app.plugin_library.folder(), Some(dir.path()));
+        assert!(app.dialog.is_none());
+        assert!(!app.session.plugin_review_status().unwrap().enabled);
     }
 
     #[test]

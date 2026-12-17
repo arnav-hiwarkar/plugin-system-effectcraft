@@ -73,6 +73,10 @@ Choose **Plugin Package…** from **Effect** or the **Effects & Presets** option
 
 Open **Plugin Workspace** from **Effect** or **Window**. Dock it beside another panel or float it. Switching tabs retains the grant while the target remains current. **Cancel** or closing the panel discards the private preview and grant. The idle panel identifies the reviewed package as **Off**. Choose **Clear Plugin Review** to forget it. Starting another preview requires an explicit Enable.
 
+To browse local packages, choose **Browse Plugin Library** in **Plugin Package…** or go directly to the idle **Plugin Workspace**. Choose a folder containing `.craftplugin` files. EffectCraft scans only the folder you choose. Search by name, mark favorites or filter to favorites. Use Tab to reach the list and the keyboard to select and review a package. Browsing leaves packages Off. A favorite grants no access.
+
+Review a layer package with the intended layers or keys selected. For a card, select one precomposition instance and map its published text and checkbox controls in the review dialog. **Choose Package…** still opens an individual file. Each review reads the file again. If a file changed or disappeared, refresh the list and review again. A failed replacement discards the old review and any private preview. Resolve conflicting packages in the folder before refreshing.
+
 The private CPU preview can reuse the masked input when only effect controls change. It still renders the effect stack. Original comparison images survive **Reset Controls** within the same grant. Inspecting the exact frame where you enabled the package reuses that image. A playhead between frames keeps its own comparison.
 
 Try **Chromapath** on one layer. Drag the curve handles on **Path**, position the point on **Tint**, then adjust the **Finish** dial. The corresponding numeric controls are also available. Search across tabs, clear the search to return, or reset the listed values. A package can request controls through the v16 adapter. It cannot create its own window, invoke commands or approve itself.
