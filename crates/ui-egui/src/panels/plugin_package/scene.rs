@@ -199,7 +199,11 @@ impl Dialog {
             }
         };
 
-        if scene.is_clone_keys() {
+        if matches!(scene.surface_settings(), Some(effectcraft_engine::commands::plugin_review::scene::Surface::Lathe { .. })) {
+            egui::ScrollArea::vertical().id_salt("lathe_review").max_height(120.).show(ui, |ui| {
+                ui.label(&scene.description);
+            });
+        } else if scene.is_clone_keys() {
             egui::ScrollArea::vertical().id_salt("clone_keys_review").max_height(120.).show(ui, |ui| {
                 ui.label(&scene.description);
             });

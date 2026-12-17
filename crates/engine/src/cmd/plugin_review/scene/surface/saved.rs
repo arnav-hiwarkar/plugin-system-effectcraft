@@ -1,6 +1,6 @@
 //! In-memory inventory only. Keep neither a package path nor a grant in a saved row.
 use super::super::{Permission, Scene};
-use super::{Plan, Record, Upgrade, fingerprint, same_shape};
+use super::{Plan, Record, Upgrade, fingerprint, same_shape, saved_schema};
 use crate::Session;
 use craft_plugin_review::{
     library::{Catalog, Entry, Host, Route},
@@ -60,7 +60,7 @@ impl Inventory {
             .filter(|s| s.id == record.id && s.version > record.version)
             .max_by_key(|s| s.version)?;
         let hint = Saved { id: &record.id, version: Some(newest.version), digest: &newest.digest, schema: record.schema };
-        let Recovery::Current(entry) = recovery::resolve(Some(hint), 1, Host::EffectCraft, catalog) else { return None };
+        let Recovery::Current(entry) = recovery::resolve(Some(hint), saved_schema(&record.settings), Host::EffectCraft, catalog) else { return None };
         (entry.descriptor.status.schema == tool::SCHEMA_ID
             && entry.descriptor.operation == Command::Surface(record.settings.clone()).name()
             && matches!(entry.target(Host::EffectCraft), Ok(t) if t.route == Route::Tool && t.refusal.is_none()))
@@ -198,7 +198,7 @@ impl Inventory {
         };
         let Some(catalog) = catalog else { return State::Note("Choose a package folder below or wait for its scan to finish.") };
         let saved = Saved { id: &r.id, version: Some(r.version), digest: &r.digest, schema: r.schema };
-        let entry = match recovery::resolve(Some(saved), 1, Host::EffectCraft, catalog) {
+        let entry = match recovery::resolve(Some(saved), saved_schema(&r.settings), Host::EffectCraft, catalog) {
             Recovery::Current(entry) => entry,
             Recovery::Missing => return State::Note("Missing package · Choose a folder containing the original file."),
             Recovery::Changed => return State::Note("Changed package · Restore the saved version and digest, then refresh."),
@@ -220,7 +220,7 @@ impl Inventory {
 
 fn supported(r: &Record) -> bool {
     // Use the SDK's identity and settings checks before displaying project-supplied text.
-    r.schema == 1
+    r.schema == saved_schema(&r.settings)
         && r.digest.len() == 64
         && r.digest.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         && (Tool {

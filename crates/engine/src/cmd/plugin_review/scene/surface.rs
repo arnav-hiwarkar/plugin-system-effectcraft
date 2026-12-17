@@ -34,6 +34,13 @@ fn fingerprint(mesh: &EmbeddedMesh, settings: &Surface) -> Result<[u8; 32], Stri
     Ok(hash.finalize().into())
 }
 
+fn saved_schema(surface: &Surface) -> u8 {
+    match surface {
+        Surface::Lathe { .. } => 2,
+        Surface::WaveSheet { .. } | Surface::TwistedRibbon { .. } => 1,
+    }
+}
+
 fn same_shape(a: &Surface, b: &Surface) -> bool {
     std::mem::discriminant(a) == std::mem::discriminant(b)
 }
@@ -74,7 +81,7 @@ impl Plan {
         };
         let missing = "Missing or unsupported surface settings. Deselect the layer to add a new mesh.";
         let record: Record = serde_json::from_str(mesh.surface_recipe().ok_or(missing)?).map_err(|_| missing)?;
-        if record.schema != 1 || record.comp != t.comp.0 || record.layer != t.layer.0 {
+        if record.schema != saved_schema(&record.settings) || record.comp != t.comp.0 || record.layer != t.layer.0 {
             return Err("Only the original surface layer can be regenerated. Deselect it to add a new mesh.".into());
         }
         if record.id != offer.status.id
@@ -122,6 +129,9 @@ impl Plan {
 
 fn parameters(surface: &Surface) -> String {
     let (name, cells, parameters) = match surface {
+        Surface::Lathe { segments, points, phase } => {
+            return format!("Lathe · {segments} segments · phase {phase} · radius and height {points:?}");
+        }
         Surface::WaveSheet { cells, cycles, amplitude, phase } => ("Wave sheet", cells, format!("cycles {cycles:?}, amplitude {amplitude}, phase {phase}")),
         Surface::TwistedRibbon { cells, width, twist, phase } => ("Twisted ribbon", cells, format!("width {width}, twist {twist}, phase {phase}")),
     };
@@ -156,6 +166,9 @@ impl Scene {
         let settings = settings.unwrap_or_else(|| default.clone());
         if !same_shape(&settings, default) {
             return Err("Use the package’s surface type.".into());
+        }
+        if matches!(&settings, Surface::Lathe { points, .. } if !(2..=Surface::MAX_POINTS).contains(&points.len())) {
+            return Err("Use 2–32 profile points.".into());
         }
         plan.settings = settings;
         self.description = plan.describe(&self.target)?;
@@ -193,9 +206,7 @@ pub(super) fn stage(t: &LayerTarget, offer: &ToolOffer, plan: &Plan, stopped: &d
 }
 
 fn wireframes(geometry: &EmbeddedMesh, surface: &Surface, size: f64, seconds: f64, prefix: &str, stopped: &dyn Fn() -> bool) -> Result<Vec<Frame>, String> {
-    let [cols, rows] = match surface {
-        Surface::WaveSheet { cells, .. } | Surface::TwistedRibbon { cells, .. } => cells.map(usize::from),
-    };
+    let [cols, rows] = surface.cells().map(usize::from);
     if rows == 0 || cols == 0 || geometry.vertices().len() != (cols + 1) * (rows + 1) {
         return Err("The mesh no longer matches its saved grid.".into());
     }
@@ -207,11 +218,12 @@ fn wireframes(geometry: &EmbeddedMesh, surface: &Surface, size: f64, seconds: f6
             [u * size, (v * c - w * s) * size]
         };
         let mut lines = Vec::new();
-        for i in 0..=rows.min(10) {
+        let rings = if matches!(surface, Surface::Lathe { .. }) { rows } else { rows.min(10) };
+        for i in 0..=rings {
             if stopped() {
                 return Err("Cancelled.".into());
             }
-            lines.push((0..=cols).map(|x| project_point(x, i * rows / rows.min(10))).collect());
+            lines.push((0..=cols).map(|x| project_point(x, i * rows / rings)).collect());
         }
         for i in 0..=cols.min(10) {
             if stopped() {
@@ -232,7 +244,7 @@ fn replace_geometry(t: &LayerTarget, offer: &ToolOffer, plan: &Plan, geometry: E
     let attach = |layer: &mut Layer| -> Result<(), String> {
         let LayerSource::Mesh { geometry } = &mut layer.source else { return Err("Missing mesh.".into()) };
         let record = Record {
-            schema: 1,
+            schema: saved_schema(surface),
             id: offer.status.id.clone(),
             version: offer.status.version,
             digest: offer.status.digest.clone(),

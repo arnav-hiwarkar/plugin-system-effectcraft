@@ -337,3 +337,63 @@ fn inspection_bounds_native_effects_and_leaves_unknown_hints_intact() {
     assert!(matches!(inventory.state(1, &s, None), saved::State::Note(note) if note.contains("Native only")));
     assert_eq!(before, s.project.to_file_json().unwrap());
 }
+
+#[test]
+fn lathe_selection_reopens_the_edited_profile_and_guards_its_schema() {
+    let default = Surface::Lathe { segments: 12, points: vec![[0.2, -0.5], [0.3, 0.5]], phase: 0.0 };
+    let edited = Surface::Lathe { segments: 127, points: (0..32).map(|i| [0.12345678, i as f32 / 31.0]).collect(), phase: 0.125 };
+    let mut s = fixture(Command::Surface(default.clone()));
+    let cid = s.active_comp_id().unwrap();
+    s.state.selected_layers.clear();
+    Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().renderer = Renderer::Advanced3D;
+    let mut scene = s.scene_offer().unwrap();
+    assert!(scene.configure_surface(Some(ribbon(0.))).is_err());
+    scene.configure_surface(Some(edited.clone())).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut tool = scene.offer.tool.clone();
+    std::fs::write(dir.path().join("original.craftplugin"), tool.pack().unwrap()).unwrap();
+    tool.version = [1, 1, 0];
+    std::fs::write(dir.path().join("updated.craftplugin"), tool.pack().unwrap()).unwrap();
+    let catalog = craft_plugin_review::library::Catalog::scan(dir.path(), || false).unwrap();
+    let (p, v) = preview(&s, &scene);
+    assert_eq!(v.frames()[0].lines[0].len(), 128);
+    s.apply_scene(p, v).unwrap();
+    s.project = Arc::new(Project::from_json(&s.project.to_file_json().unwrap()).unwrap());
+    let layer = &s.active_comp().unwrap().layers[0];
+    let id = layer.id;
+    let LayerSource::Mesh { geometry } = &layer.source else { panic!() };
+    assert_eq!(geometry.vertices().len(), 4096);
+    let mut hint: serde_json::Value = serde_json::from_str(geometry.surface_recipe().unwrap()).unwrap();
+    assert_eq!(hint["schema"], json!(2));
+    s.state.selected_layers = vec![id];
+    let inventory = saved::Inventory::inspect(&s).unwrap();
+    assert!(matches!(inventory.state(0, &s, Some(&catalog)), saved::State::Review(_)));
+    assert!(inventory.upgrade(0, &s, Some(&catalog)).is_some());
+    let before = s.project.clone();
+    let mut scene = s.scene_offer().unwrap();
+    assert_eq!(scene.surface_settings(), Some(&edited));
+    scene.configure_surface(None).unwrap();
+    assert_eq!(scene.surface_settings(), Some(&default));
+    let (p, v) = preview(&s, &scene);
+    s.state.selected_layers.clear();
+    assert!(s.apply_scene(p, v).is_err());
+    assert!(Arc::ptr_eq(&before, &s.project));
+    s.state.selected_layers = vec![id];
+    let mut scene = s.scene_offer().unwrap();
+    scene.configure_surface(None).unwrap();
+    let (p, v) = preview(&s, &scene);
+    s.apply_scene(p, v).unwrap();
+    assert_eq!(s.active_comp().unwrap().layers[0].id, id);
+    assert!(s.undo());
+    assert_eq!(s.active_comp(), before.comp(cid));
+    s.state.selected_layers = vec![id];
+    for schema in [1, 3] {
+        hint["schema"] = json!(schema);
+        let layer = &mut Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().layers[0];
+        let LayerSource::Mesh { geometry } = &mut layer.source else { panic!() };
+        Arc::make_mut(geometry).set_surface_recipe(hint.to_string()).unwrap();
+        assert!(s.scene_offer().is_err());
+        let inventory = saved::Inventory::inspect(&s).unwrap();
+        assert!(matches!(inventory.state(0, &s, None), saved::State::Note(note) if note.contains("Unsupported")));
+    }
+}
