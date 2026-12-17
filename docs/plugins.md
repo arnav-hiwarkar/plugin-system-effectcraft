@@ -183,6 +183,8 @@ Review a layer package with the intended layers or keys selected. For a card, se
 
 The private CPU preview can reuse the masked input when only effect controls change. It still renders the effect stack. Original comparison images survive **Reset Controls** within the same grant. Inspecting the exact frame where you enabled the package reuses that image. A playhead between frames keeps its own comparison.
 
+Editing controls or toggling an option retires the previous package frame. The canvas reserves its space while the new result renders. A failed render leaves the old image hidden. Adjust the controls or choose **Reset Controls** to retry. **Apply** waits for a successful preview of the current draft and writes one undo step.
+
 Try **Chromapath** on one layer. Drag the curve handles on **Path**, position the point on **Tint**, then adjust the **Finish** dial. The corresponding numeric controls are also available. Search across tabs, clear the search to return, or reset the listed values. A package can request controls through the v16 adapter. It cannot create its own window, invoke commands or approve itself.
 
 ### Local presets

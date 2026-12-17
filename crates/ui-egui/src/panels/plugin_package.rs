@@ -106,6 +106,8 @@ pub(crate) struct Enabled {
     /// The layer the grant is for.
     layer: LayerId,
     look: LayerLook,
+    /// The complete draft submitted for the current package frame, independent of Compare.
+    submitted: Option<LayerLook>,
     #[cfg(not(target_arch = "wasm32"))]
     preset_files: PresetFiles,
     paint: Option<paint::Paint>,
@@ -115,6 +117,36 @@ pub(crate) struct Enabled {
     /// The controls changed since the last preview.
     dirty: bool,
     error: Option<String>,
+}
+
+impl Enabled {
+    fn current_frame(&self) -> bool {
+        !self.dirty
+            && self.error.is_none()
+            && self.submitted.as_ref() == Some(&self.look)
+            && self.pending.as_ref().is_none_or(|job| job.original)
+            && self.preview.as_ref().is_some_and(|shown| self.stage.frame_key(shown.key) == self.stage.frame_key(self.look.preview_frame))
+    }
+
+    fn ready(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.preset_files.pending() {
+            return false;
+        }
+        self.current_frame() && self.pending.is_none() && self.paint.as_ref().is_none_or(paint::Paint::ready)
+    }
+
+    /// Run both before polling and immediately after editing. A hidden tab or a picker
+    /// may delay the next repaint indefinitely. Do not leave obsolete work running.
+    fn reconcile(&mut self) {
+        self.dirty |= self.submitted.as_ref() != Some(&self.look);
+        if self.pending.as_ref().is_some_and(|job| !job.superseded && job.obsolete(self))
+            && let Some(job) = &mut self.pending
+        {
+            job.superseded = true;
+            job.task.interrupt();
+        }
+    }
 }
 
 /// The one private render in flight: the package frame, or the original frame for Compare.
@@ -681,9 +713,7 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
     let t = app.tokens;
     let mut act = None;
     ui.horizontal_wrapped(|ui| {
-        let ready = on.error.is_none() && on.paint.as_ref().is_none_or(paint::Paint::ready) && !on.dirty && on.pending.is_none() && on.preview.is_some();
-        #[cfg(not(target_arch = "wasm32"))]
-        let ready = ready && !on.preset_files.pending();
+        let ready = on.ready();
         let mut button = |id: &str, label: &str, enabled: bool, action: Act| {
             let r = ui.add_enabled(enabled, egui::Button::new(tr(label)));
             app.auto.add(&format!("dialog.pluginPackage.{id}"), r.rect, label);
@@ -720,7 +750,11 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
             settings(app, ui, &t, &mut on, &mut act);
         });
     }
-    if matches!(act, Some(Act::Apply)) && (on.dirty || on.paint.as_ref().is_some_and(|p| !p.ready())) {
+    on.reconcile();
+    if on.dirty && on.pending.is_none() {
+        ctx.request_repaint();
+    }
+    if matches!(act, Some(Act::Apply)) && !on.ready() {
         act = None;
     }
     app.plugin_package = Some(Flow::Enabled(on));
@@ -739,7 +773,7 @@ fn preview(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut Ena
     if let Some(error) = &on.error {
         ui.colored_label(t.danger, error.as_str());
     }
-    if on.pending.is_some() {
+    if on.pending.is_some() || on.dirty {
         ui.spinner();
         ui.label(tr("Rendering private preview…"));
     }
@@ -753,22 +787,21 @@ fn preview(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut Ena
             ctx.request_repaint();
         }
         if on.look.compare_gpu
-            && !on.dirty
-            && on.pending.is_none()
+            && on.current_frame()
             && let Some(report) = on.preview.as_ref().and_then(|p| p.gpu_report.as_deref())
         {
             ui.weak(report);
         }
     }
     if let Some(shown) = &on.preview {
-        if !shown.report.is_empty() && !on.dirty && on.pending.is_none() && on.error.is_none() {
+        let live = on.current_frame();
+        if !shown.report.is_empty() && live {
             egui::ScrollArea::vertical().id_salt("timing_change_list").max_height(128.0).show(ui, |ui| {
                 for row in &shown.report {
                     ui.label(row);
                 }
             });
         }
-        let live = on.error.is_none();
         if on.stage.canvas(ui, app, &mut on.look, shown, live, t) {
             on.dirty = true;
             ctx.request_repaint();
@@ -802,7 +835,6 @@ fn preview(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut Ena
         }
         if on.look.preview_pose != previous {
             on.dirty = true;
-            on.preview = None;
             ctx.request_repaint();
         }
     }
@@ -838,7 +870,6 @@ fn settings(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut En
         }
         if changed {
             on.dirty = true;
-            on.preview = None;
             ctx.request_repaint();
         }
     }
@@ -849,7 +880,6 @@ fn settings(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut En
                 for choice in &on.offer.variations {
                     if ui.add_enabled(choice.values() != on.look.custom.as_slice(), egui::Button::new(choice.name.as_str())).clicked() {
                         on.dirty |= choice.select(&mut on.look.custom);
-                        on.preview = None;
                         ctx.request_repaint();
                         ui.close();
                     }
@@ -1303,7 +1333,9 @@ fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
                 }
                 on.stage.reset_controls();
                 on.preview = None;
+                on.error = None;
                 on.dirty = true;
+                on.reconcile();
             }
         }
         Some(Act::Apply) => apply(app),
@@ -1339,6 +1371,7 @@ fn enable(app: &mut EffectcraftApp) {
                 preset_files: PresetFiles::default(),
                 stage: view::Stage::new(offer.settings, &offer.controls, offer.field.is_some(), app.session.plugin_layer_frames(&grant).ok()),
                 look: LayerLook::from_grant(&offer, &grant),
+                submitted: None,
                 offer,
                 grant,
                 preview: None,
@@ -1353,6 +1386,9 @@ fn enable(app: &mut EffectcraftApp) {
 
 /// Apply: one undo step, the grant spent. A refusal keeps the dialog open with the reason.
 fn apply(app: &mut EffectcraftApp) {
+    if blocked(app) || !matches!(&app.plugin_package, Some(Flow::Enabled(on)) if on.ready()) {
+        return;
+    }
     let Some(Flow::Enabled(on)) = app.plugin_package.take() else { return };
     let Enabled { offer, grant, look, .. } = *on;
     let camera = grant.uses_camera();
@@ -1385,12 +1421,7 @@ fn apply(app: &mut EffectcraftApp) {
 }
 
 fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
-    if on.pending.as_ref().is_some_and(|job| !job.superseded && job.obsolete(on))
-        && let Some(job) = &mut on.pending
-    {
-        job.superseded = true;
-        job.task.interrupt();
-    }
+    on.reconcile();
     if let Some(job) = &on.pending {
         let Some(result) = job.task.poll() else { return };
         let (key, original, stopped) = (job.key, job.original, job.superseded);
@@ -1428,6 +1459,7 @@ fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
     let wake = move || wake.request_repaint();
     let background = app.session.active_comp().map_or([0.0; 3], |c| c.background);
     if on.dirty {
+        on.submitted = Some(on.look.clone());
         on.dirty = false;
         on.error = None;
         let key = on.look.preview_frame;
@@ -1779,6 +1811,65 @@ mod tests {
         open(&mut app);
         enable(&mut app);
         (app, id)
+    }
+
+    fn shown_beacon(app: &mut EffectcraftApp, ctx: &egui::Context) {
+        let Some(Flow::Enabled(on)) = &mut app.plugin_package else { panic!() };
+        let frame = app.session.plugin_layer_job(&on.grant, &on.look, 32).unwrap()(Default::default()).unwrap();
+        let Shot { pixels, frame } = Shot::of(frame, [0.0; 3]);
+        on.preview = Some(view::Shown {
+            texture: ctx.load_texture("beacon", pixels, egui::TextureOptions::LINEAR),
+            report: frame.report,
+            gpu_report: frame.gpu_report,
+            comp: frame.comp,
+            key: on.look.preview_frame,
+            frame: frame.frame,
+            light: frame.light,
+        });
+        on.submitted = Some(on.look.clone());
+        on.dirty = false;
+        assert!(on.ready());
+    }
+
+    #[test]
+    fn changed_toggles_hide_old_pixels_and_only_the_new_draft_applies_in_one_step() {
+        let (mut app, _) = enabled_beacon();
+        let ctx = egui::Context::default();
+        let steps = app.session.history.undo.len();
+        shown_beacon(&mut app, &ctx);
+        let Some(Flow::Enabled(mut on)) = app.plugin_package.take() else { panic!() };
+        // An edit is still detected when the widget did not signal a change.
+        on.look.hold = !on.look.hold;
+        assert!(!on.ready());
+        let tokens = app.tokens;
+        let _ = ctx.run_ui(Default::default(), |ui| preview(&mut app, ui, &tokens, &mut on));
+        assert!(app.auto.find("dialog.pluginPackage.preview").is_none());
+        on.reconcile();
+        assert!(on.dirty);
+        app.plugin_package = Some(Flow::Enabled(on));
+        dispatch(&mut app, Some(Act::Apply));
+        assert_eq!(app.session.history.undo.len(), steps);
+        shown_beacon(&mut app, &ctx);
+        dispatch(&mut app, Some(Act::Apply));
+        assert!(app.plugin_package.is_none());
+        assert_eq!(app.session.history.undo.len(), steps + 1);
+        assert!(app.session.undo());
+        assert_eq!(app.session.history.undo.len(), steps);
+    }
+
+    #[test]
+    fn reset_retires_a_pending_frame_even_when_its_values_match_the_defaults() {
+        let (mut app, _) = enabled_beacon();
+        let ctx = egui::Context::default();
+        shown_beacon(&mut app, &ctx);
+        let Some(Flow::Enabled(on)) = &mut app.plugin_package else { panic!() };
+        let task = PreviewTask::start_interruptible(|_| Err("retired result".into()), || {}).unwrap();
+        on.pending = Some(Job { task, superseded: false, key: None, original: false });
+        assert!(!on.current_frame());
+        dispatch(&mut app, Some(Act::Reset));
+        let Some(Flow::Enabled(on)) = &app.plugin_package else { panic!() };
+        assert!(on.pending.as_ref().is_some_and(|job| job.superseded));
+        assert!(on.preview.is_none() && on.dirty && !on.ready());
     }
 
     #[test]

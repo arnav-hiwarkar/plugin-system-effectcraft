@@ -203,12 +203,20 @@ impl Stage {
         let width = ui.available_width().min(PREVIEW_SIDE as f32 * w / h);
         let size = vec2(width, width * h / w);
         let current = self.frame_key(shown.key) == self.frame_key(look.preview_frame);
+        if !live || !current {
+            // Keep the layout steady while rendering, without presenting the previous
+            // draft's pixels or accepting gestures against the wrong frame.
+            self.drag = None;
+            let (rect, _) = ui.allocate_exact_size(size, Sense::focusable_noninteractive());
+            ui.painter().rect_filled(rect, 0., ui.visuals().faint_bg_color);
+            return false;
+        }
         let handle = match self.tool {
             Tool::Light => Some(look.light),
             Tool::Point(i) => self.points.get(i).and_then(|p| Some([f64::from(*look.custom.get(p.x)?), f64::from(*look.custom.get(p.y)?)])),
             Tool::View | Tool::Compare => None,
         };
-        let interactive = live && current && (self.tool == Tool::Compare || (handle.is_some() && shown.light.is_some()));
+        let interactive = ui.is_enabled() && (self.tool == Tool::Compare || (handle.is_some() && shown.light.is_some()));
         let (rect, response) = ui.allocate_exact_size(size, if interactive { Sense::click_and_drag() } else { Sense::hover() });
         let name = match (self.tool, handle) {
             (Tool::Compare, _) => tr("Preview, comparison divider").to_string(),
@@ -221,9 +229,9 @@ impl Stage {
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
         painter.image(shown.texture.id(), rect, uv, Color32::WHITE);
         let mut changed = false;
-        if self.tool == Tool::Compare && current {
+        if self.tool == Tool::Compare {
             self.compare(ui, rect, &response, interactive, look, t);
-        } else if let (Some(value), Some(view)) = (handle, shown.light.filter(|_| current)) {
+        } else if let (Some(value), Some(view)) = (handle, shown.light) {
             let to_screen = |f: [f64; 2]| -> Option<Pos2> {
                 let c = view.to_comp(f)?;
                 Some(rect.min + vec2((c[0] / shown.comp[0]) as f32 * rect.width(), (c[1] / shown.comp[1]) as f32 * rect.height()))
@@ -307,6 +315,9 @@ impl Stage {
 
     fn compare(&mut self, ui: &mut Ui, rect: Rect, response: &egui::Response, interactive: bool, look: &LayerLook, t: &Tokens) {
         let Some(original) = self.original(look.preview_frame).map(TextureHandle::id) else {
+            if self.note.is_some() {
+                return;
+            }
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(egui::RichText::new(tr("Rendering the original frame…")).color(t.text_dim));
@@ -316,7 +327,7 @@ impl Stage {
         if interactive && let Some(p) = response.interact_pointer_pos() {
             self.split = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
         }
-        if response.has_focus() {
+        if interactive && response.has_focus() {
             ui.input(|i| {
                 if i.key_pressed(egui::Key::ArrowLeft) {
                     self.split = (self.split - 0.05).max(0.0);

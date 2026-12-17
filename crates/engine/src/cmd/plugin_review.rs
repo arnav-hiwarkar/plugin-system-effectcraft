@@ -282,7 +282,7 @@ impl Offer {
 /// The native controls the dialog shows while a grant is held: the package's settings as the
 /// user adjusted them, where the light sits (fractions of the layer's width and height) and what
 /// happens when the highlight is lost (`hold`: keep the light at its position).
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct LayerLook {
     pub compare_gpu: bool,
     pub settings: Settings,
