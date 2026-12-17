@@ -88,3 +88,33 @@ fn a_nested_comp_shows_nothing_past_its_end() {
         assert!(render_frame(&p, cid, s(2.0), 1.0).get(50, 50)[3] < 0.01, "collapse {collapse}: past its end");
     }
 }
+
+#[test]
+fn checked_frames_refuse_missing_video_even_inside_a_visible_precomp() {
+    use crate::{NoFootage, RenderOpts, Renderer};
+    use effectcraft_project::{Footage, FootageKind};
+    let (mut p, outer, inner) = nested(false, false);
+    let clip =
+        Footage { kind: FootageKind::Video, width: 100, height: 100, has_video: true, duration: s(4.), frame_rate: FrameRate::FPS_30, ..Default::default() };
+    let item = p.add_item("Video", Label::Aqua, None, ItemKind::Footage(clip));
+    let comp = p.comp(inner).unwrap().clone();
+    let mut layer = build::layer(&mut p, &comp, "Video", LayerSource::Footage { item }, (100, 100), None);
+    layer.in_point = s(1.);
+    p.comp_mut(inner).unwrap().layers.push(layer);
+    for collapse in [false, true] {
+        p.comp_mut(outer).unwrap().layers[0].switches.collapse = collapse;
+        let r = Renderer::new(&p, &NoFootage, RenderOpts::default());
+        assert!(r.comp_frame_checked(outer, Tick::ZERO).is_ok());
+        assert!(r.comp_frame(outer, s(1.)).data.iter().any(|px| px[3] > 0.));
+        assert!(r.comp_frame_checked(inner, s(1.)).is_err());
+        assert!(r.comp_frame_checked(outer, s(1.)).is_err());
+    }
+}
+
+#[test]
+fn checked_frames_refuse_dangling_precomps() {
+    let (mut p, outer, _) = nested(false, false);
+    p.comp_mut(outer).unwrap().layers[0].source = LayerSource::Comp { item: ItemId(999) };
+    let r = crate::Renderer::new(&p, &crate::NoFootage, Default::default());
+    assert!(r.comp_frame_checked(outer, Tick::ZERO).is_err());
+}

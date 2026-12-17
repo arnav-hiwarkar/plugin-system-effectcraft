@@ -42,7 +42,7 @@ fn render_with(s: &Session, project: &Project, comp: ItemId, t: Tick, scale: f64
     let mut r = Renderer::new(project, s.footage.as_ref(), opts);
     r.expr = s.expr.as_deref();
     r.accel = s.accel.as_deref();
-    r.comp_frame_checked(comp, t).map_err(|reason| EngineError::Other(format!("Frame at {:.3} s could not render an effect. {reason}", t.seconds())))
+    r.comp_frame_checked(comp, t).map_err(|reason| EngineError::Other(format!("Frame at {:.3} s could not be rendered. {reason}", t.seconds())))
 }
 
 /// The comp frame and each visible layer rendered alone (top layer first). `skip_hdr_step`: as

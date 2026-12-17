@@ -86,6 +86,7 @@ pub struct Renderer<'a> {
     pub cache: Option<&'a LayerCache>,
     pub movie_export: bool,
     pub reviewed_effect: Option<ReviewedEffect<'a>>,
+    source_refusal: Option<&'a std::sync::OnceLock<&'static str>>,
     pub effect_refusal: Option<&'a std::sync::OnceLock<&'static str>>,
     /// Where the source files this render reads are noted (see [`reads`]): the frame's own,
     /// from the footage source and from the buffers the layer cache serves. `None` records

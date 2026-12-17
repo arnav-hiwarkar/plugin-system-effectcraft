@@ -429,3 +429,5 @@ Use independent 2D layers without effects, auto-orientation, proxies, stretch or
 Open **Effect → Plugin Package…** with Proof Frame and a square-pixel composition. Choose a new local QOI file under your home directory. Approve one full-resolution CPU render of the current frame. Inspect the sampled thumbnail, dimensions, profile, byte count, digest and destination. **Write Reviewed QOI to New File** publishes those bytes only after a final live check. No project edit is made. Undo cannot remove a published file.
 
 Use sRGB output or unmanaged gamma 2.2, up to 16,777,216 pixels. Choose a trusted private directory on a supported local volume. Existing paths and unsupported storage are refused. The folder must remain under your control during the write.
+
+Proof Frame refuses a snapshot if required video or proxy frames cannot be decoded, including inside nested compositions. Relink missing media and review again. Ordinary playback can still show the remaining layers.

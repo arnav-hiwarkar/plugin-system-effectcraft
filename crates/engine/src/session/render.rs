@@ -14,7 +14,7 @@ impl Session {
     pub(crate) fn render_checked(&self, comp: ItemId, t: Tick, opts: RenderOpts) -> Result<Image> {
         self.renderer(opts)
             .comp_frame_checked(comp, t)
-            .map_err(|reason| EngineError::Other(format!("Frame at {:.3} s could not render an effect. {reason}", t.seconds())))
+            .map_err(|reason| EngineError::Other(format!("Frame at {:.3} s could not be rendered. {reason}", t.seconds())))
     }
 
     /// The renderer [`Session::render`] uses: the session's footage, expressions, layer cache and

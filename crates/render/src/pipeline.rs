@@ -189,6 +189,7 @@ impl<'a> Renderer<'a> {
             cache: None,
             movie_export: false,
             effect_refusal: None,
+            source_refusal: None,
             reviewed_effect: None,
             reads: None,
             profile: None,
@@ -630,11 +631,19 @@ impl<'a> Renderer<'a> {
         self.comp_frame_noting_gpu_loss(comp_id, t).0
     }
 
-    /// Render for a caller that must not publish a frame with a refused effect.
+    fn incomplete(&self, reason: &'static str) {
+        if let Some(report) = self.source_refusal {
+            let _ = report.set(reason);
+        }
+    }
+
+    /// Require decoded sources and successful effects throughout the composition.
+    /// Normal preview caches and resident GPU layers may contain transparent
+    /// fallbacks without a record of which inputs were unavailable.
     pub fn comp_frame_checked(&self, comp_id: ItemId, t: Tick) -> Result<Image, &'static str> {
         let local = std::sync::OnceLock::new();
         let report = self.effect_refusal.unwrap_or(&local);
-        let image = Renderer { effect_refusal: Some(report), ..*self }.comp_frame(comp_id, t);
+        let image = Renderer { effect_refusal: Some(report), source_refusal: Some(report), cache: None, accel: None, ..*self }.comp_frame(comp_id, t);
         match report.get() {
             Some(reason) => Err(*reason),
             None => Ok(image),
@@ -718,7 +727,10 @@ impl<'a> Renderer<'a> {
             let guarded = Renderer { effect_refusal: Some(&refusal), ..*self };
             return guarded.comp_frame_cpu(comp_id, t);
         }
-        let Some(comp) = self.project.comp(comp_id) else { return Image::new(1, 1) };
+        let Some(comp) = self.project.comp(comp_id) else {
+            self.incomplete("Missing composition.");
+            return Image::new(1, 1);
+        };
         let s = self.opts.scale;
         let (w, h) = frame_size(comp.width, comp.height, s);
         // Region of interest on a comp with 3D layers: render the frame and crop it. A region
@@ -753,6 +765,7 @@ impl<'a> Renderer<'a> {
         };
         let mut canvas = Image::new(w, h);
         if self.depth > 16 {
+            self.incomplete("Composition nesting limit exceeded.");
             return canvas;
         }
         let ctx = self.ctx(comp_id, comp, t);
@@ -1018,7 +1031,10 @@ impl<'a> Renderer<'a> {
         let s = self.opts.scale;
         match &layer.source {
             LayerSource::Solid { item } => {
-                let ItemKind::Solid(sol) = &self.project.item(*item)?.kind else { return None };
+                let Some(ItemKind::Solid(sol)) = self.project.item(*item).map(|it| &it.kind) else {
+                    self.incomplete("Missing solid source.");
+                    return None;
+                };
                 // One colour: a solid larger than MAX_SOLID_PIXELS is made at a lower scale (the
                 // buffer carries it) instead of allocating gigabytes for a uniform plane.
                 let (s, w, h) = solid_size(sol.width, sol.height, s);
@@ -1033,7 +1049,8 @@ impl<'a> Renderer<'a> {
                 Some(Buf { img: Image::filled(w, h, px), offset: [0.0; 2], scale: s })
             }
             LayerSource::Comp { item } => {
-                if self.project.comp_contains(*item, ctx.comp_id) {
+                if self.project.comp(*item).is_none() || self.project.comp_contains(*item, ctx.comp_id) {
+                    self.incomplete("Missing or recursive nested composition.");
                     return None;
                 }
                 // A composition proxy (a rendered still or movie) stands in for the comp. It is
@@ -1047,7 +1064,10 @@ impl<'a> Renderer<'a> {
                 if let Some(pf) = self.proxy_for(*item)
                     && let Some(nc) = self.project.comp(*item)
                 {
-                    let img = self.footage_frame(ctx, layer, *item, pf, lt, None)?;
+                    let Some(img) = self.footage_frame(ctx, layer, *item, pf, lt, None) else {
+                        self.incomplete("Cannot decode composition proxy.");
+                        return None;
+                    };
                     return Some(self.footage_buf(&img, pf, nc.width, nc.height, false));
                 }
                 // Essential Properties overrides render the nested comp with this instance's
@@ -1080,8 +1100,10 @@ impl<'a> Renderer<'a> {
             }
             LayerSource::Footage { item } => {
                 let item = ctx.media_item(layer, *item);
-                let it = self.project.item(item)?;
-                let ItemKind::Footage(f) = &it.kind else { return None };
+                let Some(ItemKind::Footage(f)) = self.project.item(item).map(|it| &it.kind) else {
+                    self.incomplete("Missing footage source.");
+                    return None;
+                };
                 if !f.has_video {
                     return None;
                 }
@@ -1100,7 +1122,10 @@ impl<'a> Renderer<'a> {
                 if quantized && let Some(buf) = self.footage_buf8(ctx, layer, item, self.proxy_for(item).unwrap_or(f), f, ctx.source_time(layer)) {
                     return Some(buf);
                 }
-                let (img, pf) = self.footage_picture_of(ctx, layer, item, f)?;
+                let Some((img, pf)) = self.footage_picture_of(ctx, layer, item, f) else {
+                    self.incomplete("Cannot decode required footage.");
+                    return None;
+                };
                 Some(self.footage_buf(&img, pf, f.width, f.height, quantized && Self::prequantized_footage(layer)))
             }
             // (the font files go to this render's log, which `ctx` may not carry: see
@@ -1428,6 +1453,7 @@ impl<'a> Renderer<'a> {
                     let _kept = self.keep(key, Arc::new(Buf { img: img.clone(), offset: [0.0; 2], scale: 1.0 }), &files);
                     return Some(Arc::new(img));
                 }
+                self.incomplete("Incomplete footage blend.");
             }
         }
         self.read(|| self.footage.frame_with(item, f, t, size, float)).map(|img| cineon_frame(img, f))
@@ -1467,9 +1493,13 @@ impl<'a> Renderer<'a> {
             let mut acc: Option<Image> = None;
             let mut total = 0.0;
             for (j, w) in frames {
-                let Some(img) = r.read(|| r.footage.frame_with(item, f, f.frame_rate.tick_of(j), size, float)).map(|a| cineon_frame(a, f)) else { continue };
+                let Some(img) = r.read(|| r.footage.frame_with(item, f, f.frame_rate.tick_of(j), size, float)).map(|a| cineon_frame(a, f)) else {
+                    self.incomplete("Incomplete footage blend.");
+                    continue;
+                };
                 let sum = acc.get_or_insert_with(|| Image::new(img.width, img.height));
                 if (sum.width, sum.height) != (img.width, img.height) {
+                    self.incomplete("Inconsistent footage sizes in blend.");
                     continue;
                 }
                 let wf = w as f32;
