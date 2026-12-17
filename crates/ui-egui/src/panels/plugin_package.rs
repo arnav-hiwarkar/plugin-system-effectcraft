@@ -804,7 +804,9 @@ fn settings(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut En
         let stable_id = ("effectcraft.plugin.controls", &on.offer.status.id, &on.offer.status.digest);
         let controls = on.offer.controls.as_slice();
         let values = on.look.custom.as_mut_slice();
-        if effectcraft_engine::commands::plugin_review::control_panel!(ui, stable_id, controls, values) {
+        if effectcraft_engine::commands::plugin_review::control_panel!(ui, stable_id, controls, values)
+            | effectcraft_engine::commands::plugin_review::preference_panel!(ui, &on.offer.status, controls, values)
+        {
             on.dirty = true;
             ctx.request_repaint();
         }
