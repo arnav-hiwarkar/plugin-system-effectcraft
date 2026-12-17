@@ -7,6 +7,7 @@ mod particles;
 pub mod picture;
 mod shake;
 mod surface;
+mod wipe;
 use super::{LayerTarget, PreviewTask, preview};
 use crate::Session;
 use craft_plugin_review::{
@@ -42,6 +43,9 @@ impl Scene {
     pub fn is_guides(&self) -> bool {
         matches!(self.offer.tool.command, Command::Guides(_))
     }
+    pub fn is_wipe(&self) -> bool {
+        matches!(self.offer.tool.command, Command::Wipe(_))
+    }
 
     pub fn is_picture(&self) -> bool {
         matches!(self.offer.tool.command, Command::Picture(_))
@@ -57,6 +61,9 @@ impl Scene {
         matches!(self.offer.tool.command, Command::Art { .. }) && self.transfer.is_none()
     }
     pub fn apply_label(&self) -> &'static str {
+        if self.is_wipe() {
+            return "Apply Smooth Wipe";
+        }
         if let Some(kind) = self.cue_kind() {
             return kind.label();
         }
@@ -107,12 +114,17 @@ pub struct Frame {
 pub struct Preview {
     ticket: Ticket,
     output: Option<Vec<u8>>,
+    images: Vec<wipe::Image>,
     project: Project,
     frames: Vec<Frame>,
     pub summary: String,
 }
 
 impl Preview {
+    pub fn wipe_image(&self, index: usize) -> Option<([usize; 2], &[u8])> {
+        self.images.get(index).map(|image| (image.size, image.rgba.as_slice()))
+    }
+
     pub fn frames(&self) -> &[Frame] {
         &self.frames
     }
@@ -163,6 +175,10 @@ impl Session {
         }
         if let Command::Surface(surface) = &offer.tool.command {
             let description = surface::describe(&target, surface)?;
+            return Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None });
+        }
+        if let Command::Wipe(settings) = &offer.tool.command {
+            let description = wipe::describe(&target, *settings)?;
             return Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None });
         }
         if let Command::Picture(settings) = &offer.tool.command {
@@ -366,7 +382,12 @@ impl Session {
         PreviewTask::start_interruptible(
             move |stop| {
                 let stopped = || ticket.is_cancelled() || stop.load(std::sync::atomic::Ordering::Acquire);
-                let (project, frames, summary, output) = if let Some(source) = &scene.cue {
+                let mut images = Vec::new();
+                let (project, frames, summary, output) = if let Command::Wipe(settings) = &scene.offer.tool.command {
+                    let staged = wipe::stage(&scene.target, *settings, &stopped)?;
+                    images = staged.images;
+                    (staged.project, staged.frames, staged.summary, None)
+                } else if let Some(source) = &scene.cue {
                     let (project, frames, summary) = cues::stage(&scene, source, &stopped)?;
                     (project, frames, summary, None)
                 } else if scene.transfer.is_some() {
@@ -381,7 +402,7 @@ impl Session {
                 if stopped() {
                     return Err("Cancelled.".into());
                 }
-                Ok(Preview { ticket, project, frames, summary, output })
+                Ok(Preview { ticket, project, frames, summary, output, images })
             },
             wake,
         )
@@ -405,7 +426,13 @@ impl Session {
                 "Append Add Masks"
             }
             None if matches!(p.scene.offer.tool.command, Command::Emitter(_)) => "Add Particle Layer",
-            None if p.scene.is_delivery() || p.scene.is_guides() || p.scene.is_shake() || p.scene.is_surface() || p.scene.cue.is_some() => {
+            None if p.scene.is_wipe()
+                || p.scene.is_delivery()
+                || p.scene.is_guides()
+                || p.scene.is_shake()
+                || p.scene.is_surface()
+                || p.scene.cue.is_some() =>
+            {
                 p.scene.apply_label()
             }
             None => "Bake Scene Keys",

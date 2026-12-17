@@ -14,6 +14,7 @@ pub(crate) struct Dialog {
     shown: Option<Preview>,
     bounds: egui::Rect,
     index: usize,
+    wipe: Option<(usize, egui::TextureHandle)>,
     error: Option<String>,
 }
 
@@ -36,6 +37,7 @@ impl Dialog {
             shown: None,
             bounds: egui::Rect::NOTHING,
             index: 0,
+            wipe: None,
             error: None,
         }
     }
@@ -49,6 +51,7 @@ impl Dialog {
                 p.cancel();
             }
             self.shown = None;
+            self.wipe = None;
             self.pending = None;
             self.picture = picture::State::default();
             self.scene = Err(e);
@@ -149,7 +152,15 @@ impl Dialog {
                 ui.add(egui::Slider::new(&mut self.index, 0..=preview.frames().len().saturating_sub(1)).text(tr("Preview sample")));
             }
             let frame = preview.frames().get(self.index);
-            if let Some(frame) = frame.filter(|_| scene.cue_kind().is_none()) {
+            if let (Some(frame), Some((size, rgba))) = (frame, preview.wipe_image(self.index)) {
+                if self.wipe.as_ref().map(|(index, _)| *index) != Some(self.index) {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(size, rgba);
+                    self.wipe = Some((self.index, ui.ctx().load_texture("wipe-preview", image, egui::TextureOptions::LINEAR)));
+                }
+                if let Some((_, texture)) = &self.wipe {
+                    ui.add(egui::Image::from_texture(texture).alt_text(frame.detail.clone()));
+                }
+            } else if let Some(frame) = frame.filter(|_| scene.cue_kind().is_none()) {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.), egui::Sense::hover());
                 let scale = ((rect.width() - 12.) / self.bounds.width().max(1.)).min((rect.height() - 12.) / self.bounds.height().max(1.));
                 let color = ui.visuals().text_color();
@@ -190,7 +201,9 @@ impl Dialog {
                 *act = Some(Act::Apply);
             }
         } else {
-            let label = if scene.is_delivery() {
+            let label = if scene.is_wipe() {
+                "Preview Wipe"
+            } else if scene.is_delivery() {
                 "Preview Queue Settings"
             } else if scene.is_guides() {
                 "Preview Guides"

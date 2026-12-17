@@ -66,6 +66,7 @@ pub mod roto;
 mod sim;
 mod sim2;
 mod sim3;
+mod smooth_wipe;
 mod stylize2;
 mod stylize3;
 mod textfx;
@@ -762,6 +763,7 @@ pub fn registry() -> &'static [EffectSpec] {
     R.get_or_init(|| {
         let mut v = Vec::new();
         v.extend(misc::specs());
+        v.push(smooth_wipe::spec());
         v.extend(color_fx::specs());
         v.extend(generate::specs());
         v.extend(distort::specs());
@@ -831,9 +833,9 @@ pub fn find(id: &str) -> Option<&'static EffectSpec> {
 }
 
 /// Effects that come from a plugin package: a new one is added only after the user enables the
-/// package for one layer, never from menus, search, presets or `effect.apply`.
+/// package for the reviewed selection, never from menus, search, presets or `effect.apply`.
 pub fn needs_consent(id: &str) -> bool {
-    id == beacon::ID || id == drift::ID || id == optics::ID
+    id == beacon::ID || id == drift::ID || id == optics::ID || id == smooth_wipe::ID
 }
 
 /// Every effect menus, search and `effect.apply` offer: the built-ins ([`registry`]) without

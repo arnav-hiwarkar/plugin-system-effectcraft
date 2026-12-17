@@ -45,7 +45,7 @@ fn proposal(s: &Session, blur: bool) -> (Permission, Preview) {
     let p = if blur { s.enable_shake_with_blur_change(&scene) } else { s.enable_scene(&scene) }.unwrap();
     let ticket = p.grant.begin(&s.plugin_review, &scene.target).unwrap();
     let (project, frames, summary) = super::super::stage(&scene.target, &scene.offer.tool.command, p.change_blur, &|| false).unwrap();
-    (p, Preview { ticket, project, frames, summary, output: None })
+    (p, Preview { ticket, project, frames, summary, images: vec![], output: None })
 }
 
 #[test]

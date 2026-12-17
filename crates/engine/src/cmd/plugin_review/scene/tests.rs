@@ -27,7 +27,7 @@ fn proposal(s: &Session) -> (Permission, Preview) {
     let p = s.enable_scene(&scene).unwrap();
     let ticket = p.grant.begin(&s.plugin_review, &scene.target).unwrap();
     let (project, frames, summary) = stage(&scene.target, &scene.offer.tool.command, false, &|| false).unwrap();
-    (p, Preview { ticket, project, frames, summary, output: None })
+    (p, Preview { ticket, project, frames, summary, images: vec![], output: None })
 }
 
 #[test]
@@ -137,7 +137,7 @@ fn transfer(s: &Session, path: &std::path::Path, export: bool) -> (Permission, P
     let p = s.enable_scene(&scene).unwrap();
     let ticket = p.grant.begin(&s.plugin_review, &scene.target).unwrap();
     let (project, frames, summary, output) = art::stage(&scene, &|| false).unwrap();
-    (p, Preview { ticket, project, frames, summary, output })
+    (p, Preview { ticket, project, frames, summary, images: vec![], output })
 }
 
 #[test]
@@ -196,7 +196,7 @@ fn native_emitter_scrubs_through_coincident_events_after_reopen() {
     assert_eq!(frames[59].particles.len(), 2);
     assert_eq!(frames[60].particles.len(), 1);
     assert!(frames[120].particles.is_empty());
-    let preview = Preview { ticket, project, frames, summary, output: None };
+    let preview = Preview { ticket, project, frames, summary, images: vec![], output: None };
     s.apply_scene(permission, preview).unwrap();
     let reopened = Project::from_json(&s.project.to_file_json().unwrap()).unwrap();
     let cid = scene.target.comp;

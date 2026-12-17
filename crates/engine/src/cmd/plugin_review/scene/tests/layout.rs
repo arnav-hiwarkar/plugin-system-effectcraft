@@ -121,7 +121,7 @@ fn guide_preview_skips_percent_duplicate_and_undo_preserves_original() {
     assert!(guides[1..].iter().all(|g| !g.percent));
     assert_eq!(guides.iter().filter(|g| g.vertical && g.px(128, 128) == 64.).count(), 1);
     let scene = s.scene_offer().unwrap();
-    assert!(stage(&scene.target, &scene.offer.tool.command, &|| false).is_err());
+    assert!(stage(&scene.target, &scene.offer.tool.command, false, &|| false).is_err());
     assert!(s.undo());
     assert_eq!(s.active_comp(), before.comp(id));
 }
