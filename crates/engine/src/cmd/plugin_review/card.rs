@@ -1,7 +1,6 @@
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex};
 
-use craft_plugin_review::card::CardGrant;
+use craft_plugin_review::card::{CardGrant, CardRequest};
 pub use craft_plugin_review::card::{CardOffer, Values};
 use effectcraft_project::{
     GroupKind, ItemId, LayerSource, Project, Property, Uid, Value,
@@ -40,7 +39,6 @@ pub struct Permission {
     binding: Binding,
     grant: CardGrant<Binding>,
     digest: String,
-    latest: Mutex<Option<Arc<()>>>,
 }
 
 impl Permission {
@@ -50,8 +48,7 @@ impl Permission {
 }
 
 pub struct Preview {
-    key: Arc<()>,
-    values: Values,
+    request: CardRequest,
     pub size: [usize; 2],
     pub pixels: Vec<u8>,
 }
@@ -161,7 +158,7 @@ impl Session {
         }
         let binding = Binding { instance: current, headline, badge };
         let grant = self.plugin_review.enable_card(offer, binding.clone())?;
-        Ok(Permission { binding, grant, digest: offer.status.digest.clone(), latest: Mutex::new(None) })
+        Ok(Permission { binding, grant, digest: offer.status.digest.clone() })
     }
 
     fn current_card(&self, permission: &Permission) -> Result<Binding, String> {
@@ -191,10 +188,9 @@ impl Session {
         wake: impl FnOnce() + Send + 'static,
     ) -> Result<PreviewTask<Preview>, String> {
         // Supersede even identical requests and even if validation or the render fails.
-        let key = Arc::new(());
-        *permission.latest.lock().map_err(|_| "Card review interrupted.")? = Some(key.clone());
+        permission.grant.invalidate_preview();
         let binding = self.current_card(permission)?;
-        let values = permission.grant.propose(&self.plugin_review, &binding, values)?;
+        let card = permission.grant.begin_preview(&self.plugin_review, &binding, values)?;
         let cancelled = permission.grant.cancellation();
         let footage = self.review_footage();
         let expr = self.expr.clone();
@@ -206,8 +202,8 @@ impl Session {
             &permission.digest,
             move |stop| {
                 let request = cancelled.for_request(stop.clone())?;
-                let (_, project) = binding.stage(&values)?;
-                if request.is_cancelled() {
+                let (_, project) = binding.stage(card.values())?;
+                if request.is_cancelled() || card.is_cancelled() {
                     return Err("Preview cancelled.".into());
                 }
                 let input = CancellableFootage { inner: footage.as_ref(), cancel: stop };
@@ -215,23 +211,23 @@ impl Session {
                 renderer.expr = expr.as_deref();
                 let target = &binding.instance.target;
                 let image = renderer.comp_frame_checked(target.comp, target.time)?;
-                if request.is_cancelled() {
+                if request.is_cancelled() || card.is_cancelled() {
                     return Err("Preview cancelled.".into());
                 }
-                Ok(Preview { key, values, size: [image.width as usize, image.height as usize], pixels: image.to_rgba8_over(background) })
+                Ok(Preview { request: card, size: [image.width as usize, image.height as usize], pixels: image.to_rgba8_over(background) })
             },
             wake,
         )
     }
 
     pub fn apply_card_instance(&mut self, permission: Permission, preview: Preview) -> Result<(), String> {
-        if !permission.latest.lock().map_err(|_| "Card review interrupted.")?.as_ref().is_some_and(|key| Arc::ptr_eq(key, &preview.key)) {
+        if preview.request.is_cancelled() {
             return Err("Preview the current instance again.".into());
         }
         let binding = self.current_card(&permission)?;
-        let (edit, _) = binding.stage(&preview.values)?;
+        let (edit, _) = binding.stage(preview.request.values())?;
         let current = self.current_card(&permission)?;
-        permission.grant.finish_preview(&self.plugin_review, &current, &preview.values)?;
+        permission.grant.finish_request(&self.plugin_review, &current, &preview.request)?;
         self.edit("Fill Card Instance", None, |project, _| {
             *project = edit;
             Ok(())

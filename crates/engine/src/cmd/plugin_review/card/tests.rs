@@ -2,6 +2,7 @@ use super::*;
 use craft_plugin_review::card::Card;
 use effectcraft_project::LayerId;
 use serde_json::json;
+use std::sync::Arc;
 
 fn fixture(link: bool) -> (Session, ItemId, LayerId) {
     let mut session = Session::default();
@@ -199,7 +200,7 @@ fn identical_or_failed_replacement_retires_the_previous_frame() {
             // Failure before proposing values must also supersede the old result.
             let saved = s.state.selected_layers.clone();
             s.state.selected_layers.clear();
-            assert!(s.preview_card_instance(&p, &old.values, || {}).is_err());
+            assert!(s.preview_card_instance(&p, old.request.values(), || {}).is_err());
             s.state.selected_layers = saved;
         } else {
             let _replacement = render(&s, &p);
