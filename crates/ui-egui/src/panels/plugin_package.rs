@@ -113,9 +113,8 @@ pub(crate) struct Enabled {
 /// Dropping it stops the render.
 struct Job {
     task: PreviewTask<Shot>,
-    /// Raised when the render is no longer wanted; it then stops at its next stage and its
-    /// result is dropped.
-    stop: Arc<AtomicBool>,
+    // A superseded result is silent. A deadline must still reach the artist.
+    superseded: bool,
     /// The [`LayerLook::preview_frame`] it renders.
     key: Option<u32>,
     original: bool,
@@ -148,10 +147,8 @@ impl Job {
         original: bool,
         background: [f32; 3],
     ) -> Result<Self, String> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker = stop.clone();
-        let task = PreviewTask::start(
-            move || {
+        let task = PreviewTask::start_interruptible(
+            move |worker| {
                 let frame = work(worker.clone())?;
                 if worker.load(Ordering::Acquire) {
                     return Err("Preview cancelled.".into());
@@ -160,27 +157,13 @@ impl Job {
             },
             wake,
         )?;
-        Ok(Job { task, stop, key, original })
+        Ok(Job { task, superseded: false, key, original })
     }
 
     /// Whether the dialog no longer wants this frame: the controls changed after a package
     /// frame started, or another frame is inspected.
     fn obsolete(&self, on: &Enabled) -> bool {
         on.stage.frame_key(self.key) != on.stage.frame_key(on.look.preview_frame) || if self.original { on.stage.tool != view::Tool::Compare } else { on.dirty }
-    }
-
-    fn stop(&self) {
-        self.stop.store(true, Ordering::Release);
-    }
-
-    fn stopped(&self) -> bool {
-        self.stop.load(Ordering::Acquire)
-    }
-}
-
-impl Drop for Job {
-    fn drop(&mut self) {
-        self.stop();
     }
 }
 
@@ -1268,12 +1251,15 @@ fn apply(app: &mut EffectcraftApp) {
 }
 
 fn refresh(app: &mut EffectcraftApp, ctx: &egui::Context, on: &mut Enabled) {
+    if on.pending.as_ref().is_some_and(|job| !job.superseded && job.obsolete(on))
+        && let Some(job) = &mut on.pending
+    {
+        job.superseded = true;
+        job.task.interrupt();
+    }
     if let Some(job) = &on.pending {
-        if job.obsolete(on) {
-            job.stop();
-        }
         let Some(result) = job.task.poll() else { return };
-        let (key, original, stopped) = (job.key, job.original, job.stopped());
+        let (key, original, stopped) = (job.key, job.original, job.superseded);
         on.pending = None;
         ctx.request_repaint();
         let texture = |name: &str, pixels: egui::ColorImage, previous: Option<egui::TextureHandle>| {
