@@ -644,7 +644,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
         return;
     };
     if let Flow::Offered { offer, .. } = &flow
-        && !app.session.plugin_review_status().is_some_and(|status| status.digest == offer.status.digest)
+        && !offer.is_current(&app.session.plugin_review)
     {
         flow = Flow::Choose { error: Some(tr("The package changed. Choose a package to review again.").to_string()) };
     }

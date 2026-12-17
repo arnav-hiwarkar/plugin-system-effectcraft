@@ -267,3 +267,15 @@ fn stretched_reflected_source_maps_controls_once_and_preserves_open_handles() {
     assert_eq!(exported[0].knots[0].tangents(), [[-4., -2.], [2., 4.]]);
     assert_eq!(exported[0].knots[1].tangents()[1], [-8., 1.]);
 }
+
+#[test]
+fn identical_scene_replacement_requires_new_review_before_enable() {
+    let mut s = fixture(Command::Rig(rig::Rig::default()));
+    let old = s.scene_offer().unwrap();
+    let bytes = old.offer.tool.pack().unwrap();
+    s.plugin_review_import(&bytes).unwrap();
+    assert!(s.check_scene(&old, None).is_err());
+    assert!(s.enable_scene(&old).is_err());
+    let current = s.scene_offer().unwrap();
+    assert!(s.check_scene(&current, None).is_ok());
+}

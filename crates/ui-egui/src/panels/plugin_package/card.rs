@@ -36,7 +36,7 @@ impl Dialog {
         ui.strong(format!("{} · {} · {a}.{b}.{c}", card.title, card.id));
         ui.label(format!("{} · {}", tr("Digest"), self.offer.status.digest));
         if let Ok(instance) = &self.instance {
-            let live = app.session.plugin_review.card_offer().is_ok_and(|offer| offer.status.digest == self.offer.status.digest);
+            let live = self.offer.is_current(&app.session.plugin_review);
             let stale = if !live || (self.permission.is_none() && !app.session.card_target_matches(instance)) {
                 Some(tr("The package or selection changed. Review again.").to_string())
             } else {

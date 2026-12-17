@@ -248,7 +248,7 @@ impl Session {
         let current = self.scene_target()?;
         if matches!(scene.offer.tool.command, Command::Art { .. } | Command::Emitter(_)) && scene.vertices != self.state.selected_vertices
             || current != scene.target
-            || !self.plugin_review_status().is_some_and(|s| s.digest == scene.offer.status.digest)
+            || !scene.offer.is_current(&self.plugin_review)
         {
             return Err("Selection, project, playhead or package changed. Review again.".into());
         }
