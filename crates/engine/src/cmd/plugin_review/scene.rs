@@ -3,6 +3,7 @@ mod cues;
 pub use cues::CueKind;
 mod particles;
 pub mod picture;
+mod shake;
 mod surface;
 use super::{LayerTarget, PreviewTask, preview};
 use crate::Session;
@@ -25,6 +26,10 @@ pub struct Scene {
 }
 
 impl Scene {
+    pub fn is_shake(&self) -> bool {
+        matches!(self.offer.tool.command, Command::Shake(_))
+    }
+
     pub fn is_surface(&self) -> bool {
         matches!(self.offer.tool.command, Command::Surface(_))
     }
@@ -46,6 +51,9 @@ impl Scene {
         if let Some(kind) = self.cue_kind() {
             return kind.label();
         }
+        if self.is_shake() {
+            return "Apply Shake";
+        }
         if self.is_surface() {
             return "Add Surface Mesh";
         }
@@ -60,10 +68,15 @@ impl Scene {
 
 pub struct Permission {
     grant: ToolGrant<LayerTarget>,
+    change_blur: bool,
     scene: Scene,
 }
 
 impl Permission {
+    pub fn changes_blur(&self) -> bool {
+        self.change_blur
+    }
+
     pub fn cancel(&self) {
         self.grant.cancel();
     }
@@ -119,6 +132,10 @@ impl Session {
         }
         if comp.pixel_aspect != 1.0 {
             return Err("Choose a square-pixel composition.".into());
+        }
+        if let Command::Shake(shake) = &offer.tool.command {
+            let description = shake::describe(&target, shake)?;
+            return Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None });
         }
         if let Command::Surface(surface) = &offer.tool.command {
             let description = surface::describe(&target, surface)?;
@@ -302,13 +319,23 @@ impl Session {
             return Err("Choose and enable the tool from the desktop.".into());
         }
         let grant = self.plugin_review.enable_tool(&scene.offer, scene.target.clone())?;
-        Ok(Permission { grant, scene: scene.clone() })
+        Ok(Permission { grant, scene: scene.clone(), change_blur: false })
+    }
+
+    pub fn enable_shake_with_blur_change(&self, scene: &Scene) -> Result<Permission, String> {
+        if !scene.is_shake() {
+            return Err("Choose a shake package first.".into());
+        }
+        let mut permission = self.enable_scene(scene)?;
+        permission.change_blur = true;
+        Ok(permission)
     }
 
     pub fn preview_scene(&self, p: &Permission, wake: impl FnOnce() + Send + 'static) -> Result<PreviewTask<Preview>, String> {
         self.check_scene(&p.scene, Some(p))?;
         let ticket = p.grant.begin(&self.plugin_review, &self.scene_target()?)?;
         let scene = p.scene.clone();
+        let change_blur = p.change_blur;
         PreviewTask::start_interruptible(
             move |stop| {
                 let stopped = || ticket.is_cancelled() || stop.load(std::sync::atomic::Ordering::Acquire);
@@ -321,7 +348,7 @@ impl Session {
                     let (project, frames, summary) = particles::stage(&scene, e, &stopped)?;
                     (project, frames, summary, None)
                 } else {
-                    let (project, frames, summary) = stage(&scene.target, &scene.offer.tool.command, &stopped)?;
+                    let (project, frames, summary) = stage(&scene.target, &scene.offer.tool.command, change_blur, &stopped)?;
                     (project, frames, summary, None)
                 };
                 if stopped() {
@@ -351,7 +378,7 @@ impl Session {
                 "Append Add Masks"
             }
             None if matches!(p.scene.offer.tool.command, Command::Emitter(_)) => "Add Particle Layer",
-            None if p.scene.is_surface() || p.scene.cue.is_some() => p.scene.apply_label(),
+            None if p.scene.is_shake() || p.scene.is_surface() || p.scene.cue.is_some() => p.scene.apply_label(),
             None => "Bake Scene Keys",
         };
         self.edit(label, None, |project, _| {
@@ -442,11 +469,14 @@ fn write(project: &mut Project, t: &LayerTarget, i: usize, at: Tick, position: O
     Ok(())
 }
 
-fn stage(t: &LayerTarget, command: &Command, stopped: &dyn Fn() -> bool) -> Result<(Project, Vec<Frame>, String), String> {
+fn stage(t: &LayerTarget, command: &Command, change_blur: bool, stopped: &dyn Fn() -> bool) -> Result<(Project, Vec<Frame>, String), String> {
     if stopped() {
         return Err("Cancelled.".into());
     }
     let comp = t.project.comp(t.comp).ok_or("Missing composition.")?;
+    if let Command::Shake(shake) = command {
+        return shake::stage(t, shake, change_blur, stopped);
+    }
     if let Command::Surface(surface) = command {
         return surface::stage(t, surface, stopped);
     }

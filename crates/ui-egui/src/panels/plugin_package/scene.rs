@@ -84,7 +84,9 @@ impl Dialog {
             return None;
         }
         if self.permission.is_none() {
-            let label = if scene.is_surface() {
+            let label = if scene.is_shake() {
+                "Enable Shake Keys Only"
+            } else if scene.is_surface() {
                 "Enable for This Composition"
             } else if scene.cue_kind().is_some() {
                 "Enable for This File and Composition"
@@ -93,8 +95,15 @@ impl Dialog {
             };
             let enable = ui.button(tr(label));
             app.auto.add("dialog.pluginPackage.scene.enable", enable.rect, label);
-            if enable.clicked() && !blocked(app) {
-                match app.session.enable_scene(scene) {
+            let change_blur = scene.is_shake() && {
+                let label = "Enable Shake Keys and Blur Change";
+                let blur = ui.button(tr(label));
+                app.auto.add("dialog.pluginPackage.scene.enableBlur", blur.rect, label);
+                blur.clicked()
+            };
+            if (enable.clicked() || change_blur) && !blocked(app) {
+                let result = if change_blur { app.session.enable_shake_with_blur_change(scene) } else { app.session.enable_scene(scene) };
+                match result {
                     Ok(p) => {
                         self.permission = Some(p);
                         self.error = None;
@@ -107,7 +116,9 @@ impl Dialog {
             }
             return self.error.clone();
         }
-        ui.strong(tr(if scene.is_surface() {
+        ui.strong(tr(if scene.is_shake() {
+            if self.permission.as_ref()?.changes_blur() { "Enabled for shake keys and the displayed blur change" } else { "Enabled for shake keys only" }
+        } else if scene.is_surface() {
             "Enabled for this composition"
         } else if scene.cue_kind().is_some() {
             "Enabled for this file and composition"

@@ -25,7 +25,7 @@ fn proposal(s: &Session) -> (Permission, Preview) {
     let scene = s.scene_offer().unwrap();
     let p = s.enable_scene(&scene).unwrap();
     let ticket = p.grant.begin(&s.plugin_review, &scene.target).unwrap();
-    let (project, frames, summary) = stage(&scene.target, &scene.offer.tool.command, &|| false).unwrap();
+    let (project, frames, summary) = stage(&scene.target, &scene.offer.tool.command, false, &|| false).unwrap();
     (p, Preview { ticket, project, frames, summary, output: None })
 }
 
@@ -92,7 +92,7 @@ fn reject_alias_parent_and_collapsed_rest() {
     c.layer_mut(ids[3]).unwrap().parent = None;
     c.layer_mut(ids[1]).unwrap().props.prop_mut("transform/position").unwrap().value = Value::Vec3([20., 40., 0.]);
     let scene = s.scene_offer().unwrap();
-    assert!(stage(&scene.target, &scene.offer.tool.command, &|| false).is_err());
+    assert!(stage(&scene.target, &scene.offer.tool.command, false, &|| false).is_err());
 }
 
 #[test]
