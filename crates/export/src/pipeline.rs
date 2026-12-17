@@ -666,6 +666,7 @@ impl<'a> Cx<'a> {
         r.expr = self.job.expr;
         r.accel = self.job.accel;
         r.cache = Some(self.caches.of(on));
+        r.movie_export = self.job.output.format.is_movie();
         r.effect_refusal = Some(&self.effect_refusal);
         r
     }

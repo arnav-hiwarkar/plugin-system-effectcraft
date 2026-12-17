@@ -2709,6 +2709,46 @@ fn optical_bloom_keeps_sparse_signed_and_translucent_frames_resident() {
 }
 
 #[test]
+fn optical_movie_export_matches_cached_frames_without_retaining_video_inputs() {
+    struct Moving;
+    impl FootageSource for Moving {
+        fn frame(&self, _: ItemId, f: &Footage, t: Tick) -> Option<Arc<Image>> {
+            Some(Arc::new(pattern((t.seconds() * 30.).round() as u32, f.width, f.height)))
+        }
+    }
+    let Some(g) = gpu() else { return };
+    let mut s = Scene::new(BitDepth::Bpc8);
+    s.p.settings.working_space = Some(ColorSpace::Srgb);
+    s.p.settings.linearize = true;
+    let mut layer = s.footage(70, 44);
+    let LayerSource::Footage { item } = &layer.source else { panic!("expected footage") };
+    let ItemKind::Footage(f) = &mut s.p.item_mut(*item).unwrap().kind else { panic!("expected footage") };
+    f.kind = FootageKind::Video;
+    f.duration = s.comp.duration;
+    let recipe = r#"{"plan":{"version":3,"passes":[{"Bloom":{"radius":7,"threshold":0.12,"knee":0.09,"gain":1.1,"tint":[1.0,0.8,0.5]}}]},"contrast":1.0,"saturation":1.0,"strength":1.0}"#;
+    s.effect(&mut layer, effectcraft_effects::optics::ID, &[("mix", n(100.)), ("stack", Value::Str(recipe.into()))]);
+    s.push(layer);
+    let cached = effectcraft_render::cache::LayerCache::default();
+    let streamed = effectcraft_render::cache::LayerCache::default();
+    let mut r = Renderer::new(&s.p, &Moving, RenderOpts { backend: Backend::Gpu, ..opts() });
+    r.accel = Some(g);
+    let mut previous = None;
+    for k in 0..4 {
+        let t = Tick::from_seconds_f64(k as f64 / 30.);
+        r.cache = Some(&cached);
+        r.movie_export = false;
+        let reference = g.render(&r, s.cid, t).unwrap();
+        r.cache = Some(&streamed);
+        r.movie_export = true;
+        assert_eq!(g.render(&r, s.cid, t).unwrap().data, reference.data);
+        assert_ne!(previous.as_ref(), Some(&reference.data));
+        previous = Some(reference.data);
+    }
+    assert!(cached.stats().entries > 1);
+    assert_eq!(streamed.stats().bytes, 0);
+}
+
+#[test]
 fn optical_linear_layers_keep_device_input_between_stacks() {
     let Some(g) = gpu() else { return };
     let stack =

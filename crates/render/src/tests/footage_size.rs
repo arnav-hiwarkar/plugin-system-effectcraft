@@ -63,6 +63,29 @@ fn project(depth: BitDepth, invert_alpha: bool) -> (Project, ItemId) {
 }
 
 #[test]
+fn movie_export_releases_owned_video_inputs_but_keeps_temporal_reads() {
+    let (p, cid) = project(BitDepth::Bpc8, false);
+    let comp = p.comp(cid).unwrap();
+    let layer = &comp.layers[0];
+    let cache = crate::LayerCache::default();
+    let clip = Clip { sizes: None };
+    let mut r = Renderer::new(&p, &clip, RenderOpts::default());
+    r.cache = Some(&cache);
+    r.movie_export = true;
+    for k in 0..8 {
+        let ctx = crate::EvalCtx::new(&p, cid, comp, Tick::from_seconds_f64(k as f64 / 30.));
+        let owned = r.owned_effect_input(&ctx, layer).unwrap();
+        assert!(!owned.img.is_empty());
+        assert_eq!(cache.stats().bytes, 0);
+    }
+    let ctx = crate::EvalCtx::new(&p, cid, comp, Tick::ZERO);
+    let first = r.layer_input(&ctx, layer, 0).unwrap();
+    let again = r.layer_input(&ctx, layer, 0).unwrap();
+    assert!(Arc::ptr_eq(&first, &again));
+    assert_eq!(first.img, r.owned_effect_input(&ctx, layer).unwrap().img);
+}
+
+#[test]
 fn reduced_renders_take_footage_resampled_by_the_source() {
     for depth in [BitDepth::Bpc8, BitDepth::Bpc32] {
         let (p, cid) = project(depth, false);

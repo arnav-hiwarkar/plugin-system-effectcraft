@@ -187,6 +187,7 @@ impl<'a> Renderer<'a> {
             expr: None,
             opts,
             cache: None,
+            movie_export: false,
             effect_refusal: None,
             reviewed_effect: None,
             reads: None,
@@ -1736,6 +1737,18 @@ impl<'a> Renderer<'a> {
     pub fn layer_input(&self, ctx: &EvalCtx, layer: &Layer, effects: usize) -> Option<Arc<Buf>> {
         // The Layer panel, analysis tools and effect inputs read the whole layer, not the viewport.
         Renderer { whole_raster: true, ..*self }.whole_layer_input(ctx, layer, effects)
+    }
+
+    pub fn owned_effect_input(&self, ctx: &EvalCtx, layer: &Layer) -> Option<Buf> {
+        let mut source = Renderer { whole_raster: true, ..*self };
+        if self.movie_export
+            && let LayerSource::Footage { item } = &layer.source
+            && let Some(ItemKind::Footage(f)) = self.project.item(ctx.media_item(layer, *item)).map(|it| &it.kind)
+            && f.kind == FootageKind::Video
+        {
+            source.cache = None;
+        }
+        source.whole_layer_input(ctx, layer, 0).map(Arc::unwrap_or_clone)
     }
 
     /// The layer cache key [`Self::whole_layer_input`] keeps its buffer under, `None` when the

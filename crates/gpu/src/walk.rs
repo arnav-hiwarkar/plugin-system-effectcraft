@@ -387,20 +387,22 @@ fn draw_resident_fx(e: &mut Enc, r: &Renderer, ctx: &EvalCtx, layer: &Layer, can
             let Some(src) = e.g.upload_picture(&p.img, p.conversion) else { return Some(None) };
             crate::effects::GpuFx::new(e, src, p.effect_offset, p.scale, pipe.levels)
         }
+    } else if optical_first {
+        let input = r.owned_effect_input(ctx, layer)?;
+        if input.img.is_empty() {
+            return Some(Some(()));
+        }
+        if !e.g.fits(input.img.width, input.img.height) {
+            return Some(None);
+        }
+        crate::effects::GpuFx::from_host(e, input, pipe.levels)
     } else {
         let input = r.layer_input(ctx, layer, 0)?;
         if input.img.is_empty() {
             return Some(Some(()));
         }
-        if optical_first {
-            if !e.g.fits(input.img.width, input.img.height) {
-                return Some(None);
-            }
-            crate::effects::GpuFx::from_host(e, Arc::unwrap_or_clone(input), pipe.levels)
-        } else {
-            let Some(src) = e.g.upload_buf(&input) else { return Some(None) };
-            crate::effects::GpuFx::new(e, src, input.offset, input.scale, pipe.levels)
-        }
+        let Some(src) = e.g.upload_buf(&input) else { return Some(None) };
+        crate::effects::GpuFx::new(e, src, input.offset, input.scale, pipe.levels)
     };
     if isolated {
         fx.require_resident();

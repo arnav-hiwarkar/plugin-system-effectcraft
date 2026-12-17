@@ -84,6 +84,7 @@ pub struct Renderer<'a> {
     pub opts: RenderOpts,
     /// Processed-layer cache shared across frames (see [`cache`]). `None` renders everything.
     pub cache: Option<&'a LayerCache>,
+    pub movie_export: bool,
     pub reviewed_effect: Option<ReviewedEffect<'a>>,
     pub effect_refusal: Option<&'a std::sync::OnceLock<&'static str>>,
     /// Where the source files this render reads are noted (see [`reads`]): the frame's own,
