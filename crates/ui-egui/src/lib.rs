@@ -507,6 +507,7 @@ pub struct EffectcraftApp {
     pub(crate) plugin_project_epoch: u64,
     pub(crate) plugin_package: Option<panels::plugin_package::Flow>,
     pub(crate) plugin_library: effectcraft_engine::commands::plugin_review::library::Library,
+    pub(crate) saved_plugins: Option<effectcraft_engine::commands::plugin_review::scene::saved::Inventory>,
     pub integrated_titlebar: bool,
     /// Audio preview while playing (audio clock drives playback).
     pub audio: Option<audio::AudioPlayback>,

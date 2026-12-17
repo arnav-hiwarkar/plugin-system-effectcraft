@@ -9,6 +9,7 @@ use effectcraft_engine::commands::plugin_review::{
 };
 
 pub(crate) struct Dialog {
+    pub(super) saved_row: Option<(usize, std::path::PathBuf)>,
     beats: beats::Controls,
     particles: particles::Controls,
     picture: picture::State,
@@ -42,6 +43,7 @@ impl Drop for Dialog {
 impl Dialog {
     pub(super) fn new(title: String, scene: Result<Scene, String>) -> Self {
         Self {
+            saved_row: None,
             beats: beats::Controls::default(),
             particles: particles::Controls::default(),
             picture: picture::State::default(),
@@ -259,7 +261,12 @@ impl Dialog {
                 blur.clicked()
             };
             if (enable.clicked() || change_blur) && !blocked(app) {
-                let result = if let Some(motion) = self.particles.motion.filter(|_| emitter.is_some()) {
+                let result = if let Some((index, path)) = &self.saved_row {
+                    app.saved_plugins
+                        .as_ref()
+                        .ok_or_else(|| tr("Inspect saved results again.").to_owned())
+                        .and_then(|inventory| inventory.enable(*index, path, &app.session, app.plugin_library.report(), scene))
+                } else if let Some(motion) = self.particles.motion.filter(|_| emitter.is_some()) {
                     app.session.enable_particles(scene, motion)
                 } else if change_blur {
                     app.session.enable_shake_with_blur_change(scene)

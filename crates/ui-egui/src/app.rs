@@ -128,6 +128,7 @@ impl EffectcraftApp {
             dialog_state: Default::default(),
             plugin_package: None,
             plugin_library: Default::default(),
+            saved_plugins: None,
             integrated_titlebar: false,
             audio: None,
             scrub: None,

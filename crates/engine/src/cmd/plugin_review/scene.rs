@@ -17,6 +17,7 @@ mod reveal;
 mod shake;
 mod surface;
 pub use surface::Surface;
+pub use surface::saved;
 mod wipe;
 use super::{LayerTarget, PreviewTask, preview};
 use crate::Session;

@@ -81,6 +81,8 @@ fn copies_locks_changed_packages_and_manual_vertices_are_never_replaced() {
     layers.push(copy);
     s.state.selected_layers = vec![copy_id];
     assert!(s.scene_offer().is_err());
+    let inventory = saved::Inventory::inspect(&s).unwrap();
+    assert!(matches!(inventory.state(1, &s, None), saved::State::Note(note) if note.contains("original")));
     s.state.selected_layers = vec![id, copy_id];
     assert!(s.scene_offer().is_err());
     s.state.selected_layers = vec![id];
@@ -96,6 +98,8 @@ fn copies_locks_changed_packages_and_manual_vertices_are_never_replaced() {
     changed.set_surface_recipe(geometry.surface_recipe().unwrap().into()).unwrap();
     *geometry = changed.into();
     assert!(s.scene_offer().is_err());
+    let inventory = saved::Inventory::inspect(&s).unwrap();
+    assert!(matches!(inventory.state(0, &s, None), saved::State::Note(note) if note.contains("Changed geometry")));
 }
 
 #[test]
@@ -143,4 +147,71 @@ fn missing_oversized_and_future_hints_leave_the_native_mesh_readable() {
         Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().layers[0].source = LayerSource::Mesh { geometry: mesh.into() };
         assert!(s.scene_offer().is_err());
     }
+}
+
+#[test]
+fn saved_review_needs_a_current_layer_and_original_file_at_consent() {
+    use craft_plugin_review::library::Catalog;
+    use saved::{Inventory, State};
+    let (mut s, mut tool) = created();
+    s.plugin_review_clear();
+    s.project = Arc::new(Project::from_json(&s.project.to_file_json().unwrap()).unwrap());
+    let before = s.project.clone();
+    let selected = s.state.selected_layers.clone();
+    let inventory = Inventory::inspect(&s).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("surface.craftplugin");
+    let scan = || Catalog::scan(dir.path(), || false).unwrap();
+    assert!(matches!(inventory.state(0, &s, Some(&scan())), State::Note(note) if note.contains("Missing")));
+    let original = tool.pack().unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let catalog = scan();
+    tool.command = Command::Surface(ribbon(0.5));
+    let changed = tool.pack().unwrap();
+    std::fs::write(&path, &changed).unwrap();
+    assert!(matches!(inventory.state(0, &s, Some(&scan())), State::Note(note) if note.contains("Changed")));
+    std::fs::write(dir.path().join("original.craftplugin"), &original).unwrap();
+    assert!(matches!(inventory.state(0, &s, Some(&scan())), State::Note(note) if note.contains("Ambiguous")));
+    assert_eq!(selected, s.state.selected_layers);
+    assert!(s.plugin_review_status().is_none());
+    s.state.selected_layers.clear();
+    assert!(matches!(inventory.state(0, &s, Some(&catalog)), State::Note(_)));
+    s.state.selected_layers = selected;
+    let State::Review(entry) = inventory.state(0, &s, Some(&catalog)) else { panic!() };
+    assert!(s.plugin_review_entry(entry).is_err());
+    std::fs::write(&path, &original).unwrap();
+    assert!(!s.plugin_review_entry(entry).unwrap().enabled);
+    let scene = s.scene_offer().unwrap();
+    assert!(scene.regenerates_surface());
+    std::fs::write(&path, changed).unwrap();
+    assert!(inventory.enable(0, &path, &s, Some(&catalog), &scene).is_err());
+    std::fs::write(&path, original).unwrap();
+    let mut redirected = catalog.clone();
+    redirected.entries[0].path = dir.path().join("original.craftplugin");
+    assert!(inventory.enable(0, &path, &s, Some(&redirected), &scene).is_err());
+    assert!(inventory.enable(0, &path, &s, Some(&catalog), &scene).is_ok());
+    assert!(Arc::ptr_eq(&before, &s.project));
+    s.project = Arc::new((*before).clone());
+    assert!(matches!(inventory.state(0, &s, Some(&catalog)), State::Note(_)));
+    assert!(inventory.enable(0, &path, &s, Some(&catalog), &scene).is_err());
+}
+
+#[test]
+fn inspection_bounds_native_effects_and_leaves_unknown_hints_intact() {
+    use effectcraft_project::PropGroup;
+    let (mut s, _) = created();
+    let cid = s.active_comp_id().unwrap();
+    let layers = &mut Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().layers;
+    let LayerSource::Mesh { geometry } = &mut layers[0].source else { panic!() };
+    Arc::make_mut(geometry).set_surface_recipe(r#"{"schema":99,"unknown":true}"#.into()).unwrap();
+    let effects = layers[1].props.sub_mut("effects").unwrap();
+    for uid in 10000..10100 {
+        effects.children.push(PropGroup::new(uid, effectcraft_effects::optics::ID, "Renamed").into());
+    }
+    let before = s.project.to_file_json().unwrap();
+    let inventory = saved::Inventory::inspect(&s).unwrap();
+    assert!(inventory.partial && inventory.rows.len() < 100);
+    assert!(matches!(inventory.state(0, &s, None), saved::State::Note(note) if note.contains("Unsupported")));
+    assert!(matches!(inventory.state(1, &s, None), saved::State::Note(note) if note.contains("Native only")));
+    assert_eq!(before, s.project.to_file_json().unwrap());
 }

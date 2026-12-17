@@ -16,6 +16,31 @@ Cancelling the save prompt keeps the current review and controls. Workers receiv
 signal without a join. A staged QOI still needs the current review to publish. Save keeps
 applied native edits, never the grant.
 
+## Find saved results after reopening
+
+Open the composition and choose **Inspect Saved Results** in Plugin Workspace with no
+preview active. Scroll down in a short dock to reach the local library. Inspection uses
+the open composition and the current library scan. It reads no package files, changes
+no selection and grants no access. Inspect again after a project edit or composition
+switch. The list stops at 32 results, 1,024 layers or 128 children per layer root or
+effects group and flags a partial inspection. Larger compositions cannot establish a
+unique original layer through this list.
+
+For a Surface, choose a folder containing the original package and refresh after file
+changes. Restore the listed ID, version and digest for missing or changed packages.
+Resolve conflicts by keeping one original in the scanned folder. Select only the
+original unlocked layer in a square-pixel Advanced 3D composition and choose **Review
+Surface on Layer**. The review starts Off. EffectCraft checks the chosen file again
+when you enable it. Preview before applying. Copies, changed geometry and unsupported
+records retain their native mesh. Deselect the mesh to create a separate surface
+through a normal package review.
+
+Optical Stack, Reviewed Filter, Beacon and Drift are identified by native effect type.
+Edit them in Effect Controls. Their presence does not identify a package. Ordinary
+meshes, keys, layers and other edits without distinctive metadata are omitted.
+
+## Review a package
+
 Beacon and Grade both use the selected layer; Motion uses the ordered layer selection. Each
 package needs an explicit Enable click.
 

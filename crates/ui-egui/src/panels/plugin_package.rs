@@ -420,6 +420,7 @@ fn discard_project_ui(app: &mut EffectcraftApp) {
     // PreviewTask signals interruption without joining its worker.
     app.plugin_package = None;
     app.plugin_library.clear();
+    app.saved_plugins = None;
     app.dialog_state.unsaved.resume_plugin = false;
     if app.dialog == Some(Dialog::PluginPackage) {
         app.dialog = None;
@@ -481,6 +482,53 @@ fn library_action(app: &mut EffectcraftApp, action: library::Action) {
     }
 }
 
+fn saved_results(app: &mut EffectcraftApp, ui: &mut egui::Ui) -> Option<(usize, library::Entry)> {
+    use effectcraft_engine::commands::plugin_review::scene::saved::{Inventory, State};
+    let inspect = ui.button(tr("Inspect Saved Results"));
+    app.auto.add("pluginWorkspace.inspect", inspect.rect, "Inspect Saved Results");
+    if inspect.clicked() {
+        app.saved_plugins = Inventory::inspect(&app.session);
+    }
+    if app.session.active_comp_id().is_none() {
+        ui.label(tr("Open a composition to inspect saved results."));
+        return None;
+    }
+    let inventory = app.saved_plugins.as_ref()?;
+    if !inventory.current(&app.session) {
+        ui.label(tr("Composition changed. Inspect again to refresh saved results."));
+        return None;
+    }
+    if inventory.partial {
+        ui.label(tr("Inspection limit reached. Some layers or effects may be omitted."));
+    } else if inventory.rows.is_empty() {
+        ui.label(tr("No surface records or recognized native effects in this composition."));
+    }
+    for (index, row) in inventory.rows.iter().enumerate() {
+        ui.strong(format!("{} · #{} · {}", tr(row.kind), row.layer.0, row.name));
+        if let Some(identity) = &row.identity {
+            ui.add(egui::Label::new(identity.as_str()).wrap());
+        }
+        match inventory.state(index, &app.session, app.plugin_library.report()) {
+            State::Note(note) => {
+                ui.label(tr(note));
+            }
+            State::Review(entry) => {
+                let label = format!("{} #{}", tr("Review Surface on Layer"), row.layer.0);
+                let button = ui
+                    .push_id((app.plugin_project_epoch, app.session.revision, row.layer.0, &entry.path, &entry.descriptor.status.digest), |ui| {
+                        ui.button(label.as_str())
+                    })
+                    .inner;
+                app.auto.add(&format!("pluginWorkspace.surface.{index}"), button.rect, &label);
+                if button.clicked() {
+                    return Some((index, entry.clone()));
+                }
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     sync_project(app);
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(8.0)).layout(egui::Layout::top_down(egui::Align::Min)));
@@ -503,34 +551,44 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
         return;
     }
     if !matches!(app.plugin_package, Some(Flow::Enabled(_))) {
-        let status = app.session.plugin_review_status();
-        if let Some(status) = &status {
-            let [major, minor, patch] = status.version;
-            ui.strong(format!("{} · {major}.{minor}.{patch} · {}", status.id, tr("Off")));
-        }
-        ui.label(tr("Select layers or keys, then review a package to start a private preview."));
-        let r = ui.button(tr("Review Plugin Package..."));
-        app.auto.add("pluginWorkspace.review", r.rect, "Review Plugin Package");
-        if r.clicked() && !disabled {
-            open(app);
-        }
-        if status.is_some() {
-            let clear = ui.button(tr("Clear Plugin Review"));
-            app.auto.add("pluginWorkspace.clear", clear.rect, "Clear Plugin Review");
-            if clear.clicked()
-                && !disabled
-                && let Err(error) = crate::menus::invoke(app, ui.ctx(), "plugin.review.clear", serde_json::json!({}))
-            {
-                app.ui.status = error;
+        egui::ScrollArea::vertical().id_salt("plugin_library").show(&mut ui, |ui| {
+            let status = app.session.plugin_review_status();
+            if let Some(status) = &status {
+                let [major, minor, patch] = status.version;
+                ui.strong(format!("{} · {major}.{minor}.{patch} · {}", status.id, tr("Off")));
             }
-        }
-        ui.separator();
-        if !disabled && app.dialog.is_none() {
-            let ui = &mut ui;
-            if let Some(action) = library_panel!(ui, &mut app.plugin_library, Host::EffectCraft, &[Route::Layer, Route::Card, Route::Tool]) {
-                library_action(app, action);
+            ui.label(tr("Select layers or keys, then review a package to start a private preview."));
+            let r = ui.button(tr("Review Plugin Package..."));
+            app.auto.add("pluginWorkspace.review", r.rect, "Review Plugin Package");
+            if r.clicked() && !disabled {
+                open(app);
             }
-        }
+            if status.is_some() {
+                let clear = ui.button(tr("Clear Plugin Review"));
+                app.auto.add("pluginWorkspace.clear", clear.rect, "Clear Plugin Review");
+                if clear.clicked()
+                    && !disabled
+                    && let Err(error) = crate::menus::invoke(app, ui.ctx(), "plugin.review.clear", serde_json::json!({}))
+                {
+                    app.ui.status = error;
+                }
+            }
+            ui.separator();
+            if !disabled && app.dialog.is_none() {
+                if let Some((index, entry)) = saved_results(app, ui) {
+                    let path = entry.path.clone();
+                    library_action(app, library::Action::Review(entry));
+                    if let Some(Flow::Scene(dialog)) = &mut app.plugin_package {
+                        dialog.saved_row = Some((index, path));
+                    }
+                    return;
+                }
+                ui.separator();
+                if let Some(action) = library_panel!(ui, &mut app.plugin_library, Host::EffectCraft, &[Route::Layer, Route::Card, Route::Tool]) {
+                    library_action(app, action);
+                }
+            }
+        });
         return;
     }
     let Some(Flow::Enabled(mut on)) = app.plugin_package.take() else { return };
