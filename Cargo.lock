@@ -3126,7 +3126,7 @@ name = "effectcraft-text"
 version = "0.26.0"
 dependencies = [
  "effectcraft-keyframe",
- "harfrust 0.12.0",
+ "harfrust 0.13.3",
  "kurbo",
  "skrifa 0.44.0",
  "unicode-bidi",
