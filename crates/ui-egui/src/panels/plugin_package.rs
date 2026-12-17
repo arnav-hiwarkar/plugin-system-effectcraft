@@ -209,7 +209,7 @@ fn offered(app: &EffectcraftApp) -> Flow {
         let [a, b, c] = tool.version;
         let title = format!("{} · {} · {a}.{b}.{c}\n{}\n{} · {}", tool.title, tool.id, offer.status.digest, tool.command.name(), tool.command.permission());
         if app.session.tracking_package() {
-            return Flow::Track(Box::new(track::Dialog::new(title, app.session.tracking_offer())));
+            return Flow::Track(Box::new(track::Dialog::new(title, app.session.tracking_offer(), app.session.position_tracking_offer())));
         }
         return Flow::Scene(Box::new(scene::Dialog::new(title, app.session.scene_offer())));
     }
@@ -1584,7 +1584,7 @@ mod tests {
         for export in [false, true] {
             let mut app = EffectcraftApp::new(Session::default());
             app.dialog = Some(Dialog::PluginPackage);
-            app.plugin_package = Some(Flow::Track(Box::new(track::Dialog::new("Track".into(), Err("No package".into())))));
+            app.plugin_package = Some(Flow::Track(Box::new(track::Dialog::new("Track".into(), Err("No package".into()), Err("No package".into())))));
             app.hooks.file_dialog_async = Some(Box::new(move |dialog, done| {
                 if export {
                     assert_eq!(dialog, FileDialog::Save { default: "Track.json".into(), ext: "json".into(), project: false });

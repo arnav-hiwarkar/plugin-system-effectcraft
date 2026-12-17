@@ -11,6 +11,8 @@ enum FileReview {
 pub(crate) struct Dialog {
     title: String,
     offer: Result<Offer, String>,
+    alternative: Result<Offer, String>,
+    position: bool,
     region: Region,
     run: Option<Run>,
     pending: Option<PreviewTask<Run>>,
@@ -25,14 +27,17 @@ pub(crate) struct Dialog {
 }
 
 impl Dialog {
-    pub(super) fn new(title: String, offer: Result<Offer, String>) -> Self {
-        let dimensions = offer.as_ref().map_or([32; 2], Offer::size);
+    pub(super) fn new(title: String, offer: Result<Offer, String>, alternative: Result<Offer, String>) -> Self {
+        let available = offer.as_ref().or(alternative.as_ref());
+        let dimensions = available.map_or([32; 2], Offer::size);
         let size = dimensions.map(|v| v.min(384));
         let origin = std::array::from_fn(|i| (dimensions[i] - size[i]) / 2);
-        let count = offer.as_ref().map_or(2, |o| o.limit().min(24));
+        let count = available.map_or(2, |o| o.limit().min(24));
         Self {
             title,
             offer,
+            alternative,
+            position: false,
             region: Region { origin, size, count },
             run: None,
             pending: None,
@@ -97,12 +102,29 @@ impl Dialog {
     }
 
     fn panel(&mut self, app: &mut EffectcraftApp, ui: &mut egui::Ui, act: &mut Option<Act>) -> Result<(), String> {
+        if self.run.is_none()
+            && self.pending.is_none()
+            && self.file.is_none()
+            && (self.position || self.alternative.is_ok() || self.offer.as_ref().is_ok_and(|o| !o.stabilizes()))
+        {
+            let label = if self.position { "Use Corner Pin" } else { "Use Position and Keep Initial Offset" };
+            let switch = ui.button(tr(label));
+            app.auto.add("dialog.pluginPackage.track.switch", switch.rect, label);
+            if switch.clicked() && !blocked(app) {
+                std::mem::swap(&mut self.offer, &mut self.alternative);
+                self.position = !self.position;
+                self.message = None;
+            }
+        }
         let offer = self.offer.as_ref().map_err(Clone::clone)?;
         app.session.check_tracking(offer)?;
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             return Ok(());
         }
         ui.label(&offer.description);
+        if offer.writes_position() {
+            ui.label(tr("The second layer follows the corrected four-point center from its current Position. End values hold outside the range."));
+        }
         if let Some(msg) = &self.message {
             ui.label(msg);
         }
@@ -138,7 +160,7 @@ impl Dialog {
                     ui.label(format!("{} {:?} · {} {:?}", tr("Crop origin"), source.origin, tr("Crop size"), source.crop));
                     ui.add(egui::Slider::new(&mut self.frame, 0..=track.len() - 1).text(tr("Preview frame")));
                     let quad = preview.pins().get(self.frame).ok_or("Missing track frame.")?;
-                    ui.label(format!("{} · {:.2?}", tr("Corner Pin pixels"), quad));
+                    ui.label(format!("{} · {:.2?}", tr(if offer.writes_position() { "Tracked points" } else { "Corner Pin pixels" }), quad));
                     let [w, h] = source.size.map(|v| v as f32);
                     let scale = (ui.available_width() / w).min(145. / h);
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h) * scale, egui::Sense::hover());
@@ -146,8 +168,12 @@ impl Dialog {
                     paint(ui, rect, scale, quad.map(|[x, y]| [x - 0.5, y - 0.5]), 4);
                     ui.label(tr("Outline clipped to source bounds"));
                     ui.label(tr("Check that the track belongs to this footage. End values hold outside the range."));
-                    let bake = ui.button(tr("Allow and Bake Imported Corner Pin"));
-                    app.auto.add("dialog.pluginPackage.track.bake", bake.rect, "Allow and Bake Imported Corner Pin");
+                    if offer.writes_position() {
+                        show_position(ui, offer, preview.pins(), self.frame)?;
+                    }
+                    let label = if offer.writes_position() { "Allow and Bake Imported Position" } else { "Allow and Bake Imported Corner Pin" };
+                    let bake = ui.button(tr(label));
+                    app.auto.add("dialog.pluginPackage.track.bake", bake.rect, label);
                     if bake.clicked() && !blocked(app) {
                         *act = Some(Act::Apply);
                     }
@@ -247,7 +273,7 @@ impl Dialog {
                         Ok((quad, label)) => {
                             ui.label(label);
                             if let Ok(output) = run.output(self.frame) {
-                                ui.label(format!("{} · {:.1?}", tr("Corner Pin pixels"), output));
+                                ui.label(format!("{} · {:.1?}", tr(if offer.writes_position() { "Tracked points" } else { "Corner Pin pixels" }), output));
                             }
                             Some(quad)
                         }
@@ -265,7 +291,10 @@ impl Dialog {
                         Err(e) => {
                             ui.label(e);
                         }
-                        Ok(_) => {
+                        Ok(pins) => {
+                            if offer.writes_position() {
+                                show_position(ui, offer, &pins, self.frame)?;
+                            }
                             if offer.stabilizes() {
                                 if self.stabilized.as_ref().is_none_or(|(i, _)| *i != self.frame) {
                                     let (dims, bytes) = run.stabilized_crop(self.frame)?;
@@ -282,8 +311,9 @@ impl Dialog {
                             if export.clicked() && !blocked(app) {
                                 *act = Some(Act::ChooseTrack(true));
                             }
-                            let apply = ui.button(tr("Bake Corner Pin"));
-                            app.auto.add("dialog.pluginPackage.track.apply", apply.rect, "Bake Corner Pin");
+                            let label = if offer.writes_position() { "Bake Position" } else { "Bake Corner Pin" };
+                            let apply = ui.button(tr(label));
+                            app.auto.add("dialog.pluginPackage.track.apply", apply.rect, label);
                             if apply.clicked() && !blocked(app) {
                                 *act = Some(Act::Apply);
                             }
@@ -298,7 +328,7 @@ impl Dialog {
             if import.clicked() && !blocked(app) {
                 *act = Some(Act::ChooseTrack(false));
             }
-            ui.label(tr("The host can decode full frames. Only this raw luma crop goes to tracking. Corner Pin holds its end values outside the range."));
+            ui.label(tr("The host can decode full frames. Only this raw luma crop goes to tracking. Baked keys hold their end values outside the range."));
             for (i, label) in ["Width", "Height"].iter().enumerate() {
                 ui.add(egui::Slider::new(&mut self.region.size[i], 32..=offer.size()[i].min(1024)).text(tr(label)));
             }
@@ -315,8 +345,9 @@ impl Dialog {
                     ui.label(label);
                 }
             }
-            let enable = ui.button(tr("Allow Crop Reads and Reviewed Corner Pin"));
-            app.auto.add("dialog.pluginPackage.track.enable", enable.rect, "Allow Crop Reads and Reviewed Corner Pin");
+            let label = if offer.writes_position() { "Allow Crop Reads and Reviewed Position" } else { "Allow Crop Reads and Reviewed Corner Pin" };
+            let enable = ui.button(tr(label));
+            app.auto.add("dialog.pluginPackage.track.enable", enable.rect, label);
             if !enable.clicked() || blocked(app) {
                 return Ok(());
             }
@@ -335,6 +366,37 @@ impl Dialog {
         }
         app.session.apply_tracking(self.run.take().ok_or("Preview the track first.")?)
     }
+}
+
+fn show_position(ui: &mut egui::Ui, offer: &Offer, pins: &[[[f64; 2]; 4]], frame: usize) -> Result<(), String> {
+    let path = offer.preview_positions(pins)?;
+    let [x, y, _] = *path.get(frame).ok_or("Missing Position frame.")?;
+    ui.label(format!("{} · X {x:.2} · Y {y:.2} · {} {}", tr("Position in composition pixels"), path.len(), tr("keys")));
+    let mut min = [x, y];
+    let mut max = min;
+    for p in &path {
+        for axis in 0..2 {
+            min[axis] = min[axis].min(p[axis]);
+            max[axis] = max[axis].max(p[axis]);
+        }
+    }
+    let span = [max[0] - min[0], max[1] - min[1]];
+    if span.iter().all(|v| v.is_finite()) && span != [0., 0.] {
+        ui.label(tr("Position path · fitted to motion · ring marks preview frame"));
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 56.), egui::Sense::hover());
+        let scale = (f64::from(rect.width() - 12.) / span[0].max(1.)).min(44. / span[1].max(1.));
+        let point = |p: &[f64; 3]| {
+            let axis = |i: usize| ((p[i] - min[i] - span[i] * 0.5) * scale) as f32;
+            rect.center() + egui::vec2(axis(0), axis(1))
+        };
+        let painter = ui.painter().with_clip_rect(rect);
+        let color = ui.visuals().text_color();
+        for pair in path.windows(2) {
+            painter.line_segment([point(&pair[0]), point(&pair[1])], egui::Stroke::new(1.5, color));
+        }
+        painter.circle_stroke(point(&path[frame]), 4., egui::Stroke::new(2., color));
+    }
+    Ok(())
 }
 
 fn paint(ui: &egui::Ui, rect: egui::Rect, scale: f32, quad: [[f64; 2]; 4], corner: usize) {

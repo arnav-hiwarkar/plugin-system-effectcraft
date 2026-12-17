@@ -419,7 +419,7 @@ To recover, restore a supported working space or reduce the source dimensions, t
 
 Use a kit revision that offers the Track command to EffectCraft. Open **Effect ▸ Plugin Package…** and choose the matching package after selecting layers.
 
-- **PinFollow** takes a video layer first and a separate solid or footage overlay second. Match dimensions, square pixels, Anchor, Position, Scale and Rotation. Keep those transforms static and joined. The four tracked points become the corners of the whole overlay. The preview shows the proposed outline on the source crop. It never decodes the overlay.
+- **PinFollow** in Corner Pin mode takes a video layer first and a separate solid or footage overlay second. Match dimensions, square pixels, Anchor, Position, Scale and Rotation. Keep those transforms static and joined. The four tracked points become the corners of the whole overlay. The preview shows the proposed outline on the source crop. It never decodes the overlay.
 - **HoldSteady** takes one video layer. It writes the inverse motion to that layer’s four outer corners. Large or unsafe warps can prevent a bake. The extra preview samples cached luma with nearest-neighbor filtering. Transparent areas there indicate the limit of the approved crop. Final rendering uses the full layer.
 
 Use independent 2D layers without effects, auto-orientation, proxies, stretch or time remapping. Unlock the destination and enable effects. Use square-pixel video at the composition rate. Align its start and the playhead to frames. Choose one continuous shot before the work area ends.
@@ -429,6 +429,18 @@ Use independent 2D layers without effects, auto-orientation, proxies, stretch or
 3. Select each corner clockwise from upper left. Click textured features on one plane or use Feature X and Y. Confirm all four. Loss pauses reads on that frame. Reposition all four points and confirm to resume using cached crops. Cancel discards the proposal.
 4. Scrub Preview frame and inspect all four matches. Confidence is a heuristic. Repeated patterns and cuts can fool it. Offset sliders set a correction key for the selected point in reference pixels. Add zero keys to constrain its reach. Corrections interpolate between keys and hold beyond them. Remove Offset Key clears the selected key. Repair invalid geometry before baking.
 5. **Bake Corner Pin** adds one native effect with four editable point tracks in one undo step. End values hold beyond the range. Save and reopen to edit the baked keys without the package. Only the baked keys persist in the project. A project edit, footage reload, selection or playhead change, or package reimport requires fresh review.
+
+### Follow a track with another layer’s Position
+
+Place a label, graphic or null where you want it on the first frame. Select the video first and that layer second. Open **PinFollow** and choose **Use Position and Keep Initial Offset** before importing a track or allowing crop reads. Check both layer names and IDs. The second layer can be a solid, text, shape, null or available visual footage without a proxy. Its size and placement may differ from the video.
+
+Use independent 2D layers with joined, static transforms and no expressions, effects, layer references or baked Flow. Unlock the destination. Existing Position keys anywhere on the track block this operation. Both layers must cover the range.
+
+1. Choose **Allow Crop Reads and Reviewed Position** and track and correct the four points as above. For a previously exported solve, use **Import Corrected Track…** and **Allow Track Read and Preview** instead.
+2. Scrub **Preview frame**. Check the four points and the proposed Position in composition pixels. The destination starts at its current Position and follows the average displacement of the four corrected points, including the source layer’s scale and rotation. Only translation transfers. A constant correction across every frame cancels out.
+3. Choose **Bake Position** or **Allow and Bake Imported Position**. Each frame becomes an editable **Transform ▸ Position** key on the second layer. End values hold outside the range. One Undo restores the original layer. Save and reopen without the package to edit the keys.
+
+**Cancel** discards the review. To use a different destination after solving, export the corrected track first, cancel, select the new pair and import the track under a new approval.
 
 ### Reuse a corrected track
 
