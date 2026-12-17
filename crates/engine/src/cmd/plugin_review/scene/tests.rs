@@ -1,6 +1,7 @@
 mod cloning;
 mod duplicate;
 mod layout;
+mod surfaces;
 use super::*;
 use craft_plugin_review::tool::Tool;
 use effectcraft_project::LayerId;
@@ -28,7 +29,7 @@ fn proposal(s: &Session) -> (Permission, Preview) {
     let scene = s.scene_offer().unwrap();
     let p = s.enable_scene(&scene).unwrap();
     let ticket = p.grant.begin(&s.plugin_review, &scene.target).unwrap();
-    let (project, frames, summary) = stage(&scene.target, &scene.offer.tool.command, false, &|| false).unwrap();
+    let (project, frames, summary) = scene.stage_command(false, &|| false).unwrap();
     (p, Preview { filter_files: Default::default(), ticket, project, frames, summary, images: vec![], output: None })
 }
 

@@ -1,0 +1,146 @@
+use super::*;
+use effectcraft_project::{EmbeddedMesh, LightKind, Renderer, build};
+
+fn ribbon(phase: f32) -> Surface {
+    Surface::TwistedRibbon { cells: [16, 4], width: 0.6, twist: 1.5, phase }
+}
+
+fn preview(s: &Session, scene: &Scene) -> (Permission, Preview) {
+    let p = s.enable_scene(scene).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let task = s
+        .preview_scene(&p, move || {
+            let _ = tx.send(());
+        })
+        .unwrap();
+    rx.recv().unwrap();
+    (p, task.poll().unwrap().unwrap())
+}
+
+fn created() -> (Session, Tool) {
+    let mut s = fixture(Command::Surface(ribbon(0.)));
+    let cid = s.active_comp_id().unwrap();
+    s.state.selected_layers.clear();
+    Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().renderer = Renderer::Advanced3D;
+    let mut scene = s.scene_offer().unwrap();
+    scene.configure_surface(Some(ribbon(0.25))).unwrap();
+    let (p, v) = preview(&s, &scene);
+    s.apply_scene(p, v).unwrap();
+    s.state.selected_layers = vec![s.active_comp().unwrap().layers[0].id];
+    (s, scene.offer.tool)
+}
+
+#[test]
+fn reopened_ribbon_resets_only_geometry_and_undo_restores_the_adjusted_instance() {
+    let (mut s, tool) = created();
+    let cid = s.active_comp_id().unwrap();
+    let comp = s.active_comp().unwrap().clone();
+    let project = Arc::make_mut(&mut s.project);
+    let light = build::layer(project, &comp, "Key", LayerSource::Light { kind: LightKind::Point }, (128, 128), None);
+    let layers = &mut project.comp_mut(cid).unwrap().layers;
+    layers.push(light);
+    layers[0].name = "Animated ribbon".into();
+    layers[0].props.prop_mut("materialOptions/roughness").unwrap().value = Value::Scalar(17.);
+    layers[0].props.prop_mut("geometryOptions/depth").unwrap().keys.push(Keyframe::new(Tick::ZERO, Value::Scalar(22.)));
+    s.plugin_review_clear();
+    s.project = Arc::new(Project::from_json(&s.project.to_file_json().unwrap()).unwrap());
+    assert!(s.scene_offer().is_err());
+    s.plugin_review_import(&tool.pack().unwrap()).unwrap();
+    let before = s.project.clone();
+    let mut scene = s.scene_offer().unwrap();
+    assert_eq!(scene.surface_settings(), Some(&ribbon(0.25)));
+    scene.configure_surface(None).unwrap();
+    let (p, v) = preview(&s, &scene);
+    assert!(Arc::ptr_eq(&before, &s.project));
+    s.apply_scene(p, v).unwrap();
+    let mut expected = before.comp(cid).unwrap().clone();
+    let actual = s.active_comp().unwrap();
+    assert_ne!(expected.layers[0].source, actual.layers[0].source);
+    expected.layers[0].source = actual.layers[0].source.clone();
+    assert_eq!(actual, &expected);
+    assert_eq!(s.scene_offer().unwrap().surface_settings(), Some(&ribbon(0.)));
+    assert!(s.undo());
+    assert_eq!(s.active_comp(), before.comp(cid));
+}
+
+#[test]
+fn copies_locks_changed_packages_and_manual_vertices_are_never_replaced() {
+    let (mut s, mut tool) = created();
+    let cid = s.active_comp_id().unwrap();
+    let id = s.state.selected_layers[0];
+    let original = tool.pack().unwrap();
+    tool.command = Command::Surface(ribbon(0.5));
+    s.plugin_review_import(&tool.pack().unwrap()).unwrap();
+    assert!(s.scene_offer().is_err());
+    s.plugin_review_import(&original).unwrap();
+    let project = Arc::make_mut(&mut s.project);
+    let copy_id = LayerId(project.alloc());
+    let layers = &mut project.comp_mut(cid).unwrap().layers;
+    let mut copy = layers[0].clone();
+    copy.id = copy_id;
+    layers.push(copy);
+    s.state.selected_layers = vec![copy_id];
+    assert!(s.scene_offer().is_err());
+    s.state.selected_layers = vec![id, copy_id];
+    assert!(s.scene_offer().is_err());
+    s.state.selected_layers = vec![id];
+    assert!(s.scene_offer().is_ok());
+    Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().layers[0].switches.locked = true;
+    assert!(s.scene_offer().is_err());
+    let layer = &mut Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().layers[0];
+    layer.switches.locked = false;
+    let LayerSource::Mesh { geometry } = &mut layer.source else { panic!() };
+    let mut vertices = geometry.vertices().to_vec();
+    vertices[0][0] = 0.;
+    let mut changed = EmbeddedMesh::new(vertices, geometry.triangles().to_vec()).unwrap();
+    changed.set_surface_recipe(geometry.surface_recipe().unwrap().into()).unwrap();
+    *geometry = changed.into();
+    assert!(s.scene_offer().is_err());
+}
+
+#[test]
+fn adjustments_require_current_selection_approval_and_a_matching_preview() {
+    let (mut s, tool) = created();
+    let before = s.project.clone();
+    let mut scene = s.scene_offer().unwrap();
+    scene.configure_surface(Some(ribbon(-0.5))).unwrap();
+    let (p, v) = preview(&s, &scene);
+    scene.configure_surface(None).unwrap();
+    assert!(s.check_scene(&scene, Some(&p)).is_err());
+    let other = s.enable_scene(&scene).unwrap();
+    assert!(s.apply_scene(other, v).is_err());
+    assert!(scene.configure_surface(Some(ribbon(2.))).is_err());
+    assert!(s.enable_scene(&scene).is_err());
+    scene.configure_surface(None).unwrap();
+    let (p, v) = preview(&s, &scene);
+    s.plugin_review_import(&tool.pack().unwrap()).unwrap();
+    assert!(s.apply_scene(p, v).is_err());
+    let mut scene = s.scene_offer().unwrap();
+    scene.configure_surface(None).unwrap();
+    let (p, v) = preview(&s, &scene);
+    s.state.selected_layers.clear();
+    assert!(s.apply_scene(p, v).is_err());
+    assert!(Arc::ptr_eq(&before, &s.project));
+}
+
+#[test]
+fn missing_oversized_and_future_hints_leave_the_native_mesh_readable() {
+    let (mut s, _) = created();
+    let cid = s.active_comp_id().unwrap();
+    let LayerSource::Mesh { geometry } = &s.active_comp().unwrap().layers[0].source else { panic!() };
+    let original = geometry.clone();
+    let mut value = serde_json::to_value(&*original).unwrap();
+    let mut future: serde_json::Value = serde_json::from_str(original.surface_recipe().unwrap()).unwrap();
+    future["schema"] = json!(2);
+    for hint in [None, Some(json!(future.to_string())), Some(json!("x".repeat(4096))), Some(json!({"bad":1}))] {
+        value.as_object_mut().unwrap().remove("surface_recipe");
+        if let Some(hint) = hint {
+            value["surface_recipe"] = hint;
+        }
+        let mesh: EmbeddedMesh = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(mesh.vertices(), original.vertices());
+        assert_eq!(mesh.triangles(), original.triangles());
+        Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().layers[0].source = LayerSource::Mesh { geometry: mesh.into() };
+        assert!(s.scene_offer().is_err());
+    }
+}

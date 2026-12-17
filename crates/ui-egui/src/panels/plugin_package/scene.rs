@@ -1,5 +1,6 @@
 mod beats;
 mod picture;
+mod surface;
 use super::{Act, EffectcraftApp, blocked, tr};
 use effectcraft_engine::commands::plugin_review::{
     PreviewTask,
@@ -170,6 +171,17 @@ impl Dialog {
             }
             return None;
         }
+        if let Ok(scene) = &mut self.scene
+            && let Some(result) = surface::controls(ui, scene)
+        {
+            if let Some(p) = self.permission.take() {
+                p.cancel();
+            }
+            self.pending = None;
+            self.shown = None;
+            self.error = result.err();
+            return self.error.clone();
+        }
         let scene = match &self.scene {
             Ok(s) => s,
             Err(e) => {
@@ -213,6 +225,8 @@ impl Dialog {
                 "Enable Shake Keys Only"
             } else if scene.is_lighting() {
                 "Enable for This Material and Composition"
+            } else if scene.regenerates_surface() {
+                "Enable for This Mesh"
             } else if scene.is_duplicate() || scene.is_surface() || scene.is_delivery() || scene.is_guides() {
                 "Enable for This Composition"
             } else if scene.cue_kind().is_some() {
@@ -249,6 +263,8 @@ impl Dialog {
             if self.permission.as_ref()?.changes_blur() { "Enabled for shake keys and the displayed blur change" } else { "Enabled for shake keys only" }
         } else if scene.is_lighting() {
             "Enabled for the selected material and composition lights"
+        } else if scene.regenerates_surface() {
+            "Enabled for the selected mesh"
         } else if scene.is_duplicate() || scene.is_surface() || scene.is_delivery() || scene.is_guides() {
             "Enabled for this composition"
         } else if scene.cue_kind().is_some() {

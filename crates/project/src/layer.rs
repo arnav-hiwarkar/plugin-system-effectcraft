@@ -63,11 +63,31 @@ pub struct EmbeddedMesh(#[serde(deserialize_with = "deserialize_geometry")] Geom
 struct Geometry {
     vertices: Vec<[f32; 3]>,
     triangles: Vec<[u16; 3]>,
+    #[serde(default, deserialize_with = "read_surface_recipe", skip_serializing_if = "Option::is_none")]
+    surface_recipe: Option<String>,
+}
+
+const MAX_SURFACE_RECIPE: usize = 2048;
+
+// Discard unusable editing hints without rejecting the native buffers.
+fn read_surface_recipe<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Hint {
+        Text(String),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Hint::deserialize(d)? {
+        Hint::Text(text) if text.len() <= MAX_SURFACE_RECIPE => Some(text),
+        _ => None,
+    })
 }
 
 fn deserialize_geometry<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Geometry, D::Error> {
-    let Geometry { vertices, triangles } = Geometry::deserialize(d)?;
-    EmbeddedMesh::new(vertices, triangles).map(|mesh| mesh.0).map_err(serde::de::Error::custom)
+    let Geometry { vertices, triangles, surface_recipe } = Geometry::deserialize(d)?;
+    let mut mesh = EmbeddedMesh::new(vertices, triangles).map_err(serde::de::Error::custom)?;
+    mesh.0.surface_recipe = surface_recipe;
+    Ok(mesh.0)
 }
 
 impl EmbeddedMesh {
@@ -79,7 +99,19 @@ impl EmbeddedMesh {
         {
             return Err("Invalid embedded mesh dimensions or triangle indices.");
         }
-        Ok(Self(Geometry { vertices, triangles }))
+        Ok(Self(Geometry { vertices, triangles, surface_recipe: None }))
+    }
+
+    pub fn surface_recipe(&self) -> Option<&str> {
+        self.0.surface_recipe.as_deref()
+    }
+
+    pub fn set_surface_recipe(&mut self, recipe: String) -> Result<(), &'static str> {
+        if recipe.len() > MAX_SURFACE_RECIPE {
+            return Err("Surface settings are too large.");
+        }
+        self.0.surface_recipe = Some(recipe);
+        Ok(())
     }
 
     pub fn vertices(&self) -> &[[f32; 3]] {

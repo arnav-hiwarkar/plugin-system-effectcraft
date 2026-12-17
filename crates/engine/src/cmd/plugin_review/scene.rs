@@ -15,6 +15,7 @@ pub mod picture;
 mod reveal;
 mod shake;
 mod surface;
+pub use surface::Surface;
 mod wipe;
 use super::{LayerTarget, PreviewTask, preview};
 use crate::Session;
@@ -30,6 +31,7 @@ pub use wipe::VerifiedWipe;
 #[derive(Clone)]
 pub struct Scene {
     offer: ToolOffer,
+    surface: Option<surface::Plan>,
     target: LayerTarget,
     vertices: Vec<crate::VertexRef>,
     cue: Option<cues::Source>,
@@ -38,6 +40,13 @@ pub struct Scene {
 }
 
 impl Scene {
+    fn stage_command(&self, change_blur: bool, stopped: &dyn Fn() -> bool) -> Result<(Project, Vec<Frame>, String), String> {
+        if let Some(plan) = &self.surface {
+            return surface::stage(&self.target, &self.offer, plan, stopped);
+        }
+        stage(&self.target, &self.offer.tool.command, change_blur, stopped)
+    }
+
     pub fn is_reveal(&self) -> bool {
         matches!(self.offer.tool.command, Command::Reveal(_))
     }
@@ -123,8 +132,8 @@ impl Scene {
         if self.is_shake() {
             return "Apply Shake";
         }
-        if self.is_surface() {
-            return "Add Surface Mesh";
+        if let Some(plan) = &self.surface {
+            return if plan.replace { "Regenerate Surface Mesh" } else { "Add Surface Mesh" };
         }
         if self.is_delivery() {
             return "Add Unchecked Render Queue Item";
@@ -224,30 +233,31 @@ impl Session {
             _ => None,
         };
         if let Some(description) = plan {
-            return Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None });
+            return Ok(Scene { surface: None, offer, target, description, vertices: vec![], cue: None, transfer: None });
         }
         if CueKind::of(&offer.tool.command).is_some() {
             let description = cues::describe(&target, &offer.tool.command)?;
-            return Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None });
+            return Ok(Scene { surface: None, offer, target, description, vertices: vec![], cue: None, transfer: None });
         }
         if comp.pixel_aspect != 1.0 {
             return Err("Choose a square-pixel composition.".into());
         }
         if let Command::Shake(shake) = &offer.tool.command {
             let description = shake::describe(&target, shake)?;
-            return Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None });
+            return Ok(Scene { surface: None, offer, target, description, vertices: vec![], cue: None, transfer: None });
         }
         if let Command::Surface(surface) = &offer.tool.command {
-            let description = surface::describe(&target, surface)?;
-            return Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None });
+            let plan = surface::Plan::new(&target, &offer, surface)?;
+            let description = plan.describe(&target)?;
+            return Ok(Scene { surface: Some(plan), offer, target, description, vertices: vec![], cue: None, transfer: None });
         }
         if let Command::Wipe(settings) = &offer.tool.command {
             let description = wipe::describe(&target, *settings)?;
-            return Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None });
+            return Ok(Scene { surface: None, offer, target, description, vertices: vec![], cue: None, transfer: None });
         }
         if let Command::Picture(settings) = &offer.tool.command {
             let description = picture::describe(&target, *settings)?;
-            return Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None });
+            return Ok(Scene { surface: None, offer, target, description, vertices: vec![], cue: None, transfer: None });
         }
         if target.layers.len() > bodies::MAX_BODIES {
             return Err("Select at most sixteen layers.".into());
@@ -256,7 +266,7 @@ impl Session {
         if let Command::Emitter(e) = &offer.tool.command {
             let vertices = self.state.selected_vertices.clone();
             let description = particles::describe(&target, e, &vertices)?;
-            return Ok(Scene { offer, target, description, vertices, cue: None, transfer: None });
+            return Ok(Scene { surface: None, offer, target, description, vertices, cue: None, transfer: None });
         }
         if target.layers.is_empty() {
             return Err("Select the scene layers in role order.".into());
@@ -276,7 +286,7 @@ impl Session {
                 start.seconds(),
                 if fit { "stretch to canvas" } else { "preserve pixels" }
             );
-            return Ok(Scene { offer, target, description, vertices: self.state.selected_vertices.clone(), cue: None, transfer: None });
+            return Ok(Scene { surface: None, offer, target, description, vertices: self.state.selected_vertices.clone(), cue: None, transfer: None });
         }
         let (roles, end, settings) = match &offer.tool.command {
             Command::Rig(r) => {
@@ -365,7 +375,7 @@ impl Session {
             }
             description.push_str(&format!("\n{i} · {} · {} (#{})", roles.map_or("Solid", |r| r[i]), l.name, id.0));
         }
-        Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None })
+        Ok(Scene { surface: None, offer, target, description, vertices: vec![], cue: None, transfer: None })
     }
 
     pub fn choose_scene_art(&self, mut scene: Scene, path: std::path::PathBuf, export: bool) -> Result<Scene, String> {
@@ -415,6 +425,9 @@ impl Session {
             return Err("Selection, project, playhead or package changed. Review again.".into());
         }
         if let Some(p) = permission {
+            if scene.surface_settings() != p.scene.surface_settings() {
+                return Err("Surface settings changed. Enable and preview again.".into());
+            }
             p.grant.check(&self.plugin_review, &current)?;
         }
         Ok(())
@@ -424,6 +437,9 @@ impl Session {
         self.check_scene(scene, None)?;
         if scene.is_picture() || scene.needs_cue().is_some() || scene.needs_file() || self.command_gate.is_some() {
             return Err("Choose and enable the tool from the desktop.".into());
+        }
+        if let Some(plan) = &scene.surface {
+            plan.settings.validate()?;
         }
         let grant = self.plugin_review.enable_tool(&scene.offer, scene.target.clone())?;
         let movie = match scene.offer.tool.command {
@@ -505,7 +521,7 @@ impl Session {
                     let (project, frames, summary) = particles::stage(&scene, e, &stopped)?;
                     (project, frames, summary, None)
                 } else {
-                    let (project, frames, summary) = stage(&scene.target, &scene.offer.tool.command, change_blur, &stopped)?;
+                    let (project, frames, summary) = scene.stage_command(change_blur, &stopped)?;
                     (project, frames, summary, None)
                 };
                 if stopped() {
@@ -647,9 +663,6 @@ fn stage(t: &LayerTarget, command: &Command, change_blur: bool, stopped: &dyn Fn
     let comp = t.project.comp(t.comp).ok_or("Missing composition.")?;
     if let Command::Shake(shake) = command {
         return shake::stage(t, shake, change_blur, stopped);
-    }
-    if let Command::Surface(surface) = command {
-        return surface::stage(t, surface, stopped);
     }
     match command {
         Command::Duplicate { depth } => return duplicate::stage(t, *depth, stopped),
