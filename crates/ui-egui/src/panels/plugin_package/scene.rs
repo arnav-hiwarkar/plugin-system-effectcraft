@@ -67,6 +67,14 @@ impl Dialog {
         if scene.is_picture() {
             return self.picture.show(app, ui, act, scene);
         }
+        if let Some(kind) = scene.needs_cue() {
+            let pick = ui.button(tr(kind.choose_label()));
+            app.auto.add("dialog.pluginPackage.scene.cue", pick.rect, kind.choose_label());
+            if pick.clicked() && !blocked(app) {
+                *act = Some(Act::ChooseCue(kind));
+            }
+            return None;
+        }
         if scene.needs_file() {
             let import = ui.button(tr("Choose and Read Path File")).clicked();
             let export = ui.button(tr("Choose New File for Selected Masks")).clicked();
@@ -76,8 +84,9 @@ impl Dialog {
             return None;
         }
         if self.permission.is_none() {
-            let enable = ui.button(tr("Enable for This Selection"));
-            app.auto.add("dialog.pluginPackage.scene.enable", enable.rect, "Enable for This Selection");
+            let label = if scene.cue_kind().is_some() { "Enable for This File and Composition" } else { "Enable for This Selection" };
+            let enable = ui.button(tr(label));
+            app.auto.add("dialog.pluginPackage.scene.enable", enable.rect, label);
             if enable.clicked() && !blocked(app) {
                 match app.session.enable_scene(scene) {
                     Ok(p) => {
@@ -92,7 +101,7 @@ impl Dialog {
             }
             return self.error.clone();
         }
-        ui.strong(tr("Enabled for this selection"));
+        ui.strong(tr(if scene.cue_kind().is_some() { "Enabled for this file and composition" } else { "Enabled for this selection" }));
         if let Some(result) = self.pending.as_ref().and_then(PreviewTask::poll) {
             self.pending = None;
             match result {
@@ -115,26 +124,28 @@ impl Dialog {
             ui.label(&preview.summary);
             ui.add(egui::Slider::new(&mut self.index, 0..=preview.frames().len().saturating_sub(1)).text(tr("Preview sample")));
             let frame = preview.frames().get(self.index)?;
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.), egui::Sense::hover());
-            let scale = ((rect.width() - 12.) / self.bounds.width().max(1.)).min((rect.height() - 12.) / self.bounds.height().max(1.));
-            let color = ui.visuals().text_color();
-            for line in &frame.lines {
-                let mut previous = None;
-                for &[x, y] in line {
-                    let point = rect.center() + (egui::pos2(x as f32, y as f32) - self.bounds.center()) * scale;
-                    if let Some(start) = previous {
-                        ui.painter().line_segment([start, point], egui::Stroke::new(1.5, color));
+            if scene.cue_kind().is_none() {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.), egui::Sense::hover());
+                let scale = ((rect.width() - 12.) / self.bounds.width().max(1.)).min((rect.height() - 12.) / self.bounds.height().max(1.));
+                let color = ui.visuals().text_color();
+                for line in &frame.lines {
+                    let mut previous = None;
+                    for &[x, y] in line {
+                        let point = rect.center() + (egui::pos2(x as f32, y as f32) - self.bounds.center()) * scale;
+                        if let Some(start) = previous {
+                            ui.painter().line_segment([start, point], egui::Stroke::new(1.5, color));
+                        }
+                        ui.painter().circle_filled(point, 2.5, color);
+                        previous = Some(point);
                     }
-                    ui.painter().circle_filled(point, 2.5, color);
-                    previous = Some(point);
                 }
-            }
-            if !frame.particles.is_empty() {
-                let canvas = egui::Rect::from_center_size(rect.center(), self.bounds.size() * scale);
-                let painter = ui.painter().with_clip_rect(rect.intersect(canvas));
-                for &([x, y], radius, opacity) in &frame.particles {
-                    let point = rect.center() + (egui::pos2(x as f32, y as f32) - self.bounds.center()) * scale;
-                    painter.circle_filled(point, radius * scale, color.gamma_multiply(opacity));
+                if !frame.particles.is_empty() {
+                    let canvas = egui::Rect::from_center_size(rect.center(), self.bounds.size() * scale);
+                    let painter = ui.painter().with_clip_rect(rect.intersect(canvas));
+                    for &([x, y], radius, opacity) in &frame.particles {
+                        let point = rect.center() + (egui::pos2(x as f32, y as f32) - self.bounds.center()) * scale;
+                        painter.circle_filled(point, radius * scale, color.gamma_multiply(opacity));
+                    }
                 }
             }
             ui.label(format!("{:.4} s · {}", frame.seconds, frame.detail));
@@ -144,8 +155,9 @@ impl Dialog {
                 *act = Some(Act::Apply);
             }
         } else {
-            let preview = ui.button(tr("Preview Scene"));
-            app.auto.add("dialog.pluginPackage.scene.preview", preview.rect, "Preview Scene");
+            let label = if scene.cue_kind().is_some() { "Preview Cues" } else { "Preview Scene" };
+            let preview = ui.button(tr(label));
+            app.auto.add("dialog.pluginPackage.scene.preview", preview.rect, label);
             if preview.clicked() && !blocked(app) {
                 let ctx = ui.ctx().clone();
                 self.error = None;
@@ -156,6 +168,13 @@ impl Dialog {
             }
         }
         self.error.clone()
+    }
+
+    pub(super) fn picked_cue(&mut self, app: &EffectcraftApp, paths: Result<Vec<String>, String>) {
+        self.scene = paths.and_then(|paths| {
+            let [path] = paths.as_slice() else { return Err(tr("Choose one file to continue.").to_string()) };
+            app.session.choose_scene_cue(self.scene.clone()?, path.into())
+        });
     }
 
     pub(super) fn picked(&mut self, app: &EffectcraftApp, export: bool, paths: Result<Vec<String>, String>) {

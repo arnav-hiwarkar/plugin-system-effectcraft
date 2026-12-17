@@ -1,4 +1,6 @@
 mod art;
+mod cues;
+pub use cues::CueKind;
 mod particles;
 pub mod picture;
 use super::{LayerTarget, PreviewTask, preview};
@@ -16,6 +18,7 @@ pub struct Scene {
     offer: ToolOffer,
     target: LayerTarget,
     vertices: Vec<crate::VertexRef>,
+    cue: Option<cues::Source>,
     transfer: Option<art::Transfer>,
     pub description: String,
 }
@@ -25,10 +28,19 @@ impl Scene {
         matches!(self.offer.tool.command, Command::Picture(_))
     }
 
+    pub fn cue_kind(&self) -> Option<CueKind> {
+        CueKind::of(&self.offer.tool.command)
+    }
+    pub fn needs_cue(&self) -> Option<CueKind> {
+        self.cue_kind().filter(|_| self.cue.is_none())
+    }
     pub fn needs_file(&self) -> bool {
         matches!(self.offer.tool.command, Command::Art { .. }) && self.transfer.is_none()
     }
     pub fn apply_label(&self) -> &'static str {
+        if let Some(kind) = self.cue_kind() {
+            return kind.label();
+        }
         match self.transfer {
             Some(art::Transfer::Export(_)) => "Export Outlines to New File",
             Some(art::Transfer::Import(..)) => "Append Add Masks",
@@ -93,12 +105,16 @@ impl Session {
         let offer = self.plugin_review.tool_offer(Host::EffectCraft)?;
         let target = self.scene_target()?;
         let comp = target.project.comp(target.comp).ok_or("Missing composition.")?;
+        if CueKind::of(&offer.tool.command).is_some() {
+            let description = cues::describe(&target, &offer.tool.command)?;
+            return Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None });
+        }
         if comp.pixel_aspect != 1.0 {
             return Err("Choose a square-pixel composition.".into());
         }
         if let Command::Picture(settings) = &offer.tool.command {
             let description = picture::describe(&target, *settings)?;
-            return Ok(Scene { offer, target, description, vertices: vec![], transfer: None });
+            return Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None });
         }
         if target.layers.len() > bodies::MAX_BODIES {
             return Err("Select at most sixteen layers.".into());
@@ -107,7 +123,7 @@ impl Session {
         if let Command::Emitter(e) = &offer.tool.command {
             let vertices = self.state.selected_vertices.clone();
             let description = particles::describe(&target, e, &vertices)?;
-            return Ok(Scene { offer, target, description, vertices, transfer: None });
+            return Ok(Scene { offer, target, description, vertices, cue: None, transfer: None });
         }
         if target.layers.is_empty() {
             return Err("Select the scene layers in role order.".into());
@@ -127,7 +143,7 @@ impl Session {
                 start.seconds(),
                 if fit { "stretch to canvas" } else { "preserve pixels" }
             );
-            return Ok(Scene { offer, target, description, vertices: self.state.selected_vertices.clone(), transfer: None });
+            return Ok(Scene { offer, target, description, vertices: self.state.selected_vertices.clone(), cue: None, transfer: None });
         }
         let (roles, end, settings) = match &offer.tool.command {
             Command::Rig(r) => {
@@ -216,7 +232,7 @@ impl Session {
             }
             description.push_str(&format!("\n{i} · {} · {} (#{})", roles.map_or("Solid", |r| r[i]), l.name, id.0));
         }
-        Ok(Scene { offer, target, description, vertices: vec![], transfer: None })
+        Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None })
     }
 
     pub fn choose_scene_art(&self, mut scene: Scene, path: std::path::PathBuf, export: bool) -> Result<Scene, String> {
@@ -270,7 +286,7 @@ impl Session {
 
     pub fn enable_scene(&self, scene: &Scene) -> Result<Permission, String> {
         self.check_scene(scene, None)?;
-        if scene.is_picture() || scene.needs_file() || self.command_gate.is_some() {
+        if scene.is_picture() || scene.needs_cue().is_some() || scene.needs_file() || self.command_gate.is_some() {
             return Err("Choose and enable the tool from the desktop.".into());
         }
         let grant = self.plugin_review.enable_tool(&scene.offer, scene.target.clone())?;
@@ -284,7 +300,10 @@ impl Session {
         PreviewTask::start_interruptible(
             move |stop| {
                 let stopped = || ticket.is_cancelled() || stop.load(std::sync::atomic::Ordering::Acquire);
-                let (project, frames, summary, output) = if scene.transfer.is_some() {
+                let (project, frames, summary, output) = if let Some(source) = &scene.cue {
+                    let (project, frames, summary) = cues::stage(&scene, source, &stopped)?;
+                    (project, frames, summary, None)
+                } else if scene.transfer.is_some() {
                     art::stage(&scene, &stopped)?
                 } else if let Command::Emitter(e) = &scene.offer.tool.command {
                     let (project, frames, summary) = particles::stage(&scene, e, &stopped)?;
@@ -307,6 +326,9 @@ impl Session {
             return Err("Apply from the desktop dialog.".into());
         }
         self.check_scene(&p.scene, Some(&p))?;
+        if let Some(source) = &p.scene.cue {
+            source.checked_bytes(&|| preview.ticket.is_cancelled())?;
+        }
         p.grant.finish(&self.plugin_review, &self.scene_target()?, &preview.ticket)?;
         let label = match &p.scene.transfer {
             Some(art::Transfer::Export(path)) => return art::save(path, preview.output.as_deref().ok_or("Missing export preview.")?),
@@ -317,6 +339,7 @@ impl Session {
                 "Append Add Masks"
             }
             None if matches!(p.scene.offer.tool.command, Command::Emitter(_)) => "Add Particle Layer",
+            None if p.scene.cue.is_some() => p.scene.apply_label(),
             None => "Bake Scene Keys",
         };
         self.edit(label, None, |project, _| {

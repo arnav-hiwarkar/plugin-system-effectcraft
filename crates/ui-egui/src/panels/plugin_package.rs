@@ -86,6 +86,7 @@ pub(crate) enum Picker {
     Mesh(Box<Flow>),
     Art(Box<scene::Dialog>, bool),
     Picture(Box<scene::Dialog>),
+    Cue(Box<scene::Dialog>, effectcraft_engine::commands::plugin_review::scene::CueKind),
     Folder,
 }
 
@@ -243,6 +244,7 @@ fn choose(app: &mut EffectcraftApp, picker: Picker) {
         }
         Picker::Mesh(_) => Some("obj"),
         Picker::Picture(_) => Some("qoi"),
+        Picker::Cue(_, kind) => Some(kind.extension()),
         Picker::Art(..) => Some("json"),
         Picker::Folder => None,
     };
@@ -308,6 +310,15 @@ pub(crate) fn answered(app: &mut EffectcraftApp, serial: Option<u64>, paths: Res
         app.plugin_package = Some(Flow::Scene(dialog));
         return;
     }
+    if let Picker::Cue(mut dialog, _) = picker {
+        if blocked(app) {
+            app.dialog = None;
+            return;
+        }
+        dialog.picked_cue(app, paths);
+        app.plugin_package = Some(Flow::Scene(dialog));
+        return;
+    }
     if let Picker::Art(mut dialog, export) = picker {
         if blocked(app) {
             app.dialog = None;
@@ -347,6 +358,7 @@ enum Act {
     ChooseMesh,
     ChooseArt(bool),
     ChoosePicture,
+    ChooseCue(effectcraft_engine::commands::plugin_review::scene::CueKind),
     Browse,
     Bundled,
     Grade,
@@ -689,6 +701,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     Picker::Package => "Waiting for a package…",
                     Picker::Mesh(_) => "Waiting for an OBJ…",
                     Picker::Picture(_) => "Waiting for a new QOI file…",
+                    Picker::Cue(..) => "Waiting for a cue source…",
                     Picker::Art(..) => "Waiting for a path file…",
                     Picker::Folder => "Waiting for a folder…",
                 }));
@@ -907,6 +920,13 @@ fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
                 && let Some(Flow::Scene(dialog)) = app.plugin_package.take()
             {
                 choose(app, Picker::Picture(dialog));
+            }
+        }
+        Some(Act::ChooseCue(kind)) => {
+            if !blocked(app)
+                && let Some(Flow::Scene(dialog)) = app.plugin_package.take()
+            {
+                choose(app, Picker::Cue(dialog, kind));
             }
         }
         Some(Act::ChooseArt(export)) => {
