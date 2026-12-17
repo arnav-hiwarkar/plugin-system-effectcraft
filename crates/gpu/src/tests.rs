@@ -2730,3 +2730,22 @@ fn optical_linear_layers_keep_device_input_between_stacks() {
         assert_eq!(after.uploads - before.uploads, 1, "only the footage is uploaded");
     }
 }
+
+#[test]
+fn fractional_checker_preserves_coverage_at_large_layer_coordinates() {
+    let vals = [
+        ("anchor", Value::Vec2([-15542.12345, 15333.33456])),
+        ("sizeFrom", Value::Enum(1)),
+        ("width", n(32.)),
+        ("opacity", n(65.)),
+        ("blendingMode", Value::Enum(0)),
+    ];
+    for rendered in direct_renders_on("ec.generate.checkerboard", &vals, false, |w, h| {
+        let mut image = Image::new(w, h);
+        image.data.fill([1.; 4]);
+        image
+    }) {
+        let d = diff(&rendered.cpu.img, &rendered.gpu.img, 0.000001);
+        assert_eq!(d.over, 0, "{:?}", d.worst);
+    }
+}

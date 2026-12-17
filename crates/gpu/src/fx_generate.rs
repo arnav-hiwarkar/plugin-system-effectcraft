@@ -334,10 +334,16 @@ fn checkerboard(e: &mut Enc, ctx: &EffectCtx, b: GBuf) -> Option<GBuf> {
     let fh = (ctx.params.f("feather/featherHeight") * b.scale).max(1.0);
     let mut p = Params::default();
     p.u[0][0] = gen_mode(ctx.params.e("blendingMode"));
-    p.f[0] = [(0.5 - anchor.0) as f32, (0.5 - anchor.1) as f32, w as f32, h as f32];
-    p.f[1] = [fw as f32, fh as f32, ctx.params.f("opacity") as f32 / 100.0, 0.0];
+    let cols = effectcraft_effects::checker_axis(b.img.width, anchor.0, w, fw);
+    let rows = effectcraft_effects::checker_axis(b.img.height, anchor.1, h, fh);
+    let op = ctx.params.f("opacity") as f32 / 100.;
+    let mut terms = Vec::with_capacity(3 * (cols.len() + rows.len()));
+    for d in cols.into_iter().chain(rows) {
+        terms.extend([d as f32, (0.5 + 0.5 * d) as f32 * op, (0.5 - 0.5 * d) as f32 * op]);
+    }
+    p.f[1][2] = op;
     p.f[2] = ctx.params.color("color");
-    run(e, "gen_checker", &p, b, None, None)
+    run(e, "gen_checker", &p, b, None, Some(&terms))
 }
 
 fn grid(e: &mut Enc, ctx: &EffectCtx, b: GBuf) -> Option<GBuf> {

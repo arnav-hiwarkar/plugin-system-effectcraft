@@ -450,19 +450,6 @@ fn gen_cell_pattern(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // ---------------------------------------------------------------- Checkerboard / Grid / 4-Color
 
-// Signed distance (in feather units) to the nearest cell edge, positive in even cells.
-fn gen_axis(q: f32, size: f32, f: f32) -> f32 {
-    let u = q / size;
-    let fl = floor(u);
-    let fr = u - fl;
-    let d = min(fr, 1.0 - fr) * size;
-    let n = i32(fl);
-    let s = select(-1.0, 1.0, imod(n, 2) == 0);
-    return s * min(d / (f * 0.5), 1.0);
-}
-
-// u[0].x = mode; f[0] = (0.5 − anchor x, 0.5 − anchor y, cell w, cell h);
-// f[1] = (feather w, feather h, opacity); f[2] = colour.
 @compute @workgroup_size(16, 16)
 fn gen_checker(@builtin(global_invocation_id) gid: vec3<u32>) {
     let dims = out_dims();
@@ -470,10 +457,18 @@ fn gen_checker(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (p.x >= dims.x || p.y >= dims.y) {
         return;
     }
-    let sx = gen_axis(f32(p.x) + P.f[0].x, P.f[0].z, P.f[1].x);
-    let sy = gen_axis(f32(p.y) + P.f[0].y, P.f[0].w, P.f[1].y);
+    let ix = 3u * gid.x;
+    let iy = 3u * (u32(dims.x) + gid.y);
+    let sx = data[ix];
+    let sy = data[iy];
+    var coverage = (0.5 + 0.5 * sx * sy) * P.f[1].z;
+    if abs(sy) == 1.0 {
+        coverage = data[ix + select(2u, 1u, sy > 0.0)];
+    } else if abs(sx) == 1.0 {
+        coverage = data[iy + select(2u, 1u, sx > 0.0)];
+    }
     let o = textureLoad(src, p, 0);
-    let a = gen_alpha(clamp(0.5 + 0.5 * sx * sy, 0.0, 1.0) * P.f[1].z, o.w, P.u[0].x);
+    let a = gen_alpha(coverage, o.w, P.u[0].x);
     let c = P.f[2].xyz;
     textureStore(out, p, gen_blend(o, vec4<f32>(c * a, a), P.u[0].x));
 }

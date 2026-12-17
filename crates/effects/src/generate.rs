@@ -186,6 +186,20 @@ pub fn cell_size(ctx: &EffectCtx, offset: [f64; 2], scale: f64, anchor: (f64, f6
     (w.max(1.0), h.max(1.0))
 }
 
+/// One signed coverage per coordinate. Retain subpixel phase through the cell lookup.
+pub fn checker_axis(len: u32, anchor: f64, size: f64, feather: f64) -> Vec<f64> {
+    (0..len)
+        .map(|i| {
+            let u = (i as f64 + 0.5 - anchor) / size;
+            let cell = u.floor();
+            let fr = u - cell;
+            let d = fr.min(1.0 - fr) * size;
+            let sign = if (cell as i64).rem_euclid(2) == 0 { 1.0 } else { -1.0 };
+            sign * (d / (feather * 0.5)).min(1.0)
+        })
+        .collect()
+}
+
 fn checkerboard(ctx: &EffectCtx, mut b: Buf) -> Buf {
     let anchor = b.to_px(ctx.params.v2("anchor"));
     let (w, h) = cell_size(ctx, b.offset, b.scale, anchor);
@@ -196,18 +210,12 @@ fn checkerboard(ctx: &EffectCtx, mut b: Buf) -> Buf {
     let op = ctx.params.f("opacity") as f32 / 100.0;
     let mode = ctx.params.e("blendingMode");
     let keep_alpha = gen_mode(mode).is_none();
-    // Signed distance (in feather units) to the nearest cell edge, positive in even cells.
-    let axis = |p: f64, size: f64, f: f64| -> f64 {
-        let u = p / size;
-        let fr = u - u.floor();
-        let d = fr.min(1.0 - fr) * size;
-        let s = if (u.floor() as i64).rem_euclid(2) == 0 { 1.0 } else { -1.0 };
-        s * (d / (f * 0.5)).min(1.0)
-    };
+    let cols = checker_axis(b.img.width, anchor.0, w, fw);
+    let rows = checker_axis(b.img.height, anchor.1, h, fh);
     b.img.rows_mut().for_each(|(y, row)| {
         for (x, px) in row.iter_mut().enumerate() {
-            let sx = axis(x as f64 + 0.5 - anchor.0, w, fw);
-            let sy = axis(y as f64 + 0.5 - anchor.1, h, fh);
+            let sx = cols[x];
+            let sy = rows[y as usize];
             let a = gen_alpha(((0.5 + 0.5 * sx * sy) as f32).clamp(0.0, 1.0) * op, px[3], keep_alpha);
             *px = gen_blend(*px, [c[0] * a, c[1] * a, c[2] * a, a], mode);
         }
