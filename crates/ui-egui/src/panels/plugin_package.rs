@@ -33,6 +33,7 @@
 //! `dialog.pluginPackage.units<N>`, `dialog.pluginPackage.keySpacing`, `dialog.pluginPackage.keyEase`.
 
 mod card;
+mod inspection;
 mod paint;
 mod scene;
 mod track;
@@ -61,6 +62,7 @@ const PREVIEW_SIDE: u32 = 360;
 
 /// The review dialog or its enabled workspace.
 pub(crate) enum Flow {
+    Inspection(Box<inspection::Dialog>),
     Scene(Box<scene::Dialog>),
     Track(Box<track::Dialog>),
     Card(Box<card::Dialog>),
@@ -208,6 +210,9 @@ fn offered(app: &EffectcraftApp) -> Flow {
         let tool = offer.tool;
         let [a, b, c] = tool.version;
         let title = format!("{} · {} · {a}.{b}.{c}\n{}\n{} · {}", tool.title, tool.id, offer.status.digest, tool.command.name(), tool.command.permission());
+        if app.session.inspection_package() {
+            return Flow::Inspection(Box::new(inspection::Dialog::new(title, app.session.inspection_offer())));
+        }
         if app.session.tracking_package() {
             return Flow::Track(Box::new(track::Dialog::new(title, app.session.tracking_offer(), app.session.position_tracking_offer())));
         }
@@ -814,6 +819,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             ui.disable();
         }
         let error = match &mut flow {
+            Flow::Inspection(dialog) => dialog.show(app, ui, &mut act),
             Flow::Scene(scene) => scene.show(app, ui, &mut act),
             Flow::Track(track) => track.show(app, ui, &mut act),
             Flow::Card(card) => card.show(app, ui, &mut act),
@@ -981,7 +987,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             };
             match &flow {
                 Flow::Choose { .. } | Flow::Picking(..) => {}
-                Flow::Card(_) | Flow::Scene(_) | Flow::Track(_) => {}
+                Flow::Card(_) | Flow::Scene(_) | Flow::Track(_) | Flow::Inspection(_) => {}
                 Flow::Offered { offer, error, camera } => {
                     if error.is_some() || offer.layer_name().is_err() {
                         button(ui, "dialog.pluginPackage.review", "Review Again", false, true, Act::ReviewAgain);

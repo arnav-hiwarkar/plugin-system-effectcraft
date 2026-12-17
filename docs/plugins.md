@@ -16,6 +16,32 @@ Cancelling the save prompt keeps the current review and controls. Workers receiv
 signal without a join. A staged QOI still needs the current review to publish. Save keeps
 applied native edits, never the grant.
 
+## Inspect a composition before handoff
+
+Open the composition you want to check. In **Effect → Plugin Package…**, use
+**Choose Package…** for a single inspection package such as CleanSlate. For a
+local collection, choose **Browse Plugin Library**, select its folder and review
+the inspection entry, including an individual member of a suite.
+
+Check the composition number, package identity and rules. Only **Inspect** reads
+the stack. It checks every layer in timeline order, regardless of selection.
+A nested composition counts as one layer. Visibility follows the video switch,
+so a solo switch or a layer outside the current frame does not make it hidden.
+The package can check names, visibility, locks, layer count and canvas pixel count.
+It receives no source paths, media or thumbnails.
+
+Use **Previous** and **Next** to read each issue. Layer 1 is at the top. Long
+display names end in an ellipsis, but checks use the entire name. Canvas and
+layer-count issues refer to the composition. Browsing leaves the playhead,
+selection and undo history alone. **Cancel** discards the private report. Make
+any fixes in the timeline, then review and inspect again. Changing the project,
+composition, selection, playhead or package invalidates the review.
+
+Inspection refuses more than 4,096 layers or 4 MiB of combined layer names.
+Clear large selections before review if prompted. A package’s lower layer or
+pixel target produces a finding. It never shortens the scan. Nothing monitors
+the composition or writes a report to disk.
+
 ## Find saved results after reopening
 
 Open the composition and choose **Inspect Saved Results** in Plugin Workspace with no
