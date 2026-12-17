@@ -188,3 +188,23 @@ fn future_texture_settings_pass_through_and_survive_reset_and_resave() {
         s.execute("file.save", json!({})).unwrap();
     }
 }
+
+#[test]
+fn saved_inventory_does_not_validate_animated_recipe_from_static_value() {
+    use super::super::saved::{Inventory, State};
+    let mut s = fixture();
+    let layer = s.state.selected_layers[0].0;
+    let (p, v) = proposal(&s);
+    s.apply_scene(p, v).unwrap();
+    let recipe = motion_text(&s).to_owned();
+    s.execute("prop.addKey", json!({"layer":layer, "path":"effects/#1/motion", "time":0, "value":"{}"})).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keyed.ecproj");
+    s.execute("file.saveAs", json!({"path":path})).unwrap();
+    s.execute("file.closeProject", json!({})).unwrap();
+    s.execute("file.open", json!({"path":path})).unwrap();
+    assert_eq!(motion_text(&s), recipe);
+    let inventory = Inventory::inspect(&s).unwrap();
+    assert!(matches!(inventory.state(0, &s, None), State::Note(note) if note.contains("not checked")));
+    assert!(s.execute("effect.warning", json!({"layer":layer,"effect":ID})).unwrap()["warning"].is_string());
+}

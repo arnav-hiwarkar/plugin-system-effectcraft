@@ -158,13 +158,22 @@ impl Inventory {
                     drift::ID => "Drift",
                     _ => continue,
                 };
+                const NATIVE_ONLY: &str = "Native only · Use Effect Controls. No package identity was saved.";
                 let note = if effect.match_id == tile_motion::ID && effect.children.len() > MAX_CHILDREN {
                     result.partial = true;
                     "Texture settings not checked · Too many controls."
-                } else if effect.match_id == tile_motion::ID && effect.get("motion").is_none_or(|p| !tile_motion::supports_recipe(&p.value)) {
-                    "Unsupported saved texture settings · Try a compatible editor."
+                } else if effect.match_id == tile_motion::ID {
+                    // A static value cannot vouch for all frames. Inventory must
+                    // never evaluate expressions or walk arbitrary key sequences.
+                    match effect.get("motion") {
+                        Some(p) if !p.keys.is_empty() || p.expr.as_ref().is_some_and(|e| e.enabled) => {
+                            "Animated texture recipe not checked · Inspect individual frames in Effect Controls."
+                        }
+                        Some(p) if tile_motion::supports_recipe(&p.value) => NATIVE_ONLY,
+                        _ => "Unsupported saved texture settings · Try a compatible editor.",
+                    }
                 } else {
-                    "Native only · Use Effect Controls. No package identity was saved."
+                    NATIVE_ONLY
                 };
                 if push(kind, Source::Fixed(note)) {
                     result.partial = true;

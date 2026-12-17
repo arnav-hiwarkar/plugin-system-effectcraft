@@ -603,3 +603,7 @@ keeps the recipe and renders on reopen and export without the package. A newer
 package cannot replace that recipe. If the saved settings are unreadable,
 **Inspect Saved Results** and Effect Controls flag them. The effect passes
 through the input, and saving keeps the settings for a compatible editor.
+
+If a saved project animates the hidden recipe itself, the inventory marks it
+as unchecked. Inspect the affected frames in Effect Controls. Animating the
+visible **Phase** control alone does not trigger this warning.
