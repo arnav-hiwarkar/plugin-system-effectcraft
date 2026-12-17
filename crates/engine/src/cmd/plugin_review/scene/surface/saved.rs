@@ -1,6 +1,6 @@
 //! In-memory inventory only. Keep neither a package path nor a grant in a saved row.
 use super::super::{Permission, Scene};
-use super::{Record, fingerprint};
+use super::{Plan, Record, Upgrade, fingerprint, same_shape};
 use crate::Session;
 use craft_plugin_review::{
     library::{Catalog, Entry, Host, Route},
@@ -42,6 +42,50 @@ pub enum State<'a> {
 }
 
 impl Inventory {
+    pub fn upgrade<'a>(&self, index: usize, session: &Session, catalog: Option<&'a Catalog>) -> Option<&'a Entry> {
+        let row = self.rows.get(index)?;
+        let Source::Surface(record) = &row.source else { return None };
+        let catalog = catalog?;
+        if !self.current(session) || record.layer != row.layer.0 || session.state.selected_layers.as_slice() != [row.layer] || catalog.entries.len() > 1024 {
+            return None;
+        }
+        let newest = catalog
+            .entries
+            .iter()
+            .map(|entry| &entry.descriptor.status)
+            .filter(|s| s.id == record.id && s.version > record.version)
+            .max_by_key(|s| s.version)?;
+        let hint = Saved { id: &record.id, version: Some(newest.version), digest: &newest.digest, schema: record.schema };
+        let Recovery::Current(entry) = recovery::resolve(Some(hint), 1, Host::EffectCraft, catalog) else { return None };
+        (entry.descriptor.status.schema == tool::SCHEMA_ID
+            && entry.descriptor.operation == Command::Surface(record.settings.clone()).name()
+            && matches!(entry.target(Host::EffectCraft), Ok(t) if t.route == Route::Tool && t.refusal.is_none()))
+        .then_some(entry)
+    }
+
+    pub fn review_upgrade(&self, index: usize, session: &mut Session, catalog: Option<&Catalog>) -> Result<Scene, String> {
+        let entry = self.upgrade(index, session, catalog).ok_or("Inspect again and select the original surface with a newer package.")?;
+        let Source::Surface(record) = &self.rows[index].source else { return Err("Missing saved surface.".into()) };
+        session.plugin_review_entry(entry)?;
+        let offer = session.plugin_review.tool_offer(Host::EffectCraft)?;
+        let Command::Surface(default) = &offer.tool.command else { return Err("Choose a surface tool.".into()) };
+        if offer.status.id != record.id
+            || offer.status.version != entry.descriptor.status.version
+            || offer.status.digest != entry.descriptor.status.digest
+            || !same_shape(&record.settings, default)
+        {
+            return Err("Upgrade requires a newer version of the same package and surface type.".into());
+        }
+        let target = session.scene_target()?;
+        let plan = Plan {
+            settings: record.settings.clone(),
+            replace: true,
+            upgrade: Some(Box::new(Upgrade { source: entry.clone(), saved: record.clone(), defaults: default.clone() })),
+        };
+        let description = plan.describe(&target)?;
+        Ok(Scene { surface: Some(plan), offer, target, description, vertices: vec![], cue: None, transfer: None })
+    }
+
     pub fn inspect(session: &Session) -> Option<Self> {
         let comp = session.active_comp_id()?;
         let c = session.project.comp(comp)?;
@@ -112,8 +156,17 @@ impl Inventory {
 
     /// Consent is for the current original mesh and the reviewed file alone.
     pub fn enable(&self, index: usize, path: &std::path::Path, session: &Session, catalog: Option<&Catalog>, scene: &Scene) -> Result<Permission, String> {
-        let State::Review(entry) = self.state(index, session, catalog) else {
-            return Err("Surface or package changed. Inspect again.".into());
+        let changed = "Surface or package changed. Inspect again.";
+        let entry = if scene.upgrades_surface() {
+            let candidate = self.upgrade(index, session, catalog).ok_or(changed)?;
+            let reviewed = scene.surface.as_ref().and_then(|plan| plan.upgrade.as_ref()).ok_or(changed)?;
+            if reviewed.source.path != candidate.path || reviewed.saved.layer != scene.target.layer.0 {
+                return Err(changed.into());
+            }
+            candidate
+        } else {
+            let State::Review(entry) = self.state(index, session, catalog) else { return Err(changed.into()) };
+            entry
         };
         session.check_scene(scene, None)?;
         let status = &entry.descriptor.status;

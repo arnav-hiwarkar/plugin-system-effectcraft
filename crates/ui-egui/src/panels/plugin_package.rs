@@ -487,7 +487,12 @@ fn library_action(app: &mut EffectcraftApp, action: library::Action) {
     }
 }
 
-fn saved_results(app: &mut EffectcraftApp, ui: &mut egui::Ui) -> Option<(usize, library::Entry)> {
+enum SavedAction {
+    Original(Box<library::Entry>),
+    Upgrade(std::path::PathBuf),
+}
+
+fn saved_results(app: &mut EffectcraftApp, ui: &mut egui::Ui) -> Option<(usize, SavedAction)> {
     use effectcraft_engine::commands::plugin_review::scene::saved::{Inventory, State};
     let inspect = ui.button(tr("Inspect Saved Results"));
     app.auto.add("pluginWorkspace.inspect", inspect.rect, "Inspect Saved Results");
@@ -526,8 +531,19 @@ fn saved_results(app: &mut EffectcraftApp, ui: &mut egui::Ui) -> Option<(usize, 
                     .inner;
                 app.auto.add(&format!("pluginWorkspace.surface.{index}"), button.rect, &label);
                 if button.clicked() {
-                    return Some((index, entry.clone()));
+                    return Some((index, SavedAction::Original(Box::new(entry.clone()))));
                 }
+            }
+        }
+        if let Some(entry) = inventory.upgrade(index, &app.session, app.plugin_library.report()) {
+            let status = &entry.descriptor.status;
+            let [a, b, c] = status.version;
+            let label = format!("{} #{} · {a}.{b}.{c}", tr("Review Surface Upgrade on Layer"), row.layer.0);
+            let button =
+                ui.push_id((app.plugin_project_epoch, app.session.revision, row.layer.0, &entry.path, &status.digest), |ui| ui.button(label.as_str())).inner;
+            app.auto.add(&format!("pluginWorkspace.upgrade.{index}"), button.rect, &label);
+            if button.clicked() {
+                return Some((index, SavedAction::Upgrade(entry.path.clone())));
             }
         }
     }
@@ -584,9 +600,21 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
             }
             ui.separator();
             if !disabled && app.dialog.is_none() {
-                if let Some((index, entry)) = saved_results(app, ui) {
-                    let path = entry.path.clone();
-                    library_action(app, library::Action::Review(entry));
+                if let Some((index, action)) = saved_results(app, ui) {
+                    let path = match action {
+                        SavedAction::Original(entry) => {
+                            let path = entry.path.clone();
+                            library_action(app, library::Action::Review(*entry));
+                            path
+                        }
+                        SavedAction::Upgrade(path) => {
+                            let Some(inventory) = &app.saved_plugins else { return };
+                            let proposal = inventory.review_upgrade(index, &mut app.session, app.plugin_library.report());
+                            app.plugin_package = Some(Flow::Scene(Box::new(scene::Dialog::new(tr("Review Surface Upgrade").to_string(), proposal))));
+                            app.dialog = Some(Dialog::PluginPackage);
+                            path
+                        }
+                    };
                     if let Some(Flow::Scene(dialog)) = &mut app.plugin_package {
                         dialog.saved_row = Some((index, path));
                     }
@@ -821,6 +849,10 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
     super::dialogs::modal_vertical(ctx, "Plugin Package", vec2(560.0, height), t, |ui| {
         if automated {
             ui.disable();
+            if matches!(&flow, Flow::Scene(dialog) if dialog.saved_row.is_some()) {
+                ui.label(tr("Saved results are private and hidden during automation."));
+                return;
+            }
             if matches!(flow, Flow::Inspection(_)) {
                 ui.label(tr("Inspection findings are private and hidden during automation."));
                 return;

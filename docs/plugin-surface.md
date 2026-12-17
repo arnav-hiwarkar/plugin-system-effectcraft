@@ -36,3 +36,25 @@ permission. Playback and export use the embedded mesh directly. Older meshes,
 copies, manually changed geometry, unsupported records and different packages
 cannot regenerate in place. If the project, selection, playhead or reviewed
 package changes during review, start again.
+
+## Upgrade a saved surface
+
+Select the original unlocked mesh alone and choose **Inspect Saved Results**.
+**Review Surface on Layer** still requires the exact saved version and digest.
+To try a newer release, refresh the folder and choose **Review Surface Upgrade
+on Layer**. You can do this even if the original file is missing. EffectCraft
+checks the highest newer version with the same package ID. If it is ambiguous,
+unsupported or a different shape, resolve the conflict or choose a folder
+containing the intended compatible release. A changed file at the same version
+cannot upgrade a mesh.
+
+Compare the saved and proposed versions, digests and settings. The proposal
+starts with your saved values. Edit them or choose **Reset to Package Defaults**
+to try the newer values. Choose **Enable Upgrade for This Mesh**, then **Preview
+Scene**. Switch between **Saved geometry** and **Proposed geometry** at the
+same viewing angle. The summary reports whether the native geometry changes.
+
+**Upgrade Surface Mesh** replaces the local mesh and its package record together,
+even if only the record changes. One Undo restores both. Cancel keeps the original.
+The file is checked again at approval, preview and apply. If it changes, refresh
+the folder and start over. No permission is saved.

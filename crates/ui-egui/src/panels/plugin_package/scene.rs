@@ -190,7 +190,9 @@ impl Dialog {
         let scene = match &self.scene {
             Ok(s) => s,
             Err(e) => {
-                if ui.button(tr("Review Again")).clicked() {
+                if self.saved_row.is_some() {
+                    ui.label(tr("Cancel and inspect saved results again to start a new review."));
+                } else if ui.button(tr("Review Again")).clicked() {
                     *act = Some(Act::ReviewAgain);
                 }
                 return Some(e.clone());
@@ -243,6 +245,8 @@ impl Dialog {
                 "Enable Shake Keys Only"
             } else if scene.is_lighting() {
                 "Enable for This Material and Composition"
+            } else if scene.upgrades_surface() {
+                "Enable Upgrade for This Mesh"
             } else if scene.regenerates_surface() {
                 "Enable for This Mesh"
             } else if scene.is_duplicate() || scene.is_surface() || scene.is_delivery() || scene.is_guides() {
@@ -281,7 +285,7 @@ impl Dialog {
                     Err(e) => self.error = Some(e),
                 }
             }
-            if self.error.is_some() && ui.button(tr("Review Again")).clicked() {
+            if self.error.is_some() && self.saved_row.is_none() && ui.button(tr("Review Again")).clicked() {
                 *act = Some(Act::ReviewAgain);
             }
             return self.error.clone();
@@ -347,7 +351,13 @@ impl Dialog {
                             self.bounds.extend_with(egui::pos2(x as f32, y as f32));
                         }
                     }
-                    self.index = if emitter.is_some() { self.particles.index_bake(scene, &preview, self.bounds) } else { preview.frames().len() / 2 };
+                    self.index = if emitter.is_some() {
+                        self.particles.index_bake(scene, &preview, self.bounds)
+                    } else if scene.upgrades_surface() {
+                        preview.frames().len() * 3 / 4
+                    } else {
+                        preview.frames().len() / 2
+                    };
                     self.shown = Some(preview);
                 }
                 Err(e) => self.error = Some(e),
@@ -363,6 +373,19 @@ impl Dialog {
             ui.label(&preview.summary);
             if emitter.is_some() {
                 self.particles.seek(ui, &mut self.index, preview.frames().len().saturating_sub(1));
+            } else if scene.upgrades_surface() {
+                let views = preview.frames().len() / 2;
+                if views == 0 {
+                    return Some(tr("Missing preview sample.").to_string());
+                }
+                let mut angle = self.index % views;
+                let mut proposed = self.index >= views;
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut proposed, false, tr("Saved geometry"));
+                    ui.selectable_value(&mut proposed, true, tr("Proposed geometry"));
+                    ui.add(egui::Slider::new(&mut angle, 0..=views - 1).text(tr("Viewing angle")));
+                });
+                self.index = if proposed { views + angle } else { angle };
             } else if !scene.is_duplicate() && !scene.is_delivery() && !scene.is_guides() && !scene.is_mix() {
                 ui.add(egui::Slider::new(&mut self.index, 0..=preview.frames().len().saturating_sub(1)).text(tr("Preview sample")));
             }
@@ -379,6 +402,13 @@ impl Dialog {
                 let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.), egui::Sense::hover());
                 if emitter.is_some() {
                     crate::a11y::graphic(ui, response.id.with("particle_centers"), rect, &format!("{} · {}", tr("Particle positions"), frame.detail));
+                } else if scene.upgrades_surface() {
+                    crate::a11y::graphic(
+                        ui,
+                        response.id.with("surface_upgrade"),
+                        rect,
+                        &format!("{} · {} · {}", tr("Surface wireframe"), frame.detail, preview.summary),
+                    );
                 }
                 let scale = ((rect.width() - 12.) / self.bounds.width().max(1.)).min((rect.height() - 12.) / self.bounds.height().max(1.));
                 let color = ui.visuals().text_color();

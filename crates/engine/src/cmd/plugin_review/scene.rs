@@ -134,6 +134,9 @@ impl Scene {
         if self.is_shake() {
             return "Apply Shake";
         }
+        if self.upgrades_surface() {
+            return "Upgrade Surface Mesh";
+        }
         if let Some(plan) = &self.surface {
             return if plan.replace { "Regenerate Surface Mesh" } else { "Add Surface Mesh" };
         }
@@ -485,6 +488,7 @@ impl Session {
             return Err("Approve both wipe files in the desktop dialog.".into());
         }
         let ticket = p.grant.begin(&self.plugin_review, &self.scene_target()?)?;
+        p.scene.check_upgrade_source().inspect_err(|_| p.cancel())?;
         match &p.scene.offer.tool.command {
             Command::Reveal(settings) => return filter::preview(p, ticket, reveal::job(self, p.scene.target.clone(), settings.clone(), p.reveal_file), wake),
             Command::Filter(settings) => return filter::preview(p, ticket, filter::job(self, p.scene.target.clone(), *settings), wake),
@@ -567,6 +571,7 @@ impl Session {
             return Err("Apply from the desktop dialog.".into());
         }
         self.check_scene(&p.scene, Some(&p))?;
+        p.scene.check_upgrade_source()?;
         if let Command::Flow(settings) = p.scene.offer.tool.command {
             p.movie.ok_or("Missing approved movie.")?.verify(&p.scene.target, settings)?;
         }

@@ -64,6 +64,10 @@ when you enable it. Preview before applying. Copies, changed geometry and unsupp
 records retain their native mesh. Deselect the mesh to create a separate surface
 through a normal package review.
 
+For a newer release of the same package, use the separate **Review Surface
+Upgrade on Layer** action to [compare geometry and settings](plugin-surface.md#upgrade-a-saved-surface).
+Exact recovery never selects a newer version automatically.
+
 Optical Stack, Reviewed Filter, Beacon and Drift are identified by native effect type.
 Edit them in Effect Controls. Their presence does not identify a package. Ordinary
 meshes, keys, layers and other edits without distinctive metadata are omitted.

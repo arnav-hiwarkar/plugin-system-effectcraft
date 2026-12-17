@@ -7,6 +7,10 @@ fn ribbon(phase: f32) -> Surface {
 
 fn preview(s: &Session, scene: &Scene) -> (Permission, Preview) {
     let p = s.enable_scene(scene).unwrap();
+    approved_preview(s, p)
+}
+
+fn approved_preview(s: &Session, p: Permission) -> (Permission, Preview) {
     let (tx, rx) = std::sync::mpsc::channel();
     let task = s
         .preview_scene(&p, move || {
@@ -100,6 +104,11 @@ fn copies_locks_changed_packages_and_manual_vertices_are_never_replaced() {
     assert!(s.scene_offer().is_err());
     let inventory = saved::Inventory::inspect(&s).unwrap();
     assert!(matches!(inventory.state(0, &s, None), saved::State::Note(note) if note.contains("Changed geometry")));
+    let dir = tempfile::tempdir().unwrap();
+    tool.version = [2, 0, 0];
+    std::fs::write(dir.path().join("new.craftplugin"), tool.pack().unwrap()).unwrap();
+    let catalog = craft_plugin_review::library::Catalog::scan(dir.path(), || false).unwrap();
+    assert!(inventory.review_upgrade(0, &mut s, Some(&catalog)).is_err());
 }
 
 #[test]
@@ -194,6 +203,119 @@ fn saved_review_needs_a_current_layer_and_original_file_at_consent() {
     s.project = Arc::new((*before).clone());
     assert!(matches!(inventory.state(0, &s, Some(&catalog)), State::Note(_)));
     assert!(inventory.enable(0, &path, &s, Some(&catalog), &scene).is_err());
+}
+
+#[test]
+fn explicit_upgrade_compares_both_meshes_and_undo_restores_exact_recovery() {
+    use craft_plugin_review::library::Catalog;
+    use saved::{Inventory, State};
+    let (mut s, mut tool) = created();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("original.craftplugin"), tool.pack().unwrap()).unwrap();
+    tool.version = [1, 1, 0];
+    tool.command = Command::Surface(ribbon(-0.5));
+    let path = dir.path().join("new.craftplugin");
+    std::fs::write(&path, tool.pack().unwrap()).unwrap();
+    let catalog = Catalog::scan(dir.path(), || false).unwrap();
+    let cid = s.active_comp_id().unwrap();
+    Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().layers[0].name = "My ribbon".into();
+    let before = s.project.clone();
+    let inventory = Inventory::inspect(&s).unwrap();
+    let State::Review(original) = inventory.state(0, &s, Some(&catalog)) else { panic!() };
+    let mut scene = inventory.review_upgrade(0, &mut s, Some(&catalog)).unwrap();
+    assert!(!s.plugin_review_status().unwrap().enabled);
+    assert!(s.scene_offer().is_err());
+    assert!(scene.description.contains(&original.descriptor.status.digest));
+    assert!(scene.description.contains(&scene.offer.status.digest));
+    assert_eq!(scene.surface_settings(), Some(&ribbon(0.25)));
+    scene.configure_surface(None).unwrap();
+    assert_eq!(scene.surface_settings(), Some(&ribbon(-0.5)));
+    let p = inventory.enable(0, &path, &s, Some(&catalog), &scene).unwrap();
+    let (p, v) = approved_preview(&s, p);
+    let (old, new) = v.frames().split_at(v.frames().len() / 2);
+    assert_eq!(old.len(), new.len());
+    assert!(old.iter().zip(new).any(|(a, b)| a.lines != b.lines));
+    assert!(Arc::ptr_eq(&before, &s.project));
+    s.apply_scene(p, v).unwrap();
+    let mut expected = before.comp(cid).unwrap().clone();
+    expected.layers[0].source = s.active_comp().unwrap().layers[0].source.clone();
+    assert_eq!(s.active_comp(), Some(&expected));
+    assert_eq!(s.scene_offer().unwrap().surface_settings(), Some(&ribbon(-0.5)));
+    assert!(s.undo());
+    assert_eq!(s.active_comp(), before.comp(cid));
+    s.plugin_review_entry(original).unwrap();
+    assert_eq!(s.scene_offer().unwrap().surface_settings(), Some(&ribbon(0.25)));
+}
+
+#[test]
+fn upgrade_refuses_incompatible_ambiguous_and_stale_sources() {
+    use craft_plugin_review::library::Catalog;
+    let (mut s, mut tool) = created();
+    let before = s.project.clone();
+    let inventory = saved::Inventory::inspect(&s).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("candidate.craftplugin");
+    let scan = |tool: &Tool| {
+        std::fs::write(&path, tool.pack().unwrap()).unwrap();
+        Catalog::scan(dir.path(), || false).unwrap()
+    };
+    tool.command = Command::Surface(ribbon(0.5));
+    assert!(inventory.upgrade(0, &s, Some(&scan(&tool))).is_none());
+    tool.version = [2, 0, 0];
+    let catalog = scan(&tool);
+    let mut duplicate = catalog.clone();
+    duplicate.entries.push(catalog.entries[0].clone());
+    assert!(inventory.upgrade(0, &s, Some(&duplicate)).is_none());
+    let mut future = catalog.clone();
+    future.entries[0].descriptor.status.schema = "craft.tool.2";
+    assert!(inventory.upgrade(0, &s, Some(&future)).is_none());
+    let mut other = tool.clone();
+    other.id = "studio.other.surface".into();
+    assert!(inventory.upgrade(0, &s, Some(&scan(&other))).is_none());
+    other.id = tool.id.clone();
+    other.command = Command::Surface(Surface::WaveSheet { cells: [8, 4], cycles: [2, 1], amplitude: 0.2, phase: 0. });
+    assert!(inventory.review_upgrade(0, &mut s, Some(&scan(&other))).is_err());
+    assert!(inventory.review_upgrade(0, &mut s, Some(&catalog)).is_err());
+    let catalog = scan(&tool);
+    let scene = inventory.review_upgrade(0, &mut s, Some(&catalog)).unwrap();
+    let enable = || inventory.enable(0, &path, &s, Some(&catalog), &scene);
+    let p = enable().unwrap();
+    scan(&other);
+    assert!(enable().is_err());
+    assert!(s.preview_scene(&p, || {}).is_err());
+    scan(&tool);
+    assert!(s.preview_scene(&p, || {}).is_err());
+    let (p, v) = approved_preview(&s, enable().unwrap());
+    scan(&other);
+    assert!(s.apply_scene(p, v).is_err());
+    assert!(Arc::ptr_eq(&before, &s.project));
+}
+
+#[test]
+fn upgrade_can_keep_geometry_and_save_only_the_new_identity() {
+    use craft_plugin_review::library::Catalog;
+    let (mut s, mut tool) = created();
+    let before = s.project.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("candidate.craftplugin");
+    tool.version = [1, 0, 1];
+    std::fs::write(&path, tool.pack().unwrap()).unwrap();
+    let catalog = Catalog::scan(dir.path(), || false).unwrap();
+    let inventory = saved::Inventory::inspect(&s).unwrap();
+    let scene = inventory.review_upgrade(0, &mut s, Some(&catalog)).unwrap();
+    let p = inventory.enable(0, &path, &s, Some(&catalog), &scene).unwrap();
+    let (p, v) = approved_preview(&s, p);
+    let (old, new) = v.frames().split_at(v.frames().len() / 2);
+    assert!(old.iter().zip(new).all(|(a, b)| a.lines == b.lines));
+    s.apply_scene(p, v).unwrap();
+    s.project = Arc::new(Project::from_json(&s.project.to_file_json().unwrap()).unwrap());
+    let c = s.active_comp().unwrap();
+    let LayerSource::Mesh { geometry: original } = &before.comp(s.active_comp_id().unwrap()).unwrap().layers[0].source else { panic!() };
+    let LayerSource::Mesh { geometry: upgraded } = &c.layers[0].source else { panic!() };
+    assert_eq!(original.vertices(), upgraded.vertices());
+    assert_eq!(original.triangles(), upgraded.triangles());
+    assert_ne!(original.surface_recipe(), upgraded.surface_recipe());
+    assert_eq!(s.scene_offer().unwrap().surface_settings(), Some(&ribbon(0.25)));
 }
 
 #[test]

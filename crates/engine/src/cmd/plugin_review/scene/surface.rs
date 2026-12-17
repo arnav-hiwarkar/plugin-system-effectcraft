@@ -5,7 +5,7 @@ use effectcraft_project::{EmbeddedMesh, Renderer, build};
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
     schema: u8,
@@ -39,9 +39,17 @@ fn same_shape(a: &Surface, b: &Surface) -> bool {
 }
 
 #[derive(Clone)]
+struct Upgrade {
+    source: craft_plugin_review::library::Entry,
+    saved: Record,
+    defaults: Surface,
+}
+
+#[derive(Clone)]
 pub(super) struct Plan {
     pub(super) settings: Surface,
     pub(super) replace: bool,
+    upgrade: Option<Box<Upgrade>>,
 }
 
 impl Plan {
@@ -62,7 +70,7 @@ impl Plan {
             }
         }
         let Some(mesh) = selected else {
-            return Ok(Self { settings: default.clone(), replace: false });
+            return Ok(Self { settings: default.clone(), replace: false, upgrade: None });
         };
         let missing = "Missing or unsupported surface settings. Deselect the layer to add a new mesh.";
         let record: Record = serde_json::from_str(mesh.surface_recipe().ok_or(missing)?).map_err(|_| missing)?;
@@ -82,26 +90,56 @@ impl Plan {
         if record.output != fingerprint(mesh, &record.settings)? {
             return Err("Surface geometry changed. Deselect it to create a separate mesh.".into());
         }
-        Ok(Self { settings: record.settings, replace: true })
+        Ok(Self { settings: record.settings, replace: true, upgrade: None })
     }
 
     pub(super) fn describe(&self, t: &LayerTarget) -> Result<String, String> {
         let c = t.project.comp(t.comp).ok_or("Missing composition.")?;
-        let surface = &self.settings;
+        if let Some(upgrade) = &self.upgrade {
+            let saved = &upgrade.saved;
+            let new = &upgrade.source.descriptor.status;
+            let [a, b, d] = saved.version;
+            let [x, y, z] = new.version;
+            return Ok(format!(
+                "{} · Layer #{} · local geometry only\nSaved {a}.{b}.{d} · SHA-256 {}\nSaved settings · {}\nUpgrade {x}.{y}.{z} · SHA-256 {}\nDefaults · {}\nProposed · {}\nUndo restores the saved mesh and package record.",
+                saved.id,
+                t.layer.0,
+                saved.digest,
+                parameters(&saved.settings),
+                new.digest,
+                parameters(&upgrade.defaults),
+                parameters(&self.settings)
+            ));
+        }
         let action = if self.replace {
             format!("Replace only the local geometry of layer #{}.", t.layer.0)
         } else {
             "Add one centered mesh for the full duration.".to_string()
         };
-        let (name, cells, parameters) = match surface {
-            Surface::WaveSheet { cells, cycles, amplitude, phase } => ("Wave sheet", cells, format!("cycles {cycles:?}, amplitude {amplitude}, phase {phase}")),
-            Surface::TwistedRibbon { cells, width, twist, phase } => ("Twisted ribbon", cells, format!("width {width}, twist {twist}, phase {phase}")),
-        };
-        Ok(format!("Composition #{} · {} × {} · {action}\n{name} · {} × {} cells · {parameters}", t.comp.0, c.width, c.height, cells[0], cells[1]))
+        Ok(format!("Composition #{} · {} × {} · {action}\n{}", t.comp.0, c.width, c.height, parameters(&self.settings)))
     }
 }
 
+fn parameters(surface: &Surface) -> String {
+    let (name, cells, parameters) = match surface {
+        Surface::WaveSheet { cells, cycles, amplitude, phase } => ("Wave sheet", cells, format!("cycles {cycles:?}, amplitude {amplitude}, phase {phase}")),
+        Surface::TwistedRibbon { cells, width, twist, phase } => ("Twisted ribbon", cells, format!("width {width}, twist {twist}, phase {phase}")),
+    };
+    format!("{name} · {} × {} cells · {parameters}", cells[0], cells[1])
+}
+
 impl Scene {
+    pub fn upgrades_surface(&self) -> bool {
+        self.surface.as_ref().is_some_and(|plan| plan.upgrade.is_some())
+    }
+
+    pub(super) fn check_upgrade_source(&self) -> Result<(), String> {
+        if let Some(upgrade) = self.surface.as_ref().and_then(|plan| plan.upgrade.as_ref()) {
+            upgrade.source.read()?;
+        }
+        Ok(())
+    }
+
     pub fn regenerates_surface(&self) -> bool {
         self.surface.as_ref().is_some_and(|plan| plan.replace)
     }
@@ -132,15 +170,32 @@ pub(super) fn stage(t: &LayerTarget, offer: &ToolOffer, plan: &Plan, stopped: &d
     let geometry = EmbeddedMesh::new(mesh.vertices, mesh.triangles)?;
     let size = (f64::from(c.width.min(c.height)) * 0.7).max(1.);
     let scale_note = if plan.replace { "local mesh before layer dimensions and animation".to_string() } else { format!("{size:.1} px per unit") };
-    let summary = format!(
+    let mut summary = format!(
         "{} vertices · {} triangles · {scale_note} · sampled wireframe, before camera and lighting",
         geometry.vertices().len(),
         geometry.triangles().len()
     );
+    let mut frames = Vec::new();
+    if let Some(upgrade) = &plan.upgrade {
+        let Some(LayerSource::Mesh { geometry: original }) = c.layer(t.layer).map(|layer| &layer.source) else { return Err("Missing original mesh.".into()) };
+        let change =
+            if original.vertices() == geometry.vertices() && original.triangles() == geometry.triangles() { "Geometry unchanged" } else { "Geometry changed" };
+        summary = format!("{change} · Saved {} vertices · {} triangles\nProposed {summary}", original.vertices().len(), original.triangles().len());
+        frames.extend(wireframes(original, &upgrade.saved.settings, size, t.time.seconds(), "Saved · ", stopped)?);
+    }
+    let prefix = if plan.upgrade.is_some() { "Proposed · " } else { "" };
+    frames.extend(wireframes(&geometry, surface, size, t.time.seconds(), prefix, stopped)?);
+    let project = replace_geometry(t, offer, plan, geometry, size)?;
+    Ok((project, frames, summary))
+}
+
+fn wireframes(geometry: &EmbeddedMesh, surface: &Surface, size: f64, seconds: f64, prefix: &str, stopped: &dyn Fn() -> bool) -> Result<Vec<Frame>, String> {
     let [cols, rows] = match surface {
         Surface::WaveSheet { cells, .. } | Surface::TwistedRibbon { cells, .. } => cells.map(usize::from),
     };
-    // The SDK returns a row-major grid. Keep every vertex along each displayed contour.
+    if rows == 0 || cols == 0 || geometry.vertices().len() != (cols + 1) * (rows + 1) {
+        return Err("The mesh no longer matches its saved grid.".into());
+    }
     let mut frames = Vec::new();
     for angle in [-60_f64, -30., 0., 30., 60.] {
         let (s, c) = angle.to_radians().sin_cos();
@@ -161,8 +216,14 @@ pub(super) fn stage(t: &LayerTarget, offer: &ToolOffer, plan: &Plan, stopped: &d
             }
             lines.push((0..=rows).map(|y| project_point(i * cols / cols.min(10), y)).collect());
         }
-        frames.push(Frame { seconds: t.time.seconds(), lines, particles: vec![], detail: format!("View tilt {angle}° · static mesh") });
+        frames.push(Frame { seconds, lines, particles: vec![], detail: format!("{prefix}View tilt {angle}° · static mesh") });
     }
+    Ok(frames)
+}
+
+fn replace_geometry(t: &LayerTarget, offer: &ToolOffer, plan: &Plan, geometry: EmbeddedMesh, size: f64) -> Result<Project, String> {
+    let c = t.project.comp(t.comp).ok_or("Missing composition.")?;
+    let surface = &plan.settings;
     let mut project = (*t.project).clone();
     let source = LayerSource::Mesh { geometry: geometry.into() };
     let attach = |layer: &mut Layer| -> Result<(), String> {
@@ -187,7 +248,7 @@ pub(super) fn stage(t: &LayerTarget, offer: &ToolOffer, plan: &Plan, stopped: &d
         if previous == layer.source {
             return Err("Change surface settings before regenerating.".into());
         }
-        return Ok((project, frames, summary));
+        return Ok(project);
     }
     let mut layer = build::layer(&mut project, c, "Surface", source, (c.width, c.height), None);
     attach(&mut layer)?;
@@ -195,5 +256,5 @@ pub(super) fn stage(t: &LayerTarget, offer: &ToolOffer, plan: &Plan, stopped: &d
         layer.props.prop_mut(path).ok_or("Missing mesh dimensions.")?.value = Value::Scalar(size);
     }
     project.comp_mut(t.comp).ok_or("Missing composition.")?.layers.insert(0, layer);
-    Ok((project, frames, summary))
+    Ok(project)
 }
