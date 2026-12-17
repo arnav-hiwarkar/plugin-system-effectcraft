@@ -119,7 +119,7 @@ impl Dialog {
                     None
                 } else {
                     let existing = run.correction(self.frame, self.corner);
-                    let mut delta = existing.unwrap_or_default();
+                    let mut delta = existing.or_else(|| run.evaluated_offset(self.frame, self.corner)).unwrap_or_default();
                     let changed = ui
                         .horizontal(|ui| {
                             let x = ui.add(egui::Slider::new(&mut delta[0], -128.0..=128.0).text(tr("Offset X")));

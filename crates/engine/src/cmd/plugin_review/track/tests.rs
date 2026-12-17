@@ -89,6 +89,10 @@ fn four_native_tracks_survive_reopen_and_undo_together() {
     run.correct(2, 0, Some([4., 0.])).unwrap();
     let adjusted = run.output(1).unwrap();
     assert!(adjusted[0][0] > middle[0][0] + 1.);
+    assert!(run.correction(1, 0).is_none());
+    let sampled = run.evaluated_offset(1, 0).unwrap();
+    run.correct(1, 0, Some(sampled)).unwrap();
+    assert_eq!(run.output(1).unwrap(), adjusted);
     assert_eq!(run.output(0).unwrap(), initial);
     assert_eq!(run.output(1).unwrap(), adjusted);
     assert!(Arc::ptr_eq(&s.project, &before));

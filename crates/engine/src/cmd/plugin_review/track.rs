@@ -392,6 +392,14 @@ impl Run {
         Ok(())
     }
 
+    /// Offset on the evaluated curve, including frames without a key.
+    pub fn evaluated_offset(&self, frame: usize, corner: usize) -> Option<[f64; 2]> {
+        let sample = self.frame(frame).ok()?;
+        let [x, y] = *sample.measured.get(corner)?;
+        let [u, v] = sample.corrected[corner];
+        Some([u - x, v - y])
+    }
+
     pub fn correction(&self, frame: usize, corner: usize) -> Option<[f64; 2]> {
         let State::Review { keys, .. } = &self.state else { return None };
         keys.iter().find(|k| (k.frame, k.corner) == (frame, corner)).map(|k| k.offset)
