@@ -85,6 +85,7 @@ pub(crate) enum Picker {
     Package,
     Mesh(Box<Flow>),
     Art(Box<scene::Dialog>, bool),
+    Track(Box<track::Dialog>, bool),
     Picture(Box<scene::Dialog>),
     Cue(Box<scene::Dialog>, effectcraft_engine::commands::plugin_review::scene::CueKind),
     Folder,
@@ -235,6 +236,7 @@ fn choose(app: &mut EffectcraftApp, picker: Picker) {
     static PICK: AtomicU64 = AtomicU64::new(1);
     let serial = PICK.fetch_add(1, Ordering::Relaxed);
     let picture = matches!(&picker, Picker::Picture(_));
+    let save_track = matches!(&picker, Picker::Track(_, true));
     let export = matches!(&picker, Picker::Art(_, true));
     let art = matches!(&picker, Picker::Art(..));
     let extension = match &picker {
@@ -245,7 +247,7 @@ fn choose(app: &mut EffectcraftApp, picker: Picker) {
         Picker::Mesh(_) => Some("obj"),
         Picker::Picture(_) => Some("qoi"),
         Picker::Cue(_, kind) => Some(kind.extension()),
-        Picker::Art(..) => Some("json"),
+        Picker::Art(..) | Picker::Track(..) => Some("json"),
         Picker::Folder => None,
     };
     app.dialog = Some(Dialog::PluginPackage);
@@ -254,7 +256,9 @@ fn choose(app: &mut EffectcraftApp, picker: Picker) {
         let tx = app.dialog_answers.0.clone();
         app.file_dialogs.opened();
         spawn(
-            if picture {
+            if save_track {
+                FileDialog::Save { default: "Track.json".into(), ext: "json".into(), project: false }
+            } else if picture {
                 FileDialog::Save { default: "ProofFrame.qoi".into(), ext: "qoi".into(), project: false }
             } else if export {
                 FileDialog::Save { default: "Outlines.json".into(), ext: "json".into(), project: false }
@@ -270,6 +274,7 @@ fn choose(app: &mut EffectcraftApp, picker: Picker) {
         return;
     }
     let paths = match extension {
+        _ if save_track => app.hooks.save_dialog("Track.json").map(|path| path.into_iter().collect()),
         _ if picture => app.hooks.save_dialog("ProofFrame.qoi").map(|path| path.into_iter().collect()),
         _ if export => app.hooks.save_dialog("Outlines.json").map(|path| path.into_iter().collect()),
         _ if art => app.hooks.pick_files.as_ref().map(|pick| pick(&["json", "craftart"])),
@@ -299,6 +304,15 @@ pub(crate) fn answered(app: &mut EffectcraftApp, serial: Option<u64>, paths: Res
             app.plugin_package = Some(Flow::Choose { error: Some(error) });
             app.dialog = Some(Dialog::PluginPackage);
         }
+        return;
+    }
+    if let Picker::Track(mut dialog, export) = picker {
+        if blocked(app) {
+            app.dialog = None;
+            return;
+        }
+        dialog.picked(app, export, paths);
+        app.plugin_package = Some(Flow::Track(dialog));
         return;
     }
     if let Picker::Picture(mut dialog) = picker {
@@ -357,6 +371,8 @@ enum Act {
     Choose,
     ChooseMesh,
     ChooseArt(bool),
+    ChooseTrack(bool),
+    SaveTrack,
     ChoosePicture,
     ChooseCue(effectcraft_engine::commands::plugin_review::scene::CueKind),
     Browse,
@@ -703,6 +719,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     Picker::Picture(_) => "Waiting for a new QOI file…",
                     Picker::Cue(..) => "Waiting for a cue source…",
                     Picker::Art(..) => "Waiting for a path file…",
+                    Picker::Track(..) => "Waiting for a track file…",
                     Picker::Folder => "Waiting for a folder…",
                 }));
                 None
@@ -927,6 +944,21 @@ fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
                 && let Some(Flow::Scene(dialog)) = app.plugin_package.take()
             {
                 choose(app, Picker::Cue(dialog, kind));
+            }
+        }
+        Some(Act::SaveTrack) => {
+            if !blocked(app)
+                && let Some(Flow::Track(mut dialog)) = app.plugin_package.take()
+            {
+                dialog.save(app);
+                app.plugin_package = Some(Flow::Track(dialog));
+            }
+        }
+        Some(Act::ChooseTrack(export)) => {
+            if !blocked(app)
+                && let Some(Flow::Track(dialog)) = app.plugin_package.take()
+            {
+                choose(app, Picker::Track(dialog, export));
             }
         }
         Some(Act::ChooseArt(export)) => {
@@ -1498,6 +1530,32 @@ mod tests {
         assert_eq!(app.plugin_library.folder(), Some(dir.path()));
         assert!(app.dialog.is_none());
         assert!(!app.session.plugin_review_status().unwrap().enabled);
+    }
+
+    #[test]
+    fn track_file_choosers_require_desktop_input_and_discard_late_answers() {
+        for export in [false, true] {
+            let mut app = EffectcraftApp::new(Session::default());
+            app.dialog = Some(Dialog::PluginPackage);
+            app.plugin_package = Some(Flow::Track(Box::new(track::Dialog::new("Track".into(), Err("No package".into())))));
+            app.hooks.file_dialog_async = Some(Box::new(move |dialog, done| {
+                if export {
+                    assert_eq!(dialog, FileDialog::Save { default: "Track.json".into(), ext: "json".into(), project: false });
+                } else {
+                    assert_eq!(dialog, FileDialog::Open { exts: vec!["json".into()], many: false });
+                }
+                done(Ok(vec!["late.json".into()]));
+            }));
+            app.synthetic_in_flight = true;
+            dispatch(&mut app, Some(Act::ChooseTrack(export)));
+            assert!(matches!(app.plugin_package, Some(Flow::Track(_))));
+            app.synthetic_in_flight = false;
+            dispatch(&mut app, Some(Act::ChooseTrack(export)));
+            assert!(matches!(app.plugin_package,Some(Flow::Picking(_,Picker::Track(_,mode))) if mode == export));
+            dispatch(&mut app, Some(Act::Cancel));
+            app.run_dialog_answers();
+            assert!(app.plugin_package.is_none() && app.dialog.is_none());
+        }
     }
 
     #[test]

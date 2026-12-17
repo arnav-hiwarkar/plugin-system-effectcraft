@@ -422,7 +422,15 @@ Use independent 2D layers without effects, auto-orientation, proxies, stretch or
 2. **Allow Crop Reads and Reviewed Corner Pin** authorizes this range and destination. The host may decode whole frames. Tracking only receives a fixed crop of raw RGB converted to 8-bit luma with weights 0.2126, 0.7152 and 0.0722. The first read pauses for point selection.
 3. Select each corner clockwise from upper left. Click textured features on one plane or use Feature X and Y. Confirm all four. Loss pauses reads on that frame. Reposition all four points and confirm to resume using cached crops. Cancel discards the proposal.
 4. Scrub Preview frame and inspect all four matches. Confidence is a heuristic. Repeated patterns and cuts can fool it. Offset sliders set a correction key for the selected point in reference pixels. Add zero keys to constrain its reach. Corrections interpolate between keys and hold beyond them. Remove Offset Key clears the selected key. Repair invalid geometry before baking.
-5. **Bake Corner Pin** adds one native effect with four editable point tracks in one undo step. End values hold beyond the range. Save and reopen to edit the baked keys without the package. Source crops, solve evidence and correction controls are session-only. A project edit, footage reload, selection or playhead change, or package reimport requires fresh review.
+5. **Bake Corner Pin** adds one native effect with four editable point tracks in one undo step. End values hold beyond the range. Save and reopen to edit the baked keys without the package. Only the baked keys persist in the project. A project edit, footage reload, selection or playhead change, or package reimport requires fresh review.
+
+### Reuse a corrected track
+
+Before baking a completed solve, choose **Export Corrected Track…** and a new JSON filename in a trusted local folder that supports hard links. Check the path and SHA-256, then choose **Allow and Save Track**. The native `craft.track.1` file stores source dimensions, crop, rate, first footage frame, measurements, evidence and offset keys. It contains no footage or media paths. Saving leaves the project untouched and keeps the solve open. Existing files are never replaced. Undo and Cancel cannot remove an exported file.
+
+To reuse the measurements with either package, select the appropriate layers and align the playhead with the same source frame. Choose **Import Corrected Track…** before allowing crop reads. Choose one native JSON file up to 256 KiB and select **Allow Track Read and Preview**. This reads the selected file without decoding footage. The dimensions, exact frame rate, first footage frame and available range must match. Missing measurements and invalid geometry block the bake.
+
+Check the digest, destination and source range. Scrub the proposed corners against the source bounds. The digest identifies file bytes alone, so verify the shot yourself. **Allow and Bake Imported Corner Pin** rechecks those bytes and adds the previewed keys in one undo step. **Back** discards the file review. **Cancel** closes the dialog without editing the project.
 
 ## QOI snapshot
 

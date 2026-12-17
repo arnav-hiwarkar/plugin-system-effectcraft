@@ -1,5 +1,12 @@
 use super::{Act, EffectcraftApp, PreviewTask, blocked, tr};
-use effectcraft_engine::commands::plugin_review::track::{Offer, Region, Run};
+use effectcraft_engine::commands::plugin_review::track::{Offer, Region, Run, TrackExport, TrackPreview};
+use std::path::PathBuf;
+
+enum FileReview {
+    Input(PathBuf),
+    Preview(Box<TrackPreview>),
+    Output(Box<TrackExport>),
+}
 
 pub(crate) struct Dialog {
     title: String,
@@ -13,6 +20,8 @@ pub(crate) struct Dialog {
     corner: usize,
     centers: [[i32; 2]; 4],
     progress: usize,
+    file: Option<FileReview>,
+    message: Option<String>,
 }
 
 impl Dialog {
@@ -33,6 +42,8 @@ impl Dialog {
             corner: 0,
             centers: [[0; 2]; 4],
             progress: 0,
+            file: None,
+            message: None,
         }
     }
 
@@ -40,6 +51,7 @@ impl Dialog {
         ui.strong(&self.title);
         if let Err(e) = self.panel(app, ui, act) {
             self.pending = None;
+            self.file = None;
             self.run = None;
             self.texture = None;
             self.stabilized = None;
@@ -52,6 +64,38 @@ impl Dialog {
         None
     }
 
+    pub(super) fn picked(&mut self, app: &EffectcraftApp, export: bool, paths: Result<Vec<String>, String>) {
+        self.message = None;
+        let result = paths.and_then(|paths| {
+            let path = match paths.as_slice() {
+                [] => return Ok(None),
+                [p] if !p.is_empty() => PathBuf::from(p),
+                _ => return Err(tr("Choose one track file.").to_string()),
+            };
+            if export {
+                let run = self.run.as_ref().ok_or("Finish tracking first.")?;
+                Ok(Some(FileReview::Output(Box::new(app.session.review_track_export(run, &path)?))))
+            } else {
+                Ok(Some(FileReview::Input(path)))
+            }
+        });
+        match result {
+            Ok(file) => self.file = file,
+            Err(e) => self.message = Some(e),
+        }
+    }
+
+    pub(super) fn save(&mut self, app: &EffectcraftApp) {
+        if let Some(FileReview::Output(export)) = self.file.take()
+            && let Some(run) = &self.run
+        {
+            self.message = Some(match app.session.save_track_file(run, *export) {
+                Ok(digest) => format!("{} · SHA-256 {digest}", tr("Track saved")),
+                Err(e) => e,
+            });
+        }
+    }
+
     fn panel(&mut self, app: &mut EffectcraftApp, ui: &mut egui::Ui, act: &mut Option<Act>) -> Result<(), String> {
         let offer = self.offer.as_ref().map_err(Clone::clone)?;
         app.session.check_tracking(offer)?;
@@ -59,6 +103,71 @@ impl Dialog {
             return Ok(());
         }
         ui.label(&offer.description);
+        if let Some(msg) = &self.message {
+            ui.label(msg);
+        }
+        if let Some(file) = &self.file {
+            match file {
+                FileReview::Input(path) => {
+                    ui.label(path.display().to_string());
+                    ui.label(tr("Read only this track for preview and recheck it on bake. No footage will be decoded."));
+                    let read = ui.button(tr("Allow Track Read and Preview"));
+                    app.auto.add("dialog.pluginPackage.track.read", read.rect, "Allow Track Read and Preview");
+                    if read.clicked() && !blocked(app) {
+                        self.file = Some(FileReview::Preview(Box::new(app.session.preview_track_file(offer.clone(), path)?)));
+                        self.frame = 0;
+                    }
+                }
+                FileReview::Preview(preview) => {
+                    ui.label(preview.path().display().to_string());
+                    ui.label(format!("SHA-256 {}", preview.digest()));
+                    let track = preview.track();
+                    let source = track.source();
+                    ui.label(format!(
+                        "{} {} · {} {}/{} fps · {} {} · {} {}",
+                        tr("First source frame"),
+                        source.first,
+                        tr("Rate"),
+                        source.rate[0],
+                        source.rate[1],
+                        tr("Frames"),
+                        track.len(),
+                        tr("Correction keys"),
+                        track.keys().len()
+                    ));
+                    ui.label(format!("{} {:?} · {} {:?}", tr("Crop origin"), source.origin, tr("Crop size"), source.crop));
+                    ui.add(egui::Slider::new(&mut self.frame, 0..=track.len() - 1).text(tr("Preview frame")));
+                    let quad = preview.pins().get(self.frame).ok_or("Missing track frame.")?;
+                    ui.label(format!("{} · {:.2?}", tr("Corner Pin pixels"), quad));
+                    let [w, h] = source.size.map(|v| v as f32);
+                    let scale = (ui.available_width() / w).min(145. / h);
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h) * scale, egui::Sense::hover());
+                    ui.painter().rect_stroke(rect, 0., ui.visuals().widgets.noninteractive.bg_stroke, egui::StrokeKind::Inside);
+                    paint(ui, rect, scale, quad.map(|[x, y]| [x - 0.5, y - 0.5]), 4);
+                    ui.label(tr("Outline clipped to source bounds"));
+                    ui.label(tr("Check that the track belongs to this footage. End values hold outside the range."));
+                    let bake = ui.button(tr("Allow and Bake Imported Corner Pin"));
+                    app.auto.add("dialog.pluginPackage.track.bake", bake.rect, "Allow and Bake Imported Corner Pin");
+                    if bake.clicked() && !blocked(app) {
+                        *act = Some(Act::Apply);
+                    }
+                }
+                FileReview::Output(export) => {
+                    ui.label(export.path().display().to_string());
+                    ui.label(format!("SHA-256 {}", export.digest()));
+                    ui.label(tr("Create this file with measurements and corrections only. Existing files are preserved."));
+                    let save = ui.button(tr("Allow and Save Track"));
+                    app.auto.add("dialog.pluginPackage.track.save", save.rect, "Allow and Save Track");
+                    if save.clicked() && !blocked(app) {
+                        *act = Some(Act::SaveTrack);
+                    }
+                }
+            }
+            if ui.button(tr("Back")).clicked() {
+                self.file = None;
+            }
+            return Ok(());
+        }
         if let Some(task) = &self.pending {
             let Some(result) = task.poll() else {
                 ui.label(format!("{} / {} · {}", self.progress, self.region.count, tr("Tracking…")));
@@ -168,6 +277,11 @@ impl Dialog {
                                     ui.add(egui::Image::new((tex.id(), size * scale)).alt_text(tr("Stabilized luma preview")));
                                 }
                             }
+                            let export = ui.button(tr("Export Corrected Track…"));
+                            app.auto.add("dialog.pluginPackage.track.export", export.rect, "Export Corrected Track");
+                            if export.clicked() && !blocked(app) {
+                                *act = Some(Act::ChooseTrack(true));
+                            }
                             let apply = ui.button(tr("Bake Corner Pin"));
                             app.auto.add("dialog.pluginPackage.track.apply", apply.rect, "Bake Corner Pin");
                             if apply.clicked() && !blocked(app) {
@@ -179,6 +293,11 @@ impl Dialog {
                 }
             }
         } else {
+            let import = ui.button(tr("Import Corrected Track…"));
+            app.auto.add("dialog.pluginPackage.track.import", import.rect, "Import Corrected Track");
+            if import.clicked() && !blocked(app) {
+                *act = Some(Act::ChooseTrack(false));
+            }
             ui.label(tr("The host can decode full frames. Only this raw luma crop goes to tracking. Corner Pin holds its end values outside the range."));
             for (i, label) in ["Width", "Height"].iter().enumerate() {
                 ui.add(egui::Slider::new(&mut self.region.size[i], 32..=offer.size()[i].min(1024)).text(tr(label)));
@@ -211,6 +330,9 @@ impl Dialog {
     }
 
     pub(super) fn apply(&mut self, app: &mut EffectcraftApp) -> Result<(), String> {
+        if let Some(FileReview::Preview(preview)) = self.file.take() {
+            return app.session.apply_track_file(*preview);
+        }
         app.session.apply_tracking(self.run.take().ok_or("Preview the track first.")?)
     }
 }
