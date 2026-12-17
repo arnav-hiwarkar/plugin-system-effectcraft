@@ -470,7 +470,17 @@ fn gen_checker(@builtin(global_invocation_id) gid: vec3<u32>) {
     let o = textureLoad(src, p, 0);
     let a = gen_alpha(coverage, o.w, P.u[0].x);
     let c = P.f[2].xyz;
-    textureStore(out, p, gen_blend(o, vec4<f32>(c * a, a), P.u[0].x));
+    let generated = vec4<f32>(c * a, a);
+    if P.u[0].x == 0u {
+        // Round both products before the normal blend, as on CPU. A fused
+        // multiply-add can shift coverage by a level before a bright pass.
+        let zero = vec4u(P.u[0].z);
+        let front = bitcast<vec4f>(bitcast<vec4u>(generated) ^ zero);
+        let back = bitcast<vec4f>(bitcast<vec4u>(o * (1.0 - a)) ^ zero);
+        textureStore(out, p, front + back);
+        return;
+    }
+    textureStore(out, p, gen_blend(o, generated, P.u[0].x));
 }
 
 // f32::rem_euclid.

@@ -2749,3 +2749,22 @@ fn fractional_checker_preserves_coverage_at_large_layer_coordinates() {
         assert_eq!(d.over, 0, "{:?}", d.worst);
     }
 }
+
+#[test]
+fn fractional_checker_normal_blend_rounds_like_cpu_before_bloom() {
+    // Only one axis crosses a pixel center. Vary the background over every
+    // 8-bit level to catch reassociation in the normal blend before bloom.
+    let vals = [("anchor", Value::Vec2([0.38451, 0.])), ("sizeFrom", Value::Enum(1)), ("width", n(8.)), ("opacity", n(81.)), ("blendingMode", Value::Enum(1))];
+    for rendered in direct_renders_on("ec.generate.checkerboard", &vals, false, |w, h| {
+        let mut image = Image::new(w, h);
+        for (i, pixel) in image.data.iter_mut().enumerate() {
+            let c = (i % 256) as f32 * (1. / 255.);
+            *pixel = [c, c, c, 1.];
+        }
+        image
+    }) {
+        for (i, (a, b)) in rendered.cpu.img.data.iter().zip(&rendered.gpu.img.data).enumerate() {
+            assert_eq!(a, b, "normal checker at pixel {i}, scale {}", rendered.scale);
+        }
+    }
+}
