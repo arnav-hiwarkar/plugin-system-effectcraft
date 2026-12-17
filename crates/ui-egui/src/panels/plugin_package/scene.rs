@@ -1,3 +1,4 @@
+mod picture;
 use super::{Act, EffectcraftApp, blocked, tr};
 use effectcraft_engine::commands::plugin_review::{
     PreviewTask,
@@ -5,6 +6,7 @@ use effectcraft_engine::commands::plugin_review::{
 };
 
 pub(crate) struct Dialog {
+    picture: picture::State,
     title: String,
     scene: Result<Scene, String>,
     permission: Option<Permission>,
@@ -25,7 +27,17 @@ impl Drop for Dialog {
 
 impl Dialog {
     pub(super) fn new(title: String, scene: Result<Scene, String>) -> Self {
-        Self { title, scene, permission: None, pending: None, shown: None, bounds: egui::Rect::NOTHING, index: 0, error: None }
+        Self {
+            picture: picture::State::default(),
+            title,
+            scene,
+            permission: None,
+            pending: None,
+            shown: None,
+            bounds: egui::Rect::NOTHING,
+            index: 0,
+            error: None,
+        }
     }
 
     pub(super) fn show(&mut self, app: &mut EffectcraftApp, ui: &mut egui::Ui, act: &mut Option<Act>) -> Option<String> {
@@ -38,6 +50,7 @@ impl Dialog {
             }
             self.shown = None;
             self.pending = None;
+            self.picture = picture::State::default();
             self.scene = Err(e);
         }
         let scene = match &self.scene {
@@ -51,6 +64,9 @@ impl Dialog {
         };
 
         ui.label(&scene.description);
+        if scene.is_picture() {
+            return self.picture.show(app, ui, act, scene);
+        }
         if scene.needs_file() {
             let import = ui.button(tr("Choose and Read Path File")).clicked();
             let export = ui.button(tr("Choose New File for Selected Masks")).clicked();

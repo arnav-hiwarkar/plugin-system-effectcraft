@@ -423,3 +423,9 @@ Use independent 2D layers without effects, auto-orientation, proxies, stretch or
 3. Select each corner clockwise from upper left. Click textured features on one plane or use Feature X and Y. Confirm all four. Loss pauses reads on that frame. Reposition all four points and confirm to resume using cached crops. Cancel discards the proposal.
 4. Scrub Preview frame and inspect all four matches. Confidence is a heuristic. Repeated patterns and cuts can fool it. Offset sliders set a correction key for the selected point in reference pixels. Add zero keys to constrain its reach. Corrections interpolate between keys and hold beyond them. Remove Offset Key clears the selected key. Repair invalid geometry before baking.
 5. **Bake Corner Pin** adds one native effect with four editable point tracks in one undo step. End values hold beyond the range. Save and reopen to edit the baked keys without the package. Source crops, solve evidence and correction controls are session-only. A project edit, footage reload, selection or playhead change, or package reimport requires fresh review.
+
+## QOI snapshot
+
+Open **Effect → Plugin Package…** with Proof Frame and a square-pixel composition. Choose a new local QOI file under your home directory. Approve one full-resolution CPU render of the current frame. Inspect the sampled thumbnail, dimensions, profile, byte count, digest and destination. **Write Reviewed QOI to New File** publishes those bytes only after a final live check. No project edit is made. Undo cannot remove a published file.
+
+Use sRGB output or unmanaged gamma 2.2, up to 16,777,216 pixels. Choose a trusted private directory on a supported local volume. Existing paths and unsupported storage are refused. The folder must remain under your control during the write.

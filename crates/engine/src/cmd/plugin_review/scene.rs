@@ -1,5 +1,6 @@
 mod art;
 mod particles;
+pub mod picture;
 use super::{LayerTarget, PreviewTask, preview};
 use crate::Session;
 use craft_plugin_review::{
@@ -20,6 +21,10 @@ pub struct Scene {
 }
 
 impl Scene {
+    pub fn is_picture(&self) -> bool {
+        matches!(self.offer.tool.command, Command::Picture(_))
+    }
+
     pub fn needs_file(&self) -> bool {
         matches!(self.offer.tool.command, Command::Art { .. }) && self.transfer.is_none()
     }
@@ -68,9 +73,6 @@ impl Preview {
 impl Session {
     pub(super) fn scene_target(&self) -> Result<LayerTarget, String> {
         let layers = self.state.selected_layers.as_slice();
-        if layers.len() > bodies::MAX_BODIES {
-            return Err("Select at most sixteen layers.".into());
-        }
         Ok(LayerTarget {
             project: self.project.clone(),
             revision: self.revision,
@@ -93,6 +95,13 @@ impl Session {
         let comp = target.project.comp(target.comp).ok_or("Missing composition.")?;
         if comp.pixel_aspect != 1.0 {
             return Err("Choose a square-pixel composition.".into());
+        }
+        if let Command::Picture(settings) = &offer.tool.command {
+            let description = picture::describe(&target, *settings)?;
+            return Ok(Scene { offer, target, description, vertices: vec![], transfer: None });
+        }
+        if target.layers.len() > bodies::MAX_BODIES {
+            return Err("Select at most sixteen layers.".into());
         }
         let start = target.time;
         if let Command::Emitter(e) = &offer.tool.command {
@@ -247,6 +256,7 @@ impl Session {
     pub fn check_scene(&self, scene: &Scene, permission: Option<&Permission>) -> Result<(), String> {
         let current = self.scene_target()?;
         if matches!(scene.offer.tool.command, Command::Art { .. } | Command::Emitter(_)) && scene.vertices != self.state.selected_vertices
+            || (scene.is_picture() && self.plugin_review_status().as_ref() != Some(&scene.offer.status))
             || current != scene.target
             || !scene.offer.is_current(&self.plugin_review)
         {
@@ -260,7 +270,7 @@ impl Session {
 
     pub fn enable_scene(&self, scene: &Scene) -> Result<Permission, String> {
         self.check_scene(scene, None)?;
-        if scene.needs_file() || self.command_gate.is_some() {
+        if scene.is_picture() || scene.needs_file() || self.command_gate.is_some() {
             return Err("Choose and enable the tool from the desktop.".into());
         }
         let grant = self.plugin_review.enable_tool(&scene.offer, scene.target.clone())?;
