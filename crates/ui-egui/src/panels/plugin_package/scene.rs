@@ -84,7 +84,13 @@ impl Dialog {
             return None;
         }
         if self.permission.is_none() {
-            let label = if scene.cue_kind().is_some() { "Enable for This File and Composition" } else { "Enable for This Selection" };
+            let label = if scene.is_surface() {
+                "Enable for This Composition"
+            } else if scene.cue_kind().is_some() {
+                "Enable for This File and Composition"
+            } else {
+                "Enable for This Selection"
+            };
             let enable = ui.button(tr(label));
             app.auto.add("dialog.pluginPackage.scene.enable", enable.rect, label);
             if enable.clicked() && !blocked(app) {
@@ -101,7 +107,13 @@ impl Dialog {
             }
             return self.error.clone();
         }
-        ui.strong(tr(if scene.cue_kind().is_some() { "Enabled for this file and composition" } else { "Enabled for this selection" }));
+        ui.strong(tr(if scene.is_surface() {
+            "Enabled for this composition"
+        } else if scene.cue_kind().is_some() {
+            "Enabled for this file and composition"
+        } else {
+            "Enabled for this selection"
+        }));
         if let Some(result) = self.pending.as_ref().and_then(PreviewTask::poll) {
             self.pending = None;
             match result {
@@ -135,7 +147,9 @@ impl Dialog {
                         if let Some(start) = previous {
                             ui.painter().line_segment([start, point], egui::Stroke::new(1.5, color));
                         }
-                        ui.painter().circle_filled(point, 2.5, color);
+                        if !scene.is_surface() {
+                            ui.painter().circle_filled(point, 2.5, color);
+                        }
                         previous = Some(point);
                     }
                 }

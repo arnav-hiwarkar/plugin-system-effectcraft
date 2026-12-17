@@ -297,3 +297,27 @@ fn mask_round_trip_retires_art_and_mask_emitter_selection() {
         assert!(s.scene_offer().is_ok());
     }
 }
+
+#[test]
+fn surface_requires_advanced_3d_and_round_trips_without_an_anchor_layer() {
+    use craft_plugin_review::field::surfaces::Surface;
+    let mut s = fixture(Command::Surface(Surface::WaveSheet { cells: [8, 4], cycles: [2, 1], amplitude: 0.2, phase: 0. }));
+    s.state.selected_layers.clear();
+    let cid = s.active_comp_id().unwrap();
+    Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().renderer = effectcraft_project::Renderer::Classic3D;
+    assert!(s.scene_offer().is_err());
+    Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().renderer = effectcraft_project::Renderer::Advanced3D;
+    let before = s.project.clone();
+    let (permission, preview) = proposal(&s);
+    assert!(Arc::ptr_eq(&before, &s.project));
+    assert_ne!(preview.frames[0].lines, preview.frames[2].lines);
+    s.apply_scene(permission, preview).unwrap();
+    let reopened = Project::from_json(&s.project.to_file_json().unwrap()).unwrap();
+    let layer = &reopened.comp(cid).unwrap().layers[0];
+    assert!(layer.switches.three_d);
+    let LayerSource::Mesh { geometry } = &layer.source else { panic!() };
+    assert_eq!((geometry.vertices().len(), geometry.triangles().len()), (45, 64));
+    assert!(layer.props.prop("geometryOptions/depth").is_some());
+    assert!(s.undo());
+    assert_eq!(before.comp(cid), s.active_comp());
+}

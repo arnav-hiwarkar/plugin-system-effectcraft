@@ -3,6 +3,7 @@ mod cues;
 pub use cues::CueKind;
 mod particles;
 pub mod picture;
+mod surface;
 use super::{LayerTarget, PreviewTask, preview};
 use crate::Session;
 use craft_plugin_review::{
@@ -24,6 +25,10 @@ pub struct Scene {
 }
 
 impl Scene {
+    pub fn is_surface(&self) -> bool {
+        matches!(self.offer.tool.command, Command::Surface(_))
+    }
+
     pub fn is_picture(&self) -> bool {
         matches!(self.offer.tool.command, Command::Picture(_))
     }
@@ -40,6 +45,9 @@ impl Scene {
     pub fn apply_label(&self) -> &'static str {
         if let Some(kind) = self.cue_kind() {
             return kind.label();
+        }
+        if self.is_surface() {
+            return "Add Surface Mesh";
         }
         match self.transfer {
             Some(art::Transfer::Export(_)) => "Export Outlines to New File",
@@ -111,6 +119,10 @@ impl Session {
         }
         if comp.pixel_aspect != 1.0 {
             return Err("Choose a square-pixel composition.".into());
+        }
+        if let Command::Surface(surface) = &offer.tool.command {
+            let description = surface::describe(&target, surface)?;
+            return Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None });
         }
         if let Command::Picture(settings) = &offer.tool.command {
             let description = picture::describe(&target, *settings)?;
@@ -339,7 +351,7 @@ impl Session {
                 "Append Add Masks"
             }
             None if matches!(p.scene.offer.tool.command, Command::Emitter(_)) => "Add Particle Layer",
-            None if p.scene.cue.is_some() => p.scene.apply_label(),
+            None if p.scene.is_surface() || p.scene.cue.is_some() => p.scene.apply_label(),
             None => "Bake Scene Keys",
         };
         self.edit(label, None, |project, _| {
@@ -435,6 +447,9 @@ fn stage(t: &LayerTarget, command: &Command, stopped: &dyn Fn() -> bool) -> Resu
         return Err("Cancelled.".into());
     }
     let comp = t.project.comp(t.comp).ok_or("Missing composition.")?;
+    if let Command::Surface(surface) = command {
+        return surface::stage(t, surface, stopped);
+    }
     let layers = t.layers.iter().map(|&id| comp.layer(id).ok_or("Missing layer.")).collect::<Result<Vec<_>, _>>()?;
     let mut project = (*t.project).clone();
     let mut frames = Vec::new();
