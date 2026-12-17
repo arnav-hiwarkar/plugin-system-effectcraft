@@ -1887,9 +1887,13 @@ mod tests {
         let (settings, output) = (RenderSettings::default(), OutputModule::for_format(OutputFormat::H264));
         let accel = QuickPlanes { decline_after_first: false, wait: std::time::Duration::ZERO, len: 16 * 8 + 2 * 8 * 4 };
         let dead = LostWhileRendering { lost: AtomicBool::new(true), gpu_until: Tick(0) };
-        let run = |enabled, device: Option<&dyn effectcraft_render::Accelerator>, requested| {
+        let movie = |enabled, device: Option<&dyn effectcraft_render::Accelerator>, requested, transfer| {
             let mut p = Project::default();
             p.settings.gpu_acceleration = enabled;
+            if let Some(space) = transfer {
+                p.settings.working_space = Some(effectcraft_project::ColorSpace::Srgb);
+                p.settings.output_space = Some(space);
+            }
             let comp = Comp::new(16, 8, effectcraft_time::FrameRate::FPS_25, Tick::from_seconds_f64(1.0));
             let cid = p.add_item("Comp", effectcraft_color::Label::Sandstone, None, effectcraft_project::ItemKind::Comp(comp.into()));
             let job = Job {
@@ -1922,6 +1926,12 @@ mod tests {
             assert!(!report.renderer.contains("Metal shared"));
             report.renderer
         };
+        for space in [effectcraft_project::ColorSpace::Rec2100Pq, effectcraft_project::ColorSpace::Rec2100Hlg] {
+            let report = movie(true, Some(&accel), Backend::Gpu, Some(space));
+            assert!(report.contains("host 4:2:0 conversion on 2 frames"));
+            assert!(!report.contains("GPU plane readback"));
+        }
+        let run = |enabled, device, backend| movie(enabled, device, backend, None);
         assert!(run(true, Some(&accel), Backend::Gpu).contains("GPU 4:2:0 conversion on 2 frames"));
         let mixed = QuickPlanes { decline_after_first: true, ..accel };
         let report = run(true, Some(&mixed), Backend::Gpu);

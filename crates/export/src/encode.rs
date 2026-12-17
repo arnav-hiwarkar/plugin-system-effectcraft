@@ -441,12 +441,12 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
     // H.264 frames the accelerator can convert itself come back as planes (12 MB instead of
     // 133 MB of RGBA f32 read back at 4K); everything else renders and converts as before.
     // Deferred readbacks (a browser worker) keep their pass-based path: no blocking there.
-    let gpu_yuv = yuv && channels == Channels::Rgb && !job.deferred();
+    #[cfg(not(target_os = "macos"))]
+    let main10 = false;
+    let planar = (yuv || main10) && channels == Channels::Rgb && !job.deferred();
     #[cfg(target_os = "macos")]
-    let gpu_yuv = gpu_yuv || (main10 && channels == Channels::Rgb && !job.deferred() && std::env::var_os("EFFECTCRAFT_DISABLE_SHARED_P010").is_none());
-    #[cfg(target_os = "macos")]
-    if gpu_yuv
-        && (main10 || std::env::var_os("EFFECTCRAFT_DISABLE_SHARED_NV12").is_none())
+    if planar
+        && std::env::var_os(if main10 { "EFFECTCRAFT_DISABLE_SHARED_P010" } else { "EFFECTCRAFT_DISABLE_SHARED_NV12" }).is_none()
         && let Some(pool) = venc.pool()
     {
         let _ = job.surfaces.set(pool);
@@ -462,7 +462,7 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
         batch
     };
     let batch_frames =
-        async |ks: Vec<u64>| -> Vec<Pixels> { if gpu_yuv { job.h264_frames(comp, ks, w, h, |p| p, render) } else { job.frames(comp, ks, render).await } };
+        async |ks: Vec<u64>| -> Vec<Pixels> { if planar { job.h264_frames(comp, ks, w, h, |p| p, render) } else { job.frames(comp, ks, render).await } };
     let encode = |venc: &mut Box<dyn VideoEncoder>, px: &Pixels, index: u64| match px {
         #[cfg(target_os = "macos")]
         Pixels::Main10(p) => venc.encode_main10(p.as_ref().map_err(enc)?, index),
