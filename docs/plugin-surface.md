@@ -19,7 +19,8 @@ to generate a different grid or phase. No package is needed to reopen the mesh.
 Select the original unlocked mesh alone and reopen the same surface package.
 The dialog identifies the layer by number and starts with its saved settings.
 Adjust columns, rows and phase. For a wave sheet, set cycles and amplitude.
-For a ribbon, set width and twist. **Reset to Package Defaults** restores the
+For a ribbon, set width and twist. For a lathe, edit the profile's radius and
+height points and the segment count. **Reset to Package Defaults** restores the
 package values in the dialog. Each change discards any pending or displayed
 preview and requires fresh approval.
 
@@ -29,7 +30,8 @@ local geometry before layer dimensions, animation, materials, lights and camera.
 in one undo step. The layer keeps its ID, stack position and native edits.
 Cancel leaves the project unchanged. Deselect all layers to add a separate mesh.
 
-New meshes carry an optional version 1 record of at most 2 KiB with the package
+Wave sheets and ribbons use record version 1. Lathes use version 2.
+New meshes carry an optional record of at most 2 KiB with the package
 ID, version and digest, composition and layer IDs, typed settings and a SHA-256
 check of the settings, vertices and indices. It contains no package, path or
 permission. Playback and export use the embedded mesh directly. Older meshes,
@@ -43,10 +45,11 @@ Select the original unlocked mesh alone and choose **Inspect Saved Results**.
 **Review Surface on Layer** still requires the exact saved version and digest.
 To try a newer release, refresh the folder and choose **Review Surface Upgrade
 on Layer**. You can do this even if the original file is missing. EffectCraft
-checks the highest newer version with the same package ID. If it is ambiguous,
-unsupported or a different shape, resolve the conflict or choose a folder
-containing the intended compatible release. A changed file at the same version
-cannot upgrade a mesh.
+offers the newest compatible version with the same package ID, surface shape
+and record schema. A newer ribbon, for example, leaves an intermediate lathe
+update available for a lathe. Resolve duplicate or conflicting files and
+refresh the folder before reviewing an ambiguous release. A changed file at
+the same version cannot upgrade a mesh.
 
 Compare the saved and proposed versions, digests and settings. The proposal
 starts with your saved values. Edit them or choose **Reset to Package Defaults**

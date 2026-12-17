@@ -274,7 +274,11 @@ fn upgrade_refuses_incompatible_ambiguous_and_stale_sources() {
     assert!(inventory.upgrade(0, &s, Some(&scan(&other))).is_none());
     other.id = tool.id.clone();
     other.command = Command::Surface(Surface::WaveSheet { cells: [8, 4], cycles: [2, 1], amplitude: 0.2, phase: 0. });
-    assert!(inventory.review_upgrade(0, &mut s, Some(&scan(&other))).is_err());
+    let incompatible = scan(&other);
+    let previous = s.plugin_review_status();
+    assert!(inventory.upgrade(0, &s, Some(&incompatible)).is_none());
+    assert!(inventory.review_upgrade(0, &mut s, Some(&incompatible)).is_err());
+    assert_eq!(s.plugin_review_status(), previous);
     assert!(inventory.review_upgrade(0, &mut s, Some(&catalog)).is_err());
     let catalog = scan(&tool);
     let scene = inventory.review_upgrade(0, &mut s, Some(&catalog)).unwrap();
@@ -289,6 +293,35 @@ fn upgrade_refuses_incompatible_ambiguous_and_stale_sources() {
     scan(&other);
     assert!(s.apply_scene(p, v).is_err());
     assert!(Arc::ptr_eq(&before, &s.project));
+}
+
+#[test]
+fn upgrade_ranks_only_compatible_shapes_without_opening_files_during_discovery() {
+    use craft_plugin_review::library::Catalog;
+    let (mut s, mut tool) = created();
+    let inventory = saved::Inventory::inspect(&s).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let candidate = dir.path().join("candidate.craftplugin");
+    tool.version = [1, 1, 0];
+    std::fs::write(dir.path().join("earlier.craftplugin"), tool.pack().unwrap()).unwrap();
+    tool.version = [1, 2, 0];
+    std::fs::write(&candidate, tool.pack().unwrap()).unwrap();
+    // A wave sheet shares the ribbon's record schema but cannot regenerate it.
+    tool.version = [2, 0, 0];
+    tool.command = Command::Surface(Surface::WaveSheet { cells: [8, 4], cycles: [2, 1], amplitude: 0.2, phase: 0. });
+    std::fs::write(dir.path().join("wave.craftplugin"), tool.pack().unwrap()).unwrap();
+    let mut catalog = Catalog::scan(dir.path(), || false).unwrap();
+    let prior = s.plugin_review_status();
+    std::fs::remove_file(&candidate).unwrap();
+    assert_eq!(inventory.upgrade(0, &s, Some(&catalog)).unwrap().path, candidate);
+    assert_eq!(s.plugin_review_status(), prior);
+    assert!(inventory.review_upgrade(0, &mut s, Some(&catalog)).is_err());
+    let stale = catalog.entries.iter_mut().find(|e| e.path == candidate).unwrap();
+    stale.descriptor.contract.saved_schema = Some((craft_plugin_review::library::Host::EffectCraft, 2));
+    assert_eq!(inventory.upgrade(0, &s, Some(&catalog)).unwrap().descriptor.status.version, [1, 1, 0]);
+    // Restoring an equivalent project snapshot must still retire its old inventory.
+    s.project = Arc::new((*s.project).clone());
+    assert!(inventory.upgrade(0, &s, Some(&catalog)).is_none());
 }
 
 #[test]
@@ -354,6 +387,9 @@ fn lathe_selection_reopens_the_edited_profile_and_guards_its_schema() {
     std::fs::write(dir.path().join("original.craftplugin"), tool.pack().unwrap()).unwrap();
     tool.version = [1, 1, 0];
     std::fs::write(dir.path().join("updated.craftplugin"), tool.pack().unwrap()).unwrap();
+    tool.version = [2, 0, 0];
+    tool.command = Command::Surface(ribbon(0.));
+    std::fs::write(dir.path().join("ribbon.craftplugin"), tool.pack().unwrap()).unwrap();
     let catalog = craft_plugin_review::library::Catalog::scan(dir.path(), || false).unwrap();
     let (p, v) = preview(&s, &scene);
     assert_eq!(v.frames()[0].lines[0].len(), 128);
@@ -368,7 +404,7 @@ fn lathe_selection_reopens_the_edited_profile_and_guards_its_schema() {
     s.state.selected_layers = vec![id];
     let inventory = saved::Inventory::inspect(&s).unwrap();
     assert!(matches!(inventory.state(0, &s, Some(&catalog)), saved::State::Review(_)));
-    assert!(inventory.upgrade(0, &s, Some(&catalog)).is_some());
+    assert_eq!(inventory.upgrade(0, &s, Some(&catalog)).unwrap().descriptor.status.version, [1, 1, 0]);
     let before = s.project.clone();
     let mut scene = s.scene_offer().unwrap();
     assert_eq!(scene.surface_settings(), Some(&edited));

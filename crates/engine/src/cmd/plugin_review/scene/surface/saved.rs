@@ -3,6 +3,7 @@ use super::super::{Permission, Scene};
 use super::{Plan, Record, Upgrade, fingerprint, same_shape, saved_schema};
 use crate::Session;
 use craft_plugin_review::{
+    contract::SurfaceKind,
     library::{Catalog, Entry, Host, Route},
     recovery::{self, Recovery, Saved},
     tool::{self, Command, Tool},
@@ -41,6 +42,18 @@ pub enum State<'a> {
     Review(&'a Entry),
 }
 
+impl Record {
+    // The catalog already inspected the package. Repainting the inventory must
+    // neither open files nor replace a live review to discover a surface type.
+    fn compatible(&self, entry: &Entry) -> bool {
+        let d = &entry.descriptor;
+        d.status.schema == tool::SCHEMA_ID
+            && d.contract.saved_schema == Some((Host::EffectCraft, self.schema))
+            && d.contract.surface_kind == Some(SurfaceKind::from(&self.settings))
+            && matches!(entry.target(Host::EffectCraft), Ok(t) if t.route == Route::Tool)
+    }
+}
+
 impl Inventory {
     pub fn rows(&self) -> &[Row] {
         &self.rows
@@ -56,15 +69,14 @@ impl Inventory {
         let newest = catalog
             .entries
             .iter()
-            .map(|entry| &entry.descriptor.status)
-            .filter(|s| s.id == record.id && s.version > record.version)
+            .filter_map(|entry| {
+                let s = &entry.descriptor.status;
+                (s.id == record.id && s.version > record.version && record.compatible(entry)).then_some(s)
+            })
             .max_by_key(|s| s.version)?;
         let hint = Saved { id: &record.id, version: Some(newest.version), digest: &newest.digest, schema: record.schema };
         let Recovery::Current(entry) = recovery::resolve(Some(hint), saved_schema(&record.settings), Host::EffectCraft, catalog) else { return None };
-        (entry.descriptor.status.schema == tool::SCHEMA_ID
-            && entry.descriptor.operation == Command::Surface(record.settings.clone()).name()
-            && matches!(entry.target(Host::EffectCraft), Ok(t) if t.route == Route::Tool && t.refusal.is_none()))
-        .then_some(entry)
+        Some(entry)
     }
 
     pub fn review_upgrade(&self, index: usize, session: &mut Session, catalog: Option<&Catalog>) -> Result<Scene, String> {
@@ -206,9 +218,7 @@ impl Inventory {
             Recovery::NativeOnly => return State::Note("Native only · Keep this mesh or create a separate surface."),
             Recovery::NewerState | Recovery::Unsupported => return State::Note("Unsupported · Try a compatible editor or package."),
         };
-        if entry.descriptor.operation != Command::Surface(r.settings.clone()).name()
-            || !matches!(entry.target(Host::EffectCraft), Ok(t) if t.route == Route::Tool)
-        {
+        if !r.compatible(entry) {
             return State::Note("Unsupported package · Use a compatible surface tool.");
         }
         if session.state.selected_layers.as_slice() != [row.layer] {
