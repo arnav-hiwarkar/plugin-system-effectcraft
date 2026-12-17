@@ -1,6 +1,7 @@
 mod art;
 mod cues;
 mod delivery;
+mod flow;
 mod guides;
 pub use cues::{CueKind, VerifiedCue};
 mod mix;
@@ -44,6 +45,10 @@ impl Scene {
     pub fn is_guides(&self) -> bool {
         matches!(self.offer.tool.command, Command::Guides(_))
     }
+    pub fn is_flow(&self) -> bool {
+        matches!(self.offer.tool.command, Command::Flow(_))
+    }
+
     pub fn is_mix(&self) -> bool {
         matches!(self.offer.tool.command, Command::Mix(_))
     }
@@ -66,6 +71,9 @@ impl Scene {
         matches!(self.offer.tool.command, Command::Art { .. }) && self.transfer.is_none()
     }
     pub fn apply_label(&self) -> &'static str {
+        if self.is_flow() {
+            return "Bake Movie Motion";
+        }
         if self.is_mix() {
             return "Apply Layer Blend";
         }
@@ -99,6 +107,7 @@ impl Scene {
 pub struct Permission {
     grant: ToolGrant<LayerTarget>,
     change_blur: bool,
+    movie: Option<flow::Stamp>,
     scene: Scene,
 }
 
@@ -164,6 +173,7 @@ impl Session {
         let plan = match &offer.tool.command {
             Command::Delivery(_) if self.is_rendering() => return Err("Wait for the render queue to finish.".into()),
             Command::Delivery(request) => Some(delivery::describe(&target, request)?),
+            Command::Flow(settings) => Some(flow::describe(&target, *settings)?),
             Command::Mix(settings) => Some(mix::describe(&target, *settings)?),
             Command::Guides(settings) => Some(guides::describe(&target, settings)?),
             _ => None,
@@ -353,7 +363,7 @@ impl Session {
         }
         let current = self.scene_target()?;
         if matches!(scene.offer.tool.command, Command::Art { .. } | Command::Emitter(_)) && scene.vertices != self.state.selected_vertices
-            || ((scene.is_picture() || scene.is_delivery() || scene.is_guides() || scene.cue_kind().is_some())
+            || ((scene.is_flow() || scene.is_picture() || scene.is_delivery() || scene.is_guides() || scene.cue_kind().is_some())
                 && self.plugin_review_status().as_ref() != Some(&scene.offer.status))
             || current != scene.target
             || !scene.offer.is_current(&self.plugin_review)
@@ -372,7 +382,11 @@ impl Session {
             return Err("Choose and enable the tool from the desktop.".into());
         }
         let grant = self.plugin_review.enable_tool(&scene.offer, scene.target.clone())?;
-        Ok(Permission { grant, scene: scene.clone(), change_blur: false })
+        let movie = match scene.offer.tool.command {
+            Command::Flow(settings) => Some(flow::stamp(&scene.target, settings)?),
+            _ => None,
+        };
+        Ok(Permission { grant, scene: scene.clone(), change_blur: false, movie })
     }
 
     pub fn enable_shake_with_blur_change(&self, scene: &Scene) -> Result<Permission, String> {
@@ -389,11 +403,19 @@ impl Session {
         let ticket = p.grant.begin(&self.plugin_review, &self.scene_target()?)?;
         let scene = p.scene.clone();
         let change_blur = p.change_blur;
+        let movie = p.movie.map(|stamp| (stamp, self.footage.clone(), p.grant.cancellation()));
         PreviewTask::start_interruptible(
             move |stop| {
                 let stopped = || ticket.is_cancelled() || stop.load(std::sync::atomic::Ordering::Acquire);
                 let mut images = Vec::new();
-                let (project, frames, summary, output) = if let Command::Mix(settings) = &scene.offer.tool.command {
+                let (project, frames, summary, output) = if let Command::Flow(settings) = &scene.offer.tool.command {
+                    let (stamp, footage, cancellation) = movie.ok_or("Missing approved movie.")?;
+                    let _request = cancellation.for_request(stop.clone())?;
+                    let reader = effectcraft_render::CancellableFootage { inner: footage.as_ref(), cancel: stop.clone() };
+                    let staged = flow::stage(&scene.target, *settings, stamp, &reader, &stopped)?;
+                    images = staged.images;
+                    (staged.project, staged.frames, staged.summary, None)
+                } else if let Command::Mix(settings) = &scene.offer.tool.command {
                     let staged = mix::stage(&scene.target, *settings, &stopped)?;
                     images = staged.images;
                     (staged.project, staged.frames, staged.summary, None)
@@ -434,6 +456,9 @@ impl Session {
             return Err("Apply from the desktop dialog.".into());
         }
         self.check_scene(&p.scene, Some(&p))?;
+        if let Command::Flow(settings) = p.scene.offer.tool.command {
+            p.movie.ok_or("Missing approved movie.")?.verify(&p.scene.target, settings)?;
+        }
         p.grant.finish(&self.plugin_review, &self.scene_target()?, &preview.ticket)?;
         let label = match &p.scene.transfer {
             Some(art::Transfer::Export(path)) => return art::save(path, preview.output.as_deref().ok_or("Missing export preview.")?),
@@ -444,7 +469,8 @@ impl Session {
                 "Append Add Masks"
             }
             None if matches!(p.scene.offer.tool.command, Command::Emitter(_)) => "Add Particle Layer",
-            None if p.scene.is_mix()
+            None if p.scene.is_flow()
+                || p.scene.is_mix()
                 || p.scene.is_wipe()
                 || p.scene.is_delivery()
                 || p.scene.is_guides()
