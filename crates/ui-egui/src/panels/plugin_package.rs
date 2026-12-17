@@ -537,6 +537,10 @@ fn saved_results(app: &mut EffectcraftApp, ui: &mut egui::Ui) -> Option<(usize, 
 pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     sync_project(app);
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(8.0)).layout(egui::Layout::top_down(egui::Align::Min)));
+    if blocked(app) && app.saved_plugins.is_some() && !matches!(app.plugin_package, Some(Flow::Enabled(_))) {
+        ui.label(tr("Saved results are private and hidden during automation."));
+        return;
+    }
     let disabled = blocked(app) || app.dialog.is_some();
     if disabled {
         ui.disable();
@@ -817,6 +821,10 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
     super::dialogs::modal_vertical(ctx, "Plugin Package", vec2(560.0, height), t, |ui| {
         if automated {
             ui.disable();
+            if matches!(flow, Flow::Inspection(_)) {
+                ui.label(tr("Inspection findings are private and hidden during automation."));
+                return;
+            }
         }
         let error = match &mut flow {
             Flow::Inspection(dialog) => dialog.show(app, ui, &mut act),
@@ -1615,6 +1623,21 @@ mod tests {
         open(&mut app);
         enable(&mut app);
         (app, id)
+    }
+
+    #[test]
+    fn automation_never_draws_private_inspection_controls() {
+        for synthetic in [false, true] {
+            let mut app = EffectcraftApp::new(Session::default());
+            app.synthetic_in_flight = synthetic;
+            app.agent_in_flight = !synthetic;
+            app.plugin_package = Some(Flow::Inspection(Box::new(inspection::Dialog::new("Private".into(), Err("Private error".into())))));
+            let tokens = app.tokens;
+            let ctx = egui::Context::default();
+            let _ = ctx.run_ui(Default::default(), |_| show(&mut app, &ctx, &tokens));
+            assert!(app.auto.find("dialog.pluginPackage.review").is_none());
+            assert!(matches!(app.plugin_package, Some(Flow::Inspection(_))));
+        }
     }
 
     #[test]

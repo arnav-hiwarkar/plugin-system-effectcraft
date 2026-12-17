@@ -37,6 +37,9 @@ selection and undo history alone. **Cancel** discards the private report. Make
 any fixes in the timeline, then review and inspect again. Changing the project,
 composition, selection, playhead or package invalidates the review.
 
+During automation the dialog hides inspection findings and the workspace hides
+saved results, including layer names. Return to desktop input to see them again.
+
 Inspection refuses more than 4,096 layers or 4 MiB of combined layer names.
 Clear large selections before review if prompted. A package’s lower layer or
 pixel target produces a finding. It never shortens the scan. Nothing monitors
