@@ -4,7 +4,7 @@ mod delivery;
 mod filter;
 mod flow;
 mod guides;
-pub use cues::{CueKind, VerifiedCue};
+pub use cues::{BeatEdit, BeatOptions, BeatSpeed, CueKind, VerifiedCue};
 mod mix;
 mod particles;
 pub mod picture;
@@ -405,6 +405,10 @@ impl Session {
     }
 
     pub fn preview_scene(&self, p: &Permission, wake: impl FnOnce() + Send + 'static) -> Result<PreviewTask<Preview>, String> {
+        self.preview_scene_with_beats(p, BeatOptions::default(), wake)
+    }
+
+    pub fn preview_scene_with_beats(&self, p: &Permission, beats: BeatOptions, wake: impl FnOnce() + Send + 'static) -> Result<PreviewTask<Preview>, String> {
         self.check_scene(&p.scene, Some(p))?;
         if let Some(approved) = p.wipe_approvals()
             && (self.command_gate.is_some() || approved != [true, true])
@@ -461,7 +465,7 @@ impl Session {
                     images = staged.images;
                     (staged.project, staged.frames, staged.summary, None)
                 } else if let Some(source) = &scene.cue {
-                    let (project, frames, summary) = cues::stage(&scene, source, &stopped)?;
+                    let (project, frames, summary) = cues::stage(&scene, source, &beats, &stopped)?;
                     (project, frames, summary, None)
                 } else if scene.transfer.is_some() {
                     art::stage(&scene, &stopped)?

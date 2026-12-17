@@ -1,3 +1,4 @@
+mod beats;
 mod picture;
 use super::{Act, EffectcraftApp, blocked, tr};
 use effectcraft_engine::commands::plugin_review::{
@@ -6,6 +7,7 @@ use effectcraft_engine::commands::plugin_review::{
 };
 
 pub(crate) struct Dialog {
+    beats: beats::Controls,
     picture: picture::State,
     title: String,
     scene: Result<Scene, String>,
@@ -35,6 +37,7 @@ impl Drop for Dialog {
 impl Dialog {
     pub(super) fn new(title: String, scene: Result<Scene, String>) -> Self {
         Self {
+            beats: beats::Controls::default(),
             picture: picture::State::default(),
             title,
             scene,
@@ -259,6 +262,10 @@ impl Dialog {
                 Err(e) => self.error = Some(e),
             }
         }
+        if scene.is_beats() && self.pending.is_none() && self.beats.show(ui) {
+            self.shown = None;
+            self.error = None;
+        }
         if self.pending.is_some() {
             ui.label(tr("Preparing preview…"));
         } else if let Some(preview) = &self.shown {
@@ -348,7 +355,7 @@ impl Dialog {
             if preview.clicked() && !blocked(app) {
                 let ctx = ui.ctx().clone();
                 self.error = None;
-                match app.session.preview_scene(self.permission.as_ref()?, move || ctx.request_repaint()) {
+                match app.session.preview_scene_with_beats(self.permission.as_ref()?, self.beats.options.clone(), move || ctx.request_repaint()) {
                     Ok(task) => self.pending = Some(task),
                     Err(e) => self.error = Some(e),
                 }

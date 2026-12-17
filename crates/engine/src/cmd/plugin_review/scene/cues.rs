@@ -1,5 +1,7 @@
 //! File choice is a separate read consent. The immutable Scene in Permission
 //! binds that file's bytes and role to the SDK grant and its latest ticket.
+mod beats;
+pub use beats::{BeatEdit, BeatOptions, BeatSpeed};
 mod wave;
 use super::{Command, Frame, LayerSource, LayerTarget, PreviewTask, Project, Scene, Session, Tick, Value};
 use craft_plugin_review::field::cues::{Captions, CueError, MAX_SRT_BYTES};
@@ -22,7 +24,7 @@ impl CueKind {
     pub(super) fn of(command: &Command) -> Option<Self> {
         match command {
             Command::Captions { .. } => Some(Self::Subtitles),
-            Command::Markers(_) => Some(Self::Audio),
+            Command::Markers(_) | Command::Beats(_) => Some(Self::Audio),
             _ => None,
         }
     }
@@ -100,6 +102,12 @@ pub struct VerifiedCue {
     preview: super::Preview,
 }
 
+impl Scene {
+    pub fn is_beats(&self) -> bool {
+        matches!(self.offer.tool.command, Command::Beats(_))
+    }
+}
+
 impl Session {
     pub fn choose_scene_cue(&self, mut scene: Scene, path: PathBuf, wake: impl FnOnce() + Send + 'static) -> Result<PreviewTask<Scene>, String> {
         self.check_scene(&scene, None)?;
@@ -155,6 +163,10 @@ pub(super) fn describe(t: &LayerTarget, command: &Command) -> Result<String, Str
         Command::Captions { max_lines, offset_ms } => {
             format!("UTF-8 SRT up to 2 MiB · at most {max_lines} cues · offset {offset_ms:+} ms. Add one editable text layer per cue above existing layers.")
         }
+        Command::Beats(b) => format!(
+            "Mono or stereo PCM16 WAV up to 16 MiB · 8–192 kHz · stereo averaged. Search {}–{} BPM at threshold {} with {} ms minimum spacing. Add up to 512 beat markers across the file, including silence. No audio layer is added.",
+            b.min_bpm, b.max_bpm, b.onset.threshold, b.onset.spacing_ms
+        ),
         Command::Markers(m) => format!(
             "Mono or stereo PCM16 WAV up to 16 MiB · 8–192 kHz · stereo averaged. Add up to 512 composition markers at threshold {} with {} ms minimum spacing. No audio layer is added.",
             m.threshold, m.spacing_ms
@@ -192,7 +204,7 @@ fn sample(time: Tick, detail: String) -> Frame {
     Frame { seconds: time.seconds(), detail, particles: vec![], lines: vec![] }
 }
 
-pub(super) fn stage(scene: &Scene, source: &Source, stop: &dyn Fn() -> bool) -> Result<(Project, Vec<Frame>, String), String> {
+pub(super) fn stage(scene: &Scene, source: &Source, options: &BeatOptions, stop: &dyn Fn() -> bool) -> Result<(Project, Vec<Frame>, String), String> {
     let bytes = source.checked_bytes(stop)?;
     let t = &scene.target;
     let comp = t.project.comp(t.comp).ok_or("Missing composition.")?;
@@ -236,6 +248,11 @@ pub(super) fn stage(scene: &Scene, source: &Source, stop: &dyn Fn() -> bool) -> 
             }
             format!("{} timed text layers · centered at 82% height · check long lines after applying", frames.len())
         }
+        (Command::Beats(controls), CueKind::Audio) => {
+            let (grid, summary) = beats::review(&bytes, *controls, options, stop)?;
+            add_markers(t, &mut project, &mut frames, grid.samples(), grid.sample_rate(), "Beat", stop)?;
+            summary
+        }
         (Command::Markers(controls), CueKind::Audio) => {
             let markers = wave::detect(&bytes, *controls, stop)?;
             if markers.samples().is_empty() {
@@ -244,24 +261,7 @@ pub(super) fn stage(scene: &Scene, source: &Source, stop: &dyn Fn() -> bool) -> 
             if markers.samples().len() > 512 {
                 return Err("Choose audio with at most 512 detected transients.".into());
             }
-            let dest = project.comp_mut(t.comp).ok_or("Missing composition.")?;
-            let mut occupied = std::collections::BTreeSet::new();
-            for m in &dest.markers {
-                occupied.insert(comp.frame_rate.frame_at(m.time));
-            }
-            for (index, &offset) in markers.samples().iter().enumerate() {
-                if stop() {
-                    return Err("Cancelled.".into());
-                }
-                let time = at(t.time, i64::try_from(offset).map_err(|_| "Sample overflow.")?, i64::from(markers.sample_rate()))?;
-                if time >= comp.duration || !occupied.insert(comp.frame_rate.frame_at(time)) {
-                    return Err(format!("Transient {} lies outside the composition or shares a marker frame.", index + 1));
-                }
-                let comment = format!("Transient {}", index + 1);
-                frames.push(sample(time, format!("{comment} · sample {offset}")));
-                dest.markers.push(Marker { time, comment, ..Default::default() });
-            }
-            dest.markers.sort_by_key(|m| m.time);
+            add_markers(t, &mut project, &mut frames, markers.samples(), markers.sample_rate(), "Transient", stop)?;
             format!("{} composition markers · {} Hz · sample timing", frames.len(), markers.sample_rate())
         }
         _ => return Err("Review the matching cue source.".into()),
@@ -270,6 +270,37 @@ pub(super) fn stage(scene: &Scene, source: &Source, stop: &dyn Fn() -> bool) -> 
         return Err("Cancelled.".into());
     }
     Ok((project, frames, summary))
+}
+
+fn add_markers(
+    t: &LayerTarget,
+    project: &mut Project,
+    frames: &mut Vec<Frame>,
+    samples: &[u64],
+    rate: u32,
+    label: &str,
+    stop: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    let comp = t.project.comp(t.comp).ok_or("Missing composition.")?;
+    let dest = project.comp_mut(t.comp).ok_or("Missing composition.")?;
+    let mut occupied = std::collections::BTreeSet::new();
+    for m in &dest.markers {
+        occupied.insert(comp.frame_rate.frame_at(m.time));
+    }
+    for (index, &offset) in samples.iter().enumerate() {
+        if stop() {
+            return Err("Cancelled.".into());
+        }
+        let time = at(t.time, i64::try_from(offset).map_err(|_| "Sample overflow.")?, i64::from(rate))?;
+        if time >= comp.duration || !occupied.insert(comp.frame_rate.frame_at(time)) {
+            return Err(format!("{label} {} lies outside the composition or shares a marker frame.", index + 1));
+        }
+        let comment = format!("{label} {}", index + 1);
+        frames.push(sample(time, format!("{comment} · sample {offset}")));
+        dest.markers.push(Marker { time, comment, ..Default::default() });
+    }
+    dest.markers.sort_by_key(|m| m.time);
+    Ok(())
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

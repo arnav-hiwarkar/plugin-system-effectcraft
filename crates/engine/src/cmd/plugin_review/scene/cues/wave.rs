@@ -9,6 +9,10 @@ fn word(bytes: &[u8]) -> Result<u32, String> {
 }
 
 pub(super) fn detect(bytes: &[u8], controls: OnsetControls, stop: &dyn Fn() -> bool) -> Result<Markers, String> {
+    attacks(bytes, controls, stop).map(|(markers, _)| markers)
+}
+
+pub(super) fn attacks(bytes: &[u8], controls: OnsetControls, stop: &dyn Fn() -> bool) -> Result<(Markers, u64), String> {
     if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE" || word(&bytes[4..8])? as usize != bytes.len() - 8 {
         return Err(FORMAT.into());
     }
@@ -69,5 +73,5 @@ pub(super) fn detect(bytes: &[u8], controls: OnsetControls, stop: &dyn Fn() -> b
         }
         detector.push(&mono, stop).map_err(failure)?;
     }
-    detector.finish(stop).map_err(failure)
+    Ok((detector.finish(stop).map_err(failure)?, (data.len() / stride) as u64))
 }

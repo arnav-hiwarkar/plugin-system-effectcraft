@@ -1,3 +1,4 @@
+mod beats;
 use super::super::{Permission, Preview};
 use super::*;
 use craft_plugin_review::{field::cues::OnsetControls, tool::Tool};
@@ -38,7 +39,7 @@ fn choose(s: &Session, path: &Path) -> Scene {
 fn preview(s: &Session, scene: &Scene) -> Result<(Permission, Preview), String> {
     let p = s.enable_scene(scene)?;
     let ticket = p.grant.begin(&s.plugin_review, &scene.target)?;
-    let (project, frames, summary) = stage(scene, scene.cue.as_ref().unwrap(), &|| ticket.is_cancelled())?;
+    let (project, frames, summary) = stage(scene, scene.cue.as_ref().unwrap(), &BeatOptions::default(), &|| ticket.is_cancelled())?;
     Ok((p, Preview { ticket, project, frames, summary, images: vec![], output: None }))
 }
 

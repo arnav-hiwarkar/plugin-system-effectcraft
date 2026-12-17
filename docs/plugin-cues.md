@@ -1,7 +1,7 @@
-# Caption layers and transient markers
+# Caption layers, transient markers and beat grids
 
 Open a composition and place the playhead at the intended start of the source.
-Review a caption or transient tool in the plugin workspace. Choose and read
+Review a caption, transient or beat tool in the plugin workspace. Choose and read
 one SRT or WAV from the desktop picker. Check the composition, start time,
 package settings, file path and SHA-256 digest. The package cannot choose a path.
 
@@ -35,7 +35,31 @@ layers or composition markers and needs neither the package nor the source file.
   chunks. Stereo channels are averaged and can cancel. The SDK analyzes
   blocks of up to 4096 samples. Its level threshold and minimum spacing
   detect attacks, which can include noise or miss sustained beats.
-- Each of 1–512 detected attacks becomes a composition marker at its sample
+- For transient tools, each of 1–512 detected attacks becomes a composition marker at its sample
   time, converted to native ticks. Silence, overflow, out-of-range positions
   or two markers in one composition frame refuse the entire edit. Existing
   markers count for collisions. Audio stays outside the project.
+
+## Review a beat grid
+
+Choose the WAV as above and click **Preview Cues**. Check the detected BPM,
+matched attacks and confidence. Confidence measures how regularly attacks
+align with a single tempo. The SDK requires six matches and at least 72%
+confidence. If that fails, try a steadier passage or use transient markers.
+The grid fills the entire file, including gaps and silent tails.
+
+- Choose **Half time** or **Double time** to change the pulse while keeping
+  the detected anchor. This sample marks a beat, without implying a downbeat.
+  **Phase in samples** shifts that anchor by a signed amount inside the WAV.
+  Changing speed or phase clears all local corrections. Confidence always
+  describes the original fit.
+- Read the beat number and sample in the preview. For example, to move Beat 3
+  to sample 12001, enter 3 and 12001 and click **Move beat**. **Insert before**
+  accepts the next number after the last beat to append. **Remove beat**
+  ignores the sample field. Each correction uses the current numbering.
+  Use **Undo correction** to discard the last operation.
+- Preview again after edits. Check each marker on the slider before choosing
+  **Add Composition Markers**. Up to 512 corrections are allowed. The final
+  1–512 positions must increase strictly within the WAV, fit the composition
+  and occupy separate frames clear of existing markers. One undo restores
+  the prior composition.
