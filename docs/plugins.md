@@ -52,8 +52,9 @@ selection and undo history alone. **Cancel** discards the private report. Make
 any fixes in the timeline, then review and inspect again. Changing the project,
 composition, selection, playhead or package invalidates the review.
 
-During automation the dialog hides inspection findings and the workspace hides
-saved results, including layer names. Return to desktop input to see them again.
+During automated and injected input passes, EffectCraft hides the package dialog
+contents and the Plugin Workspace, including findings, saved results, controls
+and private frames. Return to desktop input to resume a current review.
 
 Inspection refuses more than 4,096 layers or 4 MiB of combined layer names.
 Clear large selections before review if prompted. A package’s lower layer or

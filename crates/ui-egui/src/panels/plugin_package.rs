@@ -599,16 +599,17 @@ fn saved_results(app: &mut EffectcraftApp, ui: &mut egui::Ui) -> Option<(usize, 
 
 pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
     sync_project(app);
+    check_selection(app);
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(8.0)).layout(egui::Layout::top_down(egui::Align::Min)));
-    if blocked(app) && app.saved_plugins.is_some() && !matches!(app.plugin_package, Some(Flow::Enabled(_))) {
-        ui.label(tr("Saved results are private and hidden during automation."));
+    // A disabled panel still renders textures, polls workers and reads keyboard state.
+    if blocked(app) {
+        ui.label(tr("The plugin workspace is private during automation."));
         return;
     }
-    let disabled = blocked(app) || app.dialog.is_some();
+    let disabled = app.dialog.is_some();
     if disabled {
         ui.disable();
     }
-    check_selection(app);
     if let Some(Flow::Stale(error)) = &app.plugin_package {
         ui.colored_label(app.tokens.danger, error.as_str());
         let review = ui.button(tr("Review Again"));
@@ -915,15 +916,8 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
     };
     super::dialogs::modal_vertical(ctx, "Plugin Package", vec2(560.0, height), t, |ui| {
         if automated {
-            ui.disable();
-            if matches!(&flow, Flow::Scene(dialog) if dialog.saved_row.is_some()) {
-                ui.label(tr("Saved results are private and hidden during automation."));
-                return;
-            }
-            if matches!(flow, Flow::Inspection(_) | Flow::Cleanup(_)) {
-                ui.label(tr("Private composition details are hidden during automation."));
-                return;
-            }
+            ui.label(tr("Package reviews are private during automation."));
+            return;
         }
         let error = match &mut flow {
             Flow::Cleanup(dialog) => dialog.show(app, ui, &mut act),
@@ -1785,6 +1779,30 @@ mod tests {
         open(&mut app);
         enable(&mut app);
         (app, id)
+    }
+
+    #[test]
+    fn automated_passes_neither_expose_numeric_controls_nor_start_private_renders() {
+        for synthetic in [true, false] {
+            let (mut app, _) = enabled_beacon();
+            app.synthetic_in_flight = synthetic;
+            app.agent_in_flight = !synthetic;
+            let ctx = egui::Context::default();
+            let draw = |app: &mut EffectcraftApp| {
+                let _ = ctx.run_ui(Default::default(), |ui| {
+                    let bounds = ui.max_rect();
+                    panel(app, ui, bounds);
+                });
+            };
+            draw(&mut app);
+            assert!(app.auto.find("dialog.pluginPackage.lightX").is_none());
+            assert!(matches!(&app.plugin_package, Some(Flow::Enabled(on)) if on.dirty && on.pending.is_none()));
+            // Even while hidden, a selection change must retire the grant.
+            app.session.state.selected_layers.clear();
+            draw(&mut app);
+            assert!(matches!(app.plugin_package, Some(Flow::Stale(_))));
+            assert!(app.auto.find("dialog.pluginPackage.enable").is_none());
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
