@@ -177,6 +177,8 @@ Choose **Plugin Package…** from **Effect** or the **Effects & Presets** option
 
 Open **Plugin Workspace** from **Effect** or **Window**. Dock it beside another panel or float it. Switching tabs retains the grant while the target remains current. **Cancel** or closing the panel discards the private preview and grant. The idle panel identifies the reviewed package as **Off**. Choose **Clear Plugin Review** to forget it. Starting another preview requires an explicit Enable.
 
+While a review stays open, its controls keep their identities as you move the panel or resize it between stacked and side-by-side layouts. Reopening **Plugin Package…** returns to that draft. Closing the workspace ends the review. Enabling the same package again starts with fresh controls.
+
 To browse local packages, choose **Browse Plugin Library** in **Plugin Package…** or go directly to the idle **Plugin Workspace**. Choose a folder containing `.craftplugin` files. EffectCraft scans only the folder you choose. Search by name, mark favorites or filter to favorites. Use Tab to reach the list and the keyboard to select and review a package. Browsing leaves packages Off. A favorite grants no access.
 
 Review a layer package with the intended layers or keys selected. For a card, select one precomposition instance and map its published text and checkbox controls in the review dialog. **Choose Package…** still opens an individual file. Each review reads the file again. If a file changed or disappeared, refresh the list and review again. A failed replacement discards the old review and any private preview. Resolve conflicting packages in the folder before refreshing.

@@ -161,7 +161,7 @@ impl Stage {
         }
         if let Some(current) = look.preview_frame {
             let last = span.count - 1;
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let step = |ui: &mut Ui, app: &mut EffectcraftApp, id: &str, label: &str, enabled: bool| {
                     let r = ui.add_enabled(enabled, egui::Button::new(label));
                     app.auto.add(&format!("dialog.pluginPackage.{id}"), r.rect, label);

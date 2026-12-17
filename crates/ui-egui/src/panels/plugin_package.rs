@@ -101,6 +101,8 @@ pub(crate) enum Picker {
 
 /// A held grant with its controls and preview.
 pub(crate) struct Enabled {
+    /// Keep widget state with this grant as its panel moves between docks and layouts.
+    scope: egui::Id,
     offer: Offer,
     grant: LayerGrant,
     /// The layer the grant is for.
@@ -736,7 +738,7 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
         refresh(app, &ctx, &mut on);
     }
     ui.separator();
-    let id = egui::Id::unique(("effectcraft.plugin", &on.offer.status.digest));
+    let id = on.scope;
     ui.spacing_mut().slider_width = (ui.available_width() * 0.34).clamp(65.0, 140.0);
     if ui.available_width() >= 700.0 {
         ui.columns(2, |columns| {
@@ -764,6 +766,10 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
 }
 
 fn preview(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut Enabled) {
+    ui.scope_builder(egui::UiBuilder::new().scope_id(on.scope.with("preview")), |ui| preview_body(app, ui, t, on));
+}
+
+fn preview_body(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut Enabled) {
     let ctx = ui.ctx().clone();
     let mut layer = app.session.active_comp().and_then(|c| c.layer(on.layer)).map(|l| l.name.clone()).unwrap_or_default();
     if let more @ 1.. = on.offer.selected_layers().len().saturating_sub(1) {
@@ -802,7 +808,8 @@ fn preview(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut Ena
                 }
             });
         }
-        if on.stage.canvas(ui, app, &mut on.look, shown, live, t) {
+        let canvas = ui.scope_builder(egui::UiBuilder::new().scope_id(on.scope.with("canvas")), |ui| on.stage.canvas(ui, app, &mut on.look, shown, live, t));
+        if canvas.inner {
             on.dirty = true;
             ctx.request_repaint();
         }
@@ -841,6 +848,10 @@ fn preview(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut Ena
 }
 
 fn settings(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut Enabled, act: &mut Option<Act>) {
+    ui.scope_builder(egui::UiBuilder::new().scope_id(on.scope.with("settings")), |ui| settings_body(app, ui, t, on, act));
+}
+
+fn settings_body(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut Enabled, act: &mut Option<Act>) {
     let ctx = ui.ctx().clone();
     if act.is_some() {
         ui.disable();
@@ -919,7 +930,10 @@ fn settings(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut En
         }
         ui.separator();
     }
-    if controls(app, ui, &mut on.look) | placement(app, ui, t, on) {
+    // Optional controls and preset review can insert rows before these fields.
+    let native = ui.scope_builder(egui::UiBuilder::new().scope_id(on.scope.with("native")), |ui| controls(app, ui, &mut on.look));
+    let placement = ui.scope_builder(egui::UiBuilder::new().scope_id(on.scope.with("placement")), |ui| placement(app, ui, t, on));
+    if native.inner || placement.inner {
         on.dirty = true;
         ctx.request_repaint();
     }
@@ -1363,8 +1377,10 @@ fn enable(app: &mut EffectcraftApp) {
     });
     app.plugin_package = Some(match granted {
         Ok((grant, paint)) => {
+            static NEXT_SCOPE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
             app.dialog = None;
             Flow::Enabled(Box::new(Enabled {
+                scope: egui::Id::unique(("effectcraft.plugin", NEXT_SCOPE.fetch_add(1, Ordering::Relaxed))),
                 layer,
                 paint,
                 #[cfg(not(target_arch = "wasm32"))]
@@ -1550,7 +1566,7 @@ fn placement(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut E
         ui.separator();
         ui.label(format!("{} {} · {:.0} px", tr("Camera"), camera.name, focal));
         let range = CameraLook::range(focal);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if range.start() == range.end() {
                 ui.label(format!("{} {:.0} px", tr("Distance from camera"), range.start()));
                 return;
@@ -1746,7 +1762,7 @@ fn controls(app: &mut EffectcraftApp, ui: &mut egui::Ui, look: &mut LayerLook) -
     let mut changed = false;
     let mut row = |ui: &mut egui::Ui, id: &str, label: &str, slider: egui::Slider| {
         let r = ui.add(slider.text(tr(label)));
-        app.auto.add(&format!("dialog.pluginPackage.{id}"), r.rect, label);
+        app.auto.add_response(&format!("dialog.pluginPackage.{id}"), &r, label);
         changed |= r.changed();
     };
     row(ui, "lightX", "Light Position X", egui::Slider::new(&mut look.light[0], 0.0..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)));
@@ -1829,6 +1845,39 @@ mod tests {
         on.submitted = Some(on.look.clone());
         on.dirty = false;
         assert!(on.ready());
+    }
+
+    #[test]
+    fn numeric_edit_scope_follows_a_grant_across_layouts_and_expires_on_close() {
+        let (mut app, _) = enabled_beacon();
+        let ctx = egui::Context::default();
+        let Some(Flow::Enabled(on)) = &mut app.plugin_package else { panic!() };
+        on.look.light = [0.25, 0.75];
+        shown_beacon(&mut app, &ctx);
+        let draw = |app: &mut EffectcraftApp, width: f32| {
+            app.auto.begin_frame();
+            let _ = ctx.run_ui(Default::default(), |ui| {
+                let bounds = egui::Rect::from_min_size(ui.min_rect().min, vec2(width, 720.));
+                panel(app, ui, bounds);
+            });
+            app.auto.elements.iter().find(|e| e.id == "dialog.pluginPackage.lightX").unwrap().response_id.unwrap()
+        };
+        let field = draw(&mut app, 480.);
+        app.apply_dock(Action::float(WORKSPACE, crate::dock_command::rect_of([50., 60., 960., 720.]))).unwrap();
+        assert_eq!(draw(&mut app, 960.), field);
+        app.apply_dock(Action::move_beside(WORKSPACE, crate::dock::PanelKind::Composition, craft_behavior::dock::DockPlacement::tab(None))).unwrap();
+        open(&mut app);
+        assert_eq!(draw(&mut app, 320.), field);
+        assert!(matches!(&app.plugin_package, Some(Flow::Enabled(on)) if on.look.light == [0.25, 0.75] && on.ready()));
+        dispatch(&mut app, Some(Act::Reset));
+        shown_beacon(&mut app, &ctx);
+        assert_eq!(draw(&mut app, 960.), field);
+        assert!(matches!(&app.plugin_package, Some(Flow::Enabled(on)) if on.look == LayerLook::from_grant(&on.offer, &on.grant)));
+        app.close_panel(WORKSPACE);
+        open(&mut app);
+        enable(&mut app);
+        shown_beacon(&mut app, &ctx);
+        assert_ne!(draw(&mut app, 480.), field);
     }
 
     #[test]
