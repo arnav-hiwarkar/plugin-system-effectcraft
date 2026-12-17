@@ -311,6 +311,9 @@ pub(crate) struct Cx<'a> {
     /// to the CPU after the job started.
     gpu_fallback_frames: std::sync::atomic::AtomicU64,
     gpu_planes: std::sync::atomic::AtomicU64,
+    #[cfg(target_os = "macos")]
+    pub(crate) surfaces: std::sync::OnceLock<craft_videotoolbox::metal::SurfacePool>,
+    shared_frames: std::sync::atomic::AtomicU64,
     pub(crate) encoder_input: std::sync::OnceLock<&'static str>,
     /// Auto's CPU frames in flight once settled ([`Cx::auto_cpu_frames`]; `Some(None)`: not
     /// capped).
@@ -452,6 +455,9 @@ impl<'a> Cx<'a> {
             gpu_rendered: Default::default(),
             gpu_fallback_frames: Default::default(),
             gpu_planes: Default::default(),
+            #[cfg(target_os = "macos")]
+            surfaces: Default::default(),
+            shared_frames: Default::default(),
             encoder_input: Default::default(),
             cpu_frames: Mutex::new(None),
             frame_times,
@@ -595,6 +601,10 @@ impl<'a> Cx<'a> {
     /// the CPU is counted apart ([`Cx::timing`]).
     fn describe(&self, c: &Choice) -> String {
         let mut d = describe_choice(c);
+        let shared = self.shared_frames.load(std::sync::atomic::Ordering::Relaxed);
+        if shared > 0 {
+            d.push_str(&format!("; Metal shared NV12 surfaces on {shared} frames"));
+        }
         let planes = self.gpu_planes.load(std::sync::atomic::Ordering::Relaxed);
         if planes > 0 {
             d.push_str(&format!("; GPU 4:2:0 conversion on {planes} frames"));
@@ -982,7 +992,7 @@ impl<'a> Cx<'a> {
     /// by the accelerator ([`effectcraft_render::Accelerator::comp_frame_yuv420`]). Only for
     /// frames that need nothing done after the render (progressive, at the project's depth, no
     /// crop or resize, rendered at exactly `w`×`h`). `None`: render it with [`Cx::frame`].
-    fn yuv420_frame(&self, comp: &Comp, i: u64, w: u32, h: u32, on: crate::JobRenderer) -> Option<Vec<u8>> {
+    fn yuv420_frame(&self, comp: &Comp, i: u64, w: u32, h: u32, on: crate::JobRenderer) -> Option<crate::encode::Pixels> {
         if self.deferred() {
             return None;
         }
@@ -1002,11 +1012,20 @@ impl<'a> Cx<'a> {
         let t0 = Instant::now();
         let r = self.renderer_on(on);
         let a = r.active_accel()?;
-        let planes = a.comp_frame_yuv420(&r, self.job.comp, t, comp.background)?;
-        let (cw, ch) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
-        if planes.len() != w as usize * h as usize + 2 * cw * ch {
-            return None;
-        }
+        let packed = || {
+            let planes = a.comp_frame_yuv420(&r, self.job.comp, t, comp.background)?;
+            let (cw, ch) = (w.div_ceil(2) as usize, h.div_ceil(2) as usize);
+            (planes.len() == w as usize * h as usize + 2 * cw * ch).then_some(crate::encode::Pixels::Yuv420(crate::encode::Yuv420::Packed(planes)))
+        };
+        #[cfg(target_os = "macos")]
+        let planes = self
+            .surfaces
+            .get()
+            .and_then(|pool| a.comp_frame_surface(&r, self.job.comp, t, comp.background, pool))
+            .map(crate::encode::Pixels::Surface)
+            .or_else(packed)?;
+        #[cfg(not(target_os = "macos"))]
+        let planes = packed()?;
         // A frame rendered off `passes::comp_frame` ends here; on a `None` the fallback renders and ends it.
         a.frame_end();
         self.gpu_rendered.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -1027,7 +1046,7 @@ impl<'a> Cx<'a> {
         ks: Vec<u64>,
         w: u32,
         h: u32,
-        planes: impl Fn(Vec<u8>) -> T + Sync + Send,
+        planes: impl Fn(crate::encode::Pixels) -> T + Sync + Send,
         fallback: impl Fn(u64, Image) -> T + Sync + Send,
     ) -> Vec<T> {
         // As in `frames`: once the GPU has stopped for good, the rest render in parallel.
@@ -1035,10 +1054,19 @@ impl<'a> Cx<'a> {
         let out = self.render_frames(
             ks,
             |k, on| match self.yuv420_frame(comp, k, w, h, on) {
-                Some(p) => (planes(p), true),
-                None => (fallback(k, self.frame_on(comp, k, on)), false),
+                Some(p) => {
+                    #[cfg(target_os = "macos")]
+                    let shared = matches!(p, crate::encode::Pixels::Surface(_));
+                    #[cfg(not(target_os = "macos"))]
+                    let shared = false;
+                    (planes(p), true, shared)
+                }
+                None => (fallback(k, self.frame_on(comp, k, on)), false, false),
             },
-            |_, (frame, converted)| {
+            |_, (frame, converted, shared)| {
+                if shared {
+                    self.shared_frames.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 if converted {
                     self.gpu_planes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
@@ -1959,7 +1987,10 @@ mod tests {
             (0..12).collect(),
             16,
             8,
-            |planes| planes.len(),
+            |planes| match planes {
+                crate::encode::Pixels::Yuv420(crate::encode::Yuv420::Packed(p)) => p.len(),
+                _ => panic!("expected packed 4:2:0"),
+            },
             |_, _img| {
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 0

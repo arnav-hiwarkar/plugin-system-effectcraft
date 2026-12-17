@@ -78,27 +78,34 @@ pub(crate) fn fits_limits(w: u32, h: u32, limits: &wgpu::Limits) -> bool {
 /// [`planes_len`] bytes and submit it. `None`: the size is not [`supported`], exceeds the
 /// device's buffer limits, or buffer allocation failed.
 pub(crate) fn record(e: &mut Enc, yp: &YuvPipe, img: &GpuImage, bg: [f32; 3]) -> Option<wgpu::Buffer> {
+    record_output(e, yp, img, bg, false)
+}
+pub(crate) fn record_output(e: &mut Enc, yp: &YuvPipe, img: &GpuImage, bg: [f32; 3], nv12: bool) -> Option<wgpu::Buffer> {
     let (w, h) = (img.width, img.height);
     let g = e.g;
     if !supported(w, h) || !fits_limits(w, h, &g.device.limits()) {
         return None;
     }
     let cw = w / 2;
-    let size = planes_len(w, h);
+    let stride = if nv12 { w.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) } else { w };
+    if !fits_limits(stride, h, &g.device.limits()) {
+        return None;
+    }
+    let size = planes_len(stride, h);
     let mut params = [0u8; 32];
     // w * h fits in u32: both are at most the texture limit (16384).
-    for (i, v) in [w, h, cw, w * h / 4].into_iter().enumerate() {
+    for (i, v) in [w, h, cw, stride * h / 4].into_iter().enumerate() {
         params[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
-    for (i, v) in [bg[0], bg[1], bg[2], 1.0].into_iter().enumerate() {
+    for (i, v) in [bg[0], bg[1], bg[2], if nv12 { stride as f32 } else { 0.0 }].into_iter().enumerate() {
         params[16 + i * 4..16 + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
     }
-    let direct = g.device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
+    let direct = nv12 || g.device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
     let (out, stg, ub) = match crate::context::init_resource(&g.device, "yuv420 buffers", || {
         let out = g.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("yuv420 out"),
             size,
-            usage: wgpu::BufferUsages::STORAGE | if direct { wgpu::BufferUsages::MAP_READ } else { wgpu::BufferUsages::COPY_SRC },
+            usage: wgpu::BufferUsages::STORAGE | if direct && !nv12 { wgpu::BufferUsages::MAP_READ } else { wgpu::BufferUsages::COPY_SRC },
             mapped_at_creation: false,
         });
         let stg = (!direct).then(|| {
@@ -223,6 +230,40 @@ pub(crate) mod tests {
             let got = super::convert(&mut crate::context::Enc::new(&g.ctx), &yp, &src, bg).expect("readback");
             assert_parity(g, &got, &cpu(&img, bg), 0.00005, &format!("noise {w}x{h}"));
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn metal_encoder_roundtrip_uses_session_pool_and_padded_rows() {
+        use craft_videotoolbox::{VtConfig, VtEncoder, VtProfile, VtRate};
+        if std::env::var_os("EFFECTCRAFT_REQUIRE_VT").is_none() {
+            return;
+        }
+        let g = crate::tests::gpu().expect("Metal required");
+        let config = VtConfig {
+            width: 320,
+            height: 180,
+            timescale: 24,
+            frame_duration: 1,
+            keyframe_interval: 12,
+            profile: VtProfile::High,
+            rate: VtRate::Quality { percent: 78 },
+        };
+        let mut first = VtEncoder::new(config.clone()).unwrap();
+        let mut second = VtEncoder::new(config).unwrap();
+        let pool = first.surface_pool().unwrap();
+        let yp = super::YuvPipe::new(&g.ctx.device).expect("conversion");
+        let image = g.ctx.upload_image(&noise(320, 180, 198)).unwrap();
+        let buf = super::record_output(&mut crate::context::Enc::new(&g.ctx), &yp, &image, [0.; 3], true).unwrap();
+        assert!(!buf.usage().contains(wgpu::BufferUsages::MAP_READ));
+        assert!(pool.transfer(&g.ctx.device, &g.ctx.queue, &buf, [318, 180]).is_none());
+        let picture = pool.transfer(&g.ctx.device, &g.ctx.queue, &buf, [320, 180]).unwrap();
+        assert!(second.encode_surface(0, &picture).is_err());
+        assert!(first.encode_surface(1, &picture).is_err());
+        let mut frames = first.encode_surface(0, &picture).unwrap();
+        frames.extend(first.flush().unwrap());
+        assert_eq!(frames.len(), 1);
+        assert!(frames[0].key && !frames[0].data.is_empty());
     }
 
     #[test]

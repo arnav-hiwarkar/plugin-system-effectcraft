@@ -33,3 +33,6 @@ windows-registry = "=0.6.1"
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "=0.2.129"
 js-sys = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+craft-videotoolbox = { git = "https://github.com/arnav-hiwarkar/plugins-craft-extensions", rev = "006ac5f34ade24001c68bd437800ffac91b37c65", features = ["metal"] }

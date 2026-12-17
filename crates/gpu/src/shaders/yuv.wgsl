@@ -83,12 +83,19 @@ fn yuv420(@builtin(global_invocation_id) gid: vec3<u32>) {
         uw |= u << (8u * q);
         vw |= v << (8u * q);
     }
-    let r0 = (cy * 2u * w + x0) / 4u;
-    let r1 = ((cy * 2u + 1u) * w + x0) / 4u;
+    let stride = select(w, u32(Y.bg.w), Y.bg.w > 0.0);
+    let r0 = (cy * 2u * stride + x0) / 4u;
+    let r1 = r0 + stride / 4u;
     outw[r0] = yw[0];
     outw[r0 + 1u] = yw[1];
     outw[r1] = yw[2];
     outw[r1 + 1u] = yw[3];
+    if (Y.bg.w > 0.0) {
+        let uv = Y.size.w + (cy * stride + x0) / 4u;
+        outw[uv] = (uw & 255u) | ((vw & 255u) << 8u) | ((uw & 65280u) << 8u) | ((vw & 65280u) << 16u);
+        outw[uv + 1u] = ((uw >> 16u) & 255u) | ((vw >> 8u) & 65280u) | ((uw >> 8u) & 16711680u) | (vw & 4278190080u);
+        return;
+    }
     let cwords = cw / 4u * (h / 2u);
     let ci = (cy * cw) / 4u + gid.x;
     outw[Y.size.w + ci] = uw;

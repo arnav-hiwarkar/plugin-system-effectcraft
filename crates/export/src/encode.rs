@@ -81,6 +81,8 @@ pub(crate) enum Pixels {
     Yuv420(Yuv420),
     #[cfg(target_os = "macos")]
     Main10(Result<main10::Planes>),
+    #[cfg(target_os = "macos")]
+    Surface(craft_videotoolbox::metal::Surface),
 }
 
 /// BT.709 limited-range 8-bit 4:2:0 planes ([`rgba_to_yuv420`], or Y then U and V from the
@@ -115,6 +117,14 @@ fn pipe_error(e: std::io::Error) -> ExportError {
 
 pub(crate) trait VideoEncoder: Send {
     fn set_cancel(&mut self, _cancel: std::sync::Arc<std::sync::atomic::AtomicBool>) {}
+    #[cfg(target_os = "macos")]
+    fn pool(&self) -> Option<craft_videotoolbox::metal::SurfacePool> {
+        None
+    }
+    #[cfg(target_os = "macos")]
+    fn encode_surface(&mut self, _surface: &craft_videotoolbox::metal::Surface, _index: u64) -> Result<Vec<Packet>> {
+        Err(enc("The encoder cannot accept a shared picture"))
+    }
     fn sample_entry(&self) -> SampleEntry;
     fn input_description(&self) -> Option<&'static str> {
         None
@@ -432,12 +442,20 @@ pub(crate) async fn movie(job: &Cx<'_>, comp: &Comp, w: u32, h: u32, st: &mut St
     // 133 MB of RGBA f32 read back at 4K); everything else renders and converts as before.
     // Deferred readbacks (a browser worker) keep their pass-based path: no blocking there.
     let gpu_yuv = yuv && channels == Channels::Rgb && !job.deferred();
-    let batch_frames = async |ks: Vec<u64>| -> Vec<Pixels> {
-        if gpu_yuv { job.h264_frames(comp, ks, w, h, |p| Pixels::Yuv420(Yuv420::Packed(p)), render) } else { job.frames(comp, ks, render).await }
-    };
+    #[cfg(target_os = "macos")]
+    if gpu_yuv
+        && std::env::var_os("EFFECTCRAFT_DISABLE_SHARED_NV12").is_none()
+        && let Some(pool) = venc.pool()
+    {
+        let _ = job.surfaces.set(pool);
+    }
+    let batch_frames =
+        async |ks: Vec<u64>| -> Vec<Pixels> { if gpu_yuv { job.h264_frames(comp, ks, w, h, |p| p, render) } else { job.frames(comp, ks, render).await } };
     let encode = |venc: &mut Box<dyn VideoEncoder>, px: &Pixels, index: u64| match px {
         #[cfg(target_os = "macos")]
         Pixels::Main10(p) => venc.encode_main10(p.as_ref().map_err(enc)?, index),
+        #[cfg(target_os = "macos")]
+        Pixels::Surface(surface) => venc.encode_surface(surface, index),
         Pixels::Rgba(rgba) => venc.encode(rgba, index),
         Pixels::Yuv420(planes) => venc.encode_yuv420(planes, index),
     };

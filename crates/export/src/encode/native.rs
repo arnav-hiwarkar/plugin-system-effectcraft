@@ -105,6 +105,14 @@ impl Native {
 }
 
 impl VideoEncoder for Native {
+    fn pool(&self) -> Option<craft_videotoolbox::metal::SurfacePool> {
+        self.session.surface_pool()
+    }
+    fn encode_surface(&mut self, surface: &craft_videotoolbox::metal::Surface, index: u64) -> Result<Vec<Packet>> {
+        self.check()?;
+        let packets = self.session.encode_surface(index, surface).map_err(enc)?;
+        self.packets(packets)
+    }
     fn set_cancel(&mut self, stop: Arc<AtomicBool>) {
         self.stop = Some(stop);
     }

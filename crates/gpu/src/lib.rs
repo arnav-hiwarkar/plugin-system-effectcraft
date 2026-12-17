@@ -412,6 +412,33 @@ impl Accelerator for Gpu {
         img
     }
 
+    #[cfg(target_os = "macos")]
+    fn comp_frame_surface(
+        &self,
+        r: &Renderer,
+        comp: ItemId,
+        t: Tick,
+        bg: [f32; 3],
+        pool: &craft_videotoolbox::metal::SurfacePool,
+    ) -> Option<craft_videotoolbox::metal::Surface> {
+        self.ctx.check_health().ok()?;
+        if r.opts.roi.is_some() || !self.ctx.can_readback() || self.ctx.deferred.is_some() {
+            return None;
+        }
+        let (w, h) = walk::frame_size(r, comp, t)?;
+        if !yuv::supported(w, h) || !yuv::fits_limits(w, h, &self.ctx.device.limits()) {
+            return None;
+        }
+        let yp = self.ctx.yuv_pipe()?;
+        let mut e = Enc::new(&self.ctx);
+        let img = walk::render(&mut e, r, comp, t)?;
+        let buffer = yuv::record_output(&mut e, yp, &img, bg, true)?;
+        e.last_submission()?;
+        let picture = pool.transfer(&self.ctx.device, &self.ctx.queue, &buffer, [w, h])?;
+        self.ctx.check_health().ok()?;
+        Some(picture)
+    }
+
     fn comp_frame_yuv420(&self, r: &Renderer, comp: ItemId, t: Tick, bg: [f32; 3]) -> Option<Vec<u8>> {
         self.ctx.check_health().ok()?;
         // The encoder expects the full frame dimensions, including both chroma planes.

@@ -73,6 +73,19 @@ pub trait Accelerator: Send + Sync {
     fn comp_frame_yuv420(&self, _r: &Renderer, _comp: ItemId, _t: Tick, _bg: [f32; 3]) -> Option<Vec<u8>> {
         None
     }
+    /// Return a completed NV12 encoder picture directly from the device when supported.
+    #[cfg(target_os = "macos")]
+    fn comp_frame_surface(
+        &self,
+        _r: &Renderer,
+        _comp: ItemId,
+        _t: Tick,
+        _bg: [f32; 3],
+        _pool: &craft_videotoolbox::metal::SurfacePool,
+    ) -> Option<craft_videotoolbox::metal::Surface> {
+        None
+    }
+
     /// The accelerator implements effect `id` with the CPU effect's semantics.
     fn supports_effect(&self, id: &str) -> bool;
     /// Run a chain of supported effects on `buf`, clamping and quantising to `levels` after
