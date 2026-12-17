@@ -43,6 +43,7 @@ mod keying2;
 pub mod keylight;
 mod matte;
 pub mod optics;
+pub mod reveal;
 pub mod reviewed_filter;
 #[cfg(test)]
 mod tests_4368;
@@ -278,6 +279,9 @@ pub fn warning(g: &PropGroup, eval: &mut dyn FnMut(&Property) -> Value) -> Optio
     let GroupKind::Effect { effect } = &g.kind else { return None };
     if effect == optics::ID {
         return optics::warning(&flatten_params(g, eval));
+    }
+    if effect == reveal::ID {
+        return reveal::warning(&flatten_params(g, eval));
     }
     if effect == reviewed_filter::ID {
         return reviewed_filter::warning(&flatten_params(g, eval));
@@ -768,6 +772,7 @@ pub fn registry() -> &'static [EffectSpec] {
         let mut v = Vec::new();
         v.extend(misc::specs());
         v.push(smooth_wipe::spec());
+        v.push(reveal::spec());
         v.extend(color_fx::specs());
         v.extend(generate::specs());
         v.extend(distort::specs());
@@ -840,7 +845,7 @@ pub fn find(id: &str) -> Option<&'static EffectSpec> {
 /// Effects that come from a plugin package: a new one is added only after the user enables the
 /// package for the reviewed selection, never from menus, search, presets or `effect.apply`.
 pub fn needs_consent(id: &str) -> bool {
-    id == beacon::ID || id == drift::ID || id == optics::ID || id == smooth_wipe::ID || id == reviewed_filter::ID
+    id == beacon::ID || id == drift::ID || id == optics::ID || id == smooth_wipe::ID || id == reviewed_filter::ID || id == reveal::ID
 }
 
 /// Every effect menus, search and `effect.apply` offer: the built-ins ([`registry`]) without
