@@ -233,8 +233,13 @@ impl effectcraft_render::FxTarget for GpuFx<'_, '_> {
             _ => return false,
         };
         let size = [w as usize, h as usize];
-        let Some(patterns) = effectcraft_effects::optics::screen_patterns(ctx, size, scale as f32) else { return false };
-        if !self.e.g.has_kernel("fxt_screen") {
+        use effectcraft_effects::optics::{Resident, resident};
+        let Some(plan) = resident(ctx, size, scale as f32) else { return false };
+        let supported = match &plan {
+            Resident::Screen(_) => self.e.g.has_kernel("fxt_screen"),
+            Resident::Bloom(_) => ["bloom_extract", "bloom_row", "bloom_column"].iter().all(|k| self.e.g.has_kernel(k)),
+        };
+        if !supported {
             return false;
         }
         if let Some(Surface::Host(b)) = &self.b {
@@ -249,13 +254,6 @@ impl effectcraft_render::FxTarget for GpuFx<'_, '_> {
                 }
             }
         }
-        let mut params = Params::default();
-        params.u[0][0] = patterns.len() as u32;
-        let mut words = Vec::with_capacity(patterns.len() * (size[1] + 3 * size[0]));
-        for pattern in patterns {
-            words.extend_from_slice(&pattern.rows);
-            words.extend_from_slice(pattern.columns.as_flattened());
-        }
         let input = match &self.b {
             Some(Surface::Host(b)) => {
                 let Some(img) = self.e.g.upload_image(&b.img) else { return false };
@@ -264,9 +262,43 @@ impl effectcraft_render::FxTarget for GpuFx<'_, '_> {
             Some(Surface::Device(b)) => GBuf { img: b.img.clone(), offset: b.offset, scale: b.scale },
             None => return false,
         };
-        let data = self.e.data(&words);
-        let mut out = self.e.scratch(w, h);
-        self.e.pixels("fxt_screen", &params, &input.img, None, &out, Some(&data));
+        let mut out = match plan {
+            Resident::Screen(patterns) => {
+                let mut params = Params::default();
+                params.u[0][0] = patterns.len() as u32;
+                let mut words = Vec::with_capacity(patterns.len() * (size[1] + 3 * size[0]));
+                for pattern in patterns {
+                    words.extend_from_slice(&pattern.rows);
+                    words.extend_from_slice(pattern.columns.as_flattened());
+                }
+                let data = self.e.data(&words);
+                let out = self.e.scratch(w, h);
+                self.e.pixels("fxt_screen", &params, &input.img, None, &out, Some(&data));
+                out
+            }
+            Resident::Bloom(passes) => {
+                let mut current = input.img.clone();
+                for pass in passes {
+                    if ctx.env.host.is_some_and(|h| h.render_stopped()) {
+                        return false;
+                    }
+                    let mut params = Params::default();
+                    params.u[0] = [pass.radius, u32::from(pass.tent), 0, 0];
+                    params.f[0] = pass.luma_threshold;
+                    params.f[1] = pass.light_knee;
+                    let highlights = self.e.scratch(w, h);
+                    self.e.pixels("bloom_extract", &params, &current, None, &highlights, None);
+                    let rows = self.e.scratch(w, h);
+                    self.e.pixels("bloom_row", &params, &highlights, None, &rows, None);
+                    drop(highlights);
+                    let merged = self.e.scratch(w, h);
+                    self.e.pixels("bloom_column", &params, &rows, Some(&current), &merged, None);
+                    current = merged;
+                    self.e.mem_gate();
+                }
+                current
+            }
+        };
         if let Some(levels) = self.levels {
             out = ops::quantize(self.e, &out, levels);
         }

@@ -2669,6 +2669,46 @@ fn optical_screen_chain_stays_resident_and_matches_linear_reference() {
 }
 
 #[test]
+fn optical_bloom_keeps_sparse_signed_and_translucent_frames_resident() {
+    use effectcraft_effects::{Buf, EffectCtx, EffectEnv, Params, optics};
+    use effectcraft_render::FxTarget;
+    let Some(g) = gpu() else { return };
+    let recipe = r#"{"plan":{"version":3,"passes":[{"Bloom":{"radius":7,"threshold":0.12,"knee":0.09,"gain":1.1,"tint":[1.0,0.8,0.5]}},{"SoftGlow":{"radius":3,"threshold":0.25,"knee":0.19,"gain":0.4,"tint":[0.5,1.0,0.3]}}]},"contrast":1.0,"saturation":1.0,"strength":1.0}"#;
+    let mut params = Params::default();
+    params.values.insert("mix".into(), n(100.0));
+    params.values.insert("stack".into(), Value::Str(recipe.into()));
+    let mut ctx = EffectCtx { params: &params, time: 0.0, layer_size: [63., 35.], seed: 1, adjustment: false, env: EffectEnv::default() };
+    ctx.env.working_linear = true;
+    for (w, h, scale) in [(63, 35, 1.), (113, 97, 0.375), (1, 49, 1.), (65, 1, 1.)] {
+        let mut img = Image::new(w, h);
+        for (i, p) in img.data.iter_mut().enumerate() {
+            let alpha = (i % 11) as f32 / 10.;
+            *p = [(i % 97) as f32 * 0.0003, -0.02, 0.01, alpha];
+        }
+        let mid = img.data.len() / 2;
+        img.data[mid] = [5., 1.2, 2.8, 1.];
+        img.data[0] = [0.7, 0.1, 0.2, 0.65];
+        let source = Buf { img, offset: [3., 2.], scale };
+        let reference = effectcraft_effects::apply(effectcraft_effects::find(optics::ID).unwrap(), &ctx, source.clone());
+        let before = g.ctx.transfer_stats();
+        let mut e = crate::context::Enc::new(&g.ctx);
+        let mut fx = crate::effects::GpuFx::from_host(&mut e, source, None);
+        assert!(fx.optical_screen(&ctx));
+        let (out, _, _) = fx.finish().unwrap();
+        let after = g.ctx.transfer_stats();
+        assert_eq!(after.uploads - before.uploads, 1);
+        assert_eq!(after.readbacks, before.readbacks);
+        let got = e.download(&out).unwrap();
+        for (i, (a, b)) in reference.img.data.iter().zip(&got.data).enumerate() {
+            assert_eq!(a[3], b[3]);
+            for c in 0..3 {
+                assert!((a[c] - b[c]).abs() < 0.000002, "{w}x{h} pixel {i}: {a:?} vs {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn optical_linear_layers_keep_device_input_between_stacks() {
     let Some(g) = gpu() else { return };
     let stack =

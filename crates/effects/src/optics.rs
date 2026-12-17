@@ -1,6 +1,6 @@
 //! Native persistence and working-space conversion for a reviewed linear optical stack.
 use crate::{Buf, EffectCtx, EffectSpec, Params, col, num, p, pct, slider};
-pub use craft_plugin_lab::optics::Comparison;
+pub use craft_plugin_lab::optics::{BLOOM_WGSL, BloomPass, Comparison, ScanPattern};
 use craft_plugin_lab::optics::{Primaries, Stack};
 use effectcraft_color::ColorSpace;
 use effectcraft_keyframe::Value;
@@ -92,13 +92,33 @@ fn parse(params: &Params) -> Result<Stack, &'static str> {
     Ok(stack)
 }
 
-/// Only full-strength linear screen passes with independent samples can be fused.
-/// Keep preview comparisons and every unrecognized recipe on the checked reference path.
-pub fn screen_patterns(ctx: &EffectCtx, size: [usize; 2], scale: f32) -> Option<Vec<craft_plugin_lab::optics::ScanPattern>> {
+fn working_primaries(space: ColorSpace) -> Result<Primaries, &'static str> {
+    Ok(match space {
+        ColorSpace::Srgb | ColorSpace::Rec709 => Primaries::Rec709,
+        ColorSpace::DisplayP3 => Primaries::DisplayP3,
+        ColorSpace::Rec2020 | ColorSpace::Rec2100Pq | ColorSpace::Rec2100Hlg => Primaries::Rec2020,
+        ColorSpace::AcesCg => Primaries::AcesCg,
+        ColorSpace::Aces2065 => return Err("Optics does not support AP0 primaries."),
+    })
+}
+
+/// Complete plans whose inputs and intermediate samples can stay on one device.
+pub enum Resident {
+    Screen(Vec<ScanPattern>),
+    Bloom(Vec<BloomPass>),
+}
+
+/// The preview comparison and adjustment paths need their own diagnostics.
+pub fn resident(ctx: &EffectCtx, size: [usize; 2], scale: f32) -> Option<Resident> {
     if !ctx.env.working_linear || ctx.adjustment || ctx.env.host.is_some_and(|h| h.render_stopped() || h.optical_comparison().is_some()) {
         return None;
     }
-    parse(ctx.params).ok()?.screen_patterns(size, scale).ok().flatten()
+    let k = working_primaries(ctx.env.working_space.unwrap_or(ColorSpace::Srgb)).ok()?;
+    let stack = parse(ctx.params).ok()?;
+    if let Some(patterns) = stack.screen_patterns(size, scale).ok()? {
+        return Some(Resident::Screen(patterns));
+    }
+    stack.bloom_passes(size, scale, k).ok()?.map(Resident::Bloom)
 }
 
 pub(crate) fn warning(params: &Params) -> Option<String> {
@@ -163,13 +183,7 @@ fn render(ctx: &EffectCtx, mut b: Buf) -> Buf {
             return Ok(None);
         }
         let space = ctx.env.working_space.unwrap_or(ColorSpace::Srgb);
-        let primaries = match space {
-            ColorSpace::Srgb | ColorSpace::Rec709 => Primaries::Rec709,
-            ColorSpace::DisplayP3 => Primaries::DisplayP3,
-            ColorSpace::Rec2020 | ColorSpace::Rec2100Pq | ColorSpace::Rec2100Hlg => Primaries::Rec2020,
-            ColorSpace::AcesCg => Primaries::AcesCg,
-            ColorSpace::Aces2065 => return Err("Optics does not support AP0 primaries."),
-        };
+        let primaries = working_primaries(space)?;
         let stopped = || host.is_some_and(|h| h.render_stopped());
         let w = b.img.width as usize;
         let size = [w, b.img.height as usize];
