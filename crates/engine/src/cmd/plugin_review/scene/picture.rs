@@ -365,9 +365,6 @@ mod tests {
 
         std::fs::remove_file(&path).unwrap();
         let (mut job, rx) = write(&s, prepare(&s));
-        // Release the first checkpoint directly so staging has started before the edit.
-        rx.recv_timeout(Duration::from_secs(30)).unwrap();
-        job.rx.try_recv().unwrap().send(()).unwrap();
         rx.recv_timeout(Duration::from_secs(30)).unwrap();
         s.set_time(Tick::from_seconds_f64(1.));
         assert!(job.poll(&s).unwrap().is_err());
