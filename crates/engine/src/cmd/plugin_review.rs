@@ -30,6 +30,7 @@
 //!    project needs no package.
 
 mod camera;
+pub mod card;
 mod formation;
 mod holdout;
 mod motion;
@@ -1055,6 +1056,21 @@ fn status(s: &mut Session, _: &Value) -> Result<Value> {
 /// `plugin.review.offer`: what enabling the reviewed operation would grant. Enabling
 /// itself is the user's click in Effect ▸ Plugin Package…; no command does it.
 fn offer(s: &mut Session, _: &Value) -> Result<Value> {
+    if let Ok(offer) = s.plugin_review.card_offer() {
+        return Ok(json!({
+            "status": offer.status,
+            "operation": offer.card.schema,
+            "field": [offer.card.headline.id, offer.card.badge.id],
+            "permission": "Preview the frame and override one published text and checkbox pair on this instance.",
+            "layers": match s.card_instance() {
+                Ok(instance) => json!([instance.label]),
+                Err(reason) => json!({"unavailable": reason}),
+            },
+            "camera": null,
+            "enabled": false,
+            "note": "Choose both destinations and enable in Effect > Plugin Package...",
+        }));
+    }
     let offer = s.plugin_layer_offer().map_err(|e| bad("plugin.review.offer", e))?;
     Ok(json!({
         "status": offer.status,
