@@ -86,7 +86,7 @@ impl Dialog {
         if self.permission.is_none() {
             let label = if scene.is_shake() {
                 "Enable Shake Keys Only"
-            } else if scene.is_surface() {
+            } else if scene.is_surface() || scene.is_delivery() || scene.is_guides() {
                 "Enable for This Composition"
             } else if scene.cue_kind().is_some() {
                 "Enable for This File and Composition"
@@ -118,7 +118,7 @@ impl Dialog {
         }
         ui.strong(tr(if scene.is_shake() {
             if self.permission.as_ref()?.changes_blur() { "Enabled for shake keys and the displayed blur change" } else { "Enabled for shake keys only" }
-        } else if scene.is_surface() {
+        } else if scene.is_surface() || scene.is_delivery() || scene.is_guides() {
             "Enabled for this composition"
         } else if scene.cue_kind().is_some() {
             "Enabled for this file and composition"
@@ -145,9 +145,11 @@ impl Dialog {
             ui.label(tr("Preparing preview…"));
         } else if let Some(preview) = &self.shown {
             ui.label(&preview.summary);
-            ui.add(egui::Slider::new(&mut self.index, 0..=preview.frames().len().saturating_sub(1)).text(tr("Preview sample")));
-            let frame = preview.frames().get(self.index)?;
-            if scene.cue_kind().is_none() {
+            if !scene.is_delivery() && !scene.is_guides() {
+                ui.add(egui::Slider::new(&mut self.index, 0..=preview.frames().len().saturating_sub(1)).text(tr("Preview sample")));
+            }
+            let frame = preview.frames().get(self.index);
+            if let Some(frame) = frame.filter(|_| scene.cue_kind().is_none()) {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.), egui::Sense::hover());
                 let scale = ((rect.width() - 12.) / self.bounds.width().max(1.)).min((rect.height() - 12.) / self.bounds.height().max(1.));
                 let color = ui.visuals().text_color();
@@ -158,7 +160,7 @@ impl Dialog {
                         if let Some(start) = previous {
                             ui.painter().line_segment([start, point], egui::Stroke::new(1.5, color));
                         }
-                        if !scene.is_surface() {
+                        if !scene.is_surface() && !scene.is_guides() {
                             ui.painter().circle_filled(point, 2.5, color);
                         }
                         previous = Some(point);
@@ -173,14 +175,30 @@ impl Dialog {
                     }
                 }
             }
-            ui.label(format!("{:.4} s · {}", frame.seconds, frame.detail));
+            if let Some(frame) = frame {
+                if scene.is_guides() {
+                    ui.label(&frame.detail);
+                } else {
+                    ui.label(format!("{:.4} s · {}", frame.seconds, frame.detail));
+                }
+            } else if !scene.is_delivery() {
+                return Some(tr("Missing preview sample.").to_string());
+            }
             let apply = ui.button(tr(scene.apply_label()));
             app.auto.add("dialog.pluginPackage.scene.apply", apply.rect, scene.apply_label());
             if apply.clicked() && !blocked(app) {
                 *act = Some(Act::Apply);
             }
         } else {
-            let label = if scene.cue_kind().is_some() { "Preview Cues" } else { "Preview Scene" };
+            let label = if scene.is_delivery() {
+                "Preview Queue Settings"
+            } else if scene.is_guides() {
+                "Preview Guides"
+            } else if scene.cue_kind().is_some() {
+                "Preview Cues"
+            } else {
+                "Preview Scene"
+            };
             let preview = ui.button(tr(label));
             app.auto.add("dialog.pluginPackage.scene.preview", preview.rect, label);
             if preview.clicked() && !blocked(app) {

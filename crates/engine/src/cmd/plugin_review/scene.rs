@@ -1,5 +1,7 @@
 mod art;
 mod cues;
+mod delivery;
+mod guides;
 pub use cues::CueKind;
 mod particles;
 pub mod picture;
@@ -33,6 +35,13 @@ impl Scene {
     pub fn is_surface(&self) -> bool {
         matches!(self.offer.tool.command, Command::Surface(_))
     }
+    pub fn is_delivery(&self) -> bool {
+        matches!(self.offer.tool.command, Command::Delivery(_))
+    }
+
+    pub fn is_guides(&self) -> bool {
+        matches!(self.offer.tool.command, Command::Guides(_))
+    }
 
     pub fn is_picture(&self) -> bool {
         matches!(self.offer.tool.command, Command::Picture(_))
@@ -56,6 +65,12 @@ impl Scene {
         }
         if self.is_surface() {
             return "Add Surface Mesh";
+        }
+        if self.is_delivery() {
+            return "Add Unchecked Render Queue Item";
+        }
+        if self.is_guides() {
+            return "Add Composition Guides";
         }
         match self.transfer {
             Some(art::Transfer::Export(_)) => "Export Outlines to New File",
@@ -126,6 +141,15 @@ impl Session {
         let offer = self.plugin_review.tool_offer(Host::EffectCraft)?;
         let target = self.scene_target()?;
         let comp = target.project.comp(target.comp).ok_or("Missing composition.")?;
+        let plan = match &offer.tool.command {
+            Command::Delivery(_) if self.is_rendering() => return Err("Wait for the render queue to finish.".into()),
+            Command::Delivery(request) => Some(delivery::describe(&target, request)?),
+            Command::Guides(settings) => Some(guides::describe(&target, settings)?),
+            _ => None,
+        };
+        if let Some(description) = plan {
+            return Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None });
+        }
         if CueKind::of(&offer.tool.command).is_some() {
             let description = cues::describe(&target, &offer.tool.command)?;
             return Ok(Scene { offer, target, description, vertices: vec![], cue: None, transfer: None });
@@ -299,9 +323,12 @@ impl Session {
     }
 
     pub fn check_scene(&self, scene: &Scene, permission: Option<&Permission>) -> Result<(), String> {
+        if scene.is_delivery() && self.is_rendering() {
+            return Err("Wait for the render queue to finish and review again.".into());
+        }
         let current = self.scene_target()?;
         if matches!(scene.offer.tool.command, Command::Art { .. } | Command::Emitter(_)) && scene.vertices != self.state.selected_vertices
-            || (scene.is_picture() && self.plugin_review_status().as_ref() != Some(&scene.offer.status))
+            || ((scene.is_picture() || scene.is_delivery() || scene.is_guides()) && self.plugin_review_status().as_ref() != Some(&scene.offer.status))
             || current != scene.target
             || !scene.offer.is_current(&self.plugin_review)
         {
@@ -378,7 +405,9 @@ impl Session {
                 "Append Add Masks"
             }
             None if matches!(p.scene.offer.tool.command, Command::Emitter(_)) => "Add Particle Layer",
-            None if p.scene.is_shake() || p.scene.is_surface() || p.scene.cue.is_some() => p.scene.apply_label(),
+            None if p.scene.is_delivery() || p.scene.is_guides() || p.scene.is_shake() || p.scene.is_surface() || p.scene.cue.is_some() => {
+                p.scene.apply_label()
+            }
             None => "Bake Scene Keys",
         };
         self.edit(label, None, |project, _| {
@@ -479,6 +508,11 @@ fn stage(t: &LayerTarget, command: &Command, change_blur: bool, stopped: &dyn Fn
     }
     if let Command::Surface(surface) = command {
         return surface::stage(t, surface, stopped);
+    }
+    match command {
+        Command::Delivery(request) => return delivery::stage(t, request),
+        Command::Guides(settings) => return guides::stage(t, settings, stopped),
+        _ => {}
     }
     let layers = t.layers.iter().map(|&id| comp.layer(id).ok_or("Missing layer.")).collect::<Result<Vec<_>, _>>()?;
     let mut project = (*t.project).clone();
