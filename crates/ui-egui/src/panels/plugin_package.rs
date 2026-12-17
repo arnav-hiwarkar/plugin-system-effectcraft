@@ -510,10 +510,10 @@ fn saved_results(app: &mut EffectcraftApp, ui: &mut egui::Ui) -> Option<(usize, 
     }
     if inventory.partial {
         ui.label(tr("Inspection limit reached. Some layers or effects may be omitted."));
-    } else if inventory.rows.is_empty() {
+    } else if inventory.rows().is_empty() {
         ui.label(tr("No surface records or recognized native effects in this composition."));
     }
-    for (index, row) in inventory.rows.iter().enumerate() {
+    for (index, row) in inventory.rows().iter().enumerate() {
         ui.strong(format!("{} · #{} · {}", tr(row.kind), row.layer.0, row.name));
         if let Some(identity) = &row.identity {
             ui.add(egui::Label::new(identity.as_str()).wrap());

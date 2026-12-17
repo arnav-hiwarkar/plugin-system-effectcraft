@@ -178,6 +178,9 @@ pub(super) fn stage(t: &LayerTarget, offer: &ToolOffer, plan: &Plan, stopped: &d
     let mut frames = Vec::new();
     if let Some(upgrade) = &plan.upgrade {
         let Some(LayerSource::Mesh { geometry: original }) = c.layer(t.layer).map(|layer| &layer.source) else { return Err("Missing original mesh.".into()) };
+        if fingerprint(original, &upgrade.saved.settings)? != upgrade.saved.output {
+            return Err("The saved mesh changed. Keep the edited geometry or create a separate mesh.".into());
+        }
         let change =
             if original.vertices() == geometry.vertices() && original.triangles() == geometry.triangles() { "Geometry unchanged" } else { "Geometry changed" };
         summary = format!("{change} · Saved {} vertices · {} triangles\nProposed {summary}", original.vertices().len(), original.triangles().len());

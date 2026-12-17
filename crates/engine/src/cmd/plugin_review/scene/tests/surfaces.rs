@@ -332,7 +332,7 @@ fn inspection_bounds_native_effects_and_leaves_unknown_hints_intact() {
     }
     let before = s.project.to_file_json().unwrap();
     let inventory = saved::Inventory::inspect(&s).unwrap();
-    assert!(inventory.partial && inventory.rows.len() < 100);
+    assert!(inventory.partial && inventory.rows().len() < 100);
     assert!(matches!(inventory.state(0, &s, None), saved::State::Note(note) if note.contains("Unsupported")));
     assert!(matches!(inventory.state(1, &s, None), saved::State::Note(note) if note.contains("Native only")));
     assert_eq!(before, s.project.to_file_json().unwrap());

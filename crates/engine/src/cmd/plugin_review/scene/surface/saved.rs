@@ -19,7 +19,7 @@ pub struct Inventory {
     project: Weak<Project>,
     comp: ItemId,
     revision: u64,
-    pub rows: Vec<Row>,
+    rows: Vec<Row>,
     pub partial: bool,
 }
 
@@ -42,6 +42,10 @@ pub enum State<'a> {
 }
 
 impl Inventory {
+    pub fn rows(&self) -> &[Row] {
+        &self.rows
+    }
+
     pub fn upgrade<'a>(&self, index: usize, session: &Session, catalog: Option<&'a Catalog>) -> Option<&'a Entry> {
         let row = self.rows.get(index)?;
         let Source::Surface(record) = &row.source else { return None };
