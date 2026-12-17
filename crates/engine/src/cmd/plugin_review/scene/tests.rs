@@ -1,0 +1,132 @@
+use super::*;
+use craft_plugin_review::tool::Tool;
+use effectcraft_project::LayerId;
+use serde_json::json;
+use std::sync::Arc;
+
+fn fixture(command: Command) -> Session {
+    let mut s = Session::default();
+    s.execute("comp.new", json!({"name":"Stage","width":128,"height":128,"duration":3,"frameRate":30})).unwrap();
+    let cid = s.active_comp_id().unwrap();
+    let mut layers = Vec::new();
+    for [x, y] in [[20., 40.], [50., 40.], [80., 40.], [60., 40.], [30., 60.]] {
+        let id = LayerId(s.execute("layer.newSolid", json!({"width":12,"height":10})).unwrap()["layer"].as_u64().unwrap());
+        let layer = Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().layer_mut(id).unwrap();
+        layer.props.prop_mut("transform/position").unwrap().value = Value::Vec3([x, y, 0.]);
+        layers.push(id);
+    }
+    s.state.selected_layers = layers;
+    let tool = Tool { schema: "craft.tool.1".into(), id: "studio.example.scene".into(), title: "Scene".into(), version: [1, 0, 0], command };
+    s.plugin_review_import(&tool.pack().unwrap()).unwrap();
+    s
+}
+
+fn proposal(s: &Session) -> (Permission, Preview) {
+    let scene = s.scene_offer().unwrap();
+    let p = s.enable_scene(&scene).unwrap();
+    let ticket = p.grant.begin(&s.plugin_review, &scene.target).unwrap();
+    let (project, frames, summary) = stage(&scene.target, &scene.offer.tool.command, &|| false).unwrap();
+    (p, Preview { ticket, project, frames, summary })
+}
+
+#[test]
+fn both_controls_drive_the_bend_without_editing_the_controls() {
+    let mut s = fixture(Command::Rig(rig::Rig::default()));
+    let cid = s.active_comp_id().unwrap();
+    let ids = s.state.selected_layers.clone();
+    for (slot, from, to) in [(3, [60., 40., 0.], [70., 40., 0.]), (4, [30., 60., 0.], [30., 20., 0.])] {
+        let l = Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().layer_mut(ids[slot]).unwrap();
+        let p = l.props.prop_mut("transform/position").unwrap();
+        p.keys = vec![Keyframe::new(Tick::ZERO, Value::Vec3(from)), Keyframe::new(Tick::from_seconds_f64(1.), Value::Vec3(to))];
+    }
+    let before = s.project.clone();
+    let (p, preview) = proposal(&s);
+    assert!(Arc::ptr_eq(&before, &s.project));
+    let first = &preview.frames[0].lines[0];
+    let last = &preview.frames.last().unwrap().lines[0];
+    assert!(first[1][1] > 40. && last[1][1] < 40. && last[2][0] > first[2][0]);
+    s.apply_scene(p, preview).unwrap();
+    for &id in &ids[3..] {
+        assert_eq!(before.comp(cid).unwrap().layer(id), s.active_comp().unwrap().layer(id));
+    }
+    for &id in &ids[..2] {
+        let keys = &s.active_comp().unwrap().layer(id).unwrap().props.prop("transform/rotation").unwrap().keys;
+        assert_ne!(keys.first().unwrap().value, keys.last().unwrap().value);
+    }
+    assert!(s.scene_offer().is_err());
+    assert!(s.undo());
+    assert_eq!(before.comp(cid), s.active_comp());
+}
+
+#[test]
+fn jointed_solids_fall_into_contact_and_bake_as_one_edit() {
+    let joint = bodies::Joint { a: 0, b: 1, anchor_a: [0.; 2], anchor_b: [0.; 2], length: 30. };
+    let mut s = fixture(Command::Bodies(bodies::Settings { floor: 95., joints: vec![joint], ..Default::default() }));
+    s.state.selected_layers.truncate(2);
+    let before = s.project.clone();
+    let (p, preview) = proposal(&s);
+    assert!(!preview.summary.ends_with("· 0 contact starts"));
+    assert!(preview.frames.last().unwrap().lines[0][0][1] > preview.frames[0].lines[0][0][1]);
+    s.apply_scene(p, preview).unwrap();
+    for &id in &s.state.selected_layers {
+        let l = s.active_comp().unwrap().layer(id).unwrap();
+        for name in ["position", "rotation"] {
+            assert!(l.transform().unwrap().get(name).unwrap().keys.len() > 1);
+        }
+    }
+    assert!(s.undo());
+    assert_eq!(before.comp(s.active_comp_id().unwrap()), s.active_comp());
+}
+
+#[test]
+fn reject_alias_parent_and_collapsed_rest() {
+    let mut s = fixture(Command::Rig(rig::Rig::default()));
+    let ids = s.state.selected_layers.clone();
+    s.state.selected_layers[4] = ids[1];
+    assert!(s.scene_offer().is_err());
+    s.state.selected_layers = ids.clone();
+    let cid = s.active_comp_id().unwrap();
+    Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().layer_mut(ids[3]).unwrap().parent = Some(ids[0]);
+    assert!(s.scene_offer().is_err());
+    let c = Arc::make_mut(&mut s.project).comp_mut(cid).unwrap();
+    c.layer_mut(ids[3]).unwrap().parent = None;
+    c.layer_mut(ids[1]).unwrap().props.prop_mut("transform/position").unwrap().value = Value::Vec3([20., 40., 0.]);
+    let scene = s.scene_offer().unwrap();
+    assert!(stage(&scene.target, &scene.offer.tool.command, &|| false).is_err());
+}
+
+#[test]
+fn stale_order_replaced_ticket_and_cancel_keep_project_untouched() {
+    let mut s = fixture(Command::Rig(rig::Rig::default()));
+    let before = s.project.clone();
+    let (p, v) = proposal(&s);
+    s.state.selected_layers.swap(3, 4);
+    assert!(s.apply_scene(p, v).is_err());
+    s.state.selected_layers.swap(3, 4);
+    let (p, v) = proposal(&s);
+    let _new = p.grant.begin(&s.plugin_review, &p.scene.target).unwrap();
+    assert!(s.apply_scene(p, v).is_err());
+    let (p, v) = proposal(&s);
+    p.cancel();
+    assert!(s.apply_scene(p, v).is_err());
+    assert!(Arc::ptr_eq(&before, &s.project));
+}
+
+#[test]
+fn library_replacement_revokes_even_identical_bytes_and_failed_reads() {
+    let mut s = fixture(Command::Rig(rig::Rig::default()));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rig.craftplugin");
+    let bytes = s.scene_offer().unwrap().offer.tool.pack().unwrap();
+    std::fs::write(&path, bytes).unwrap();
+    let catalog = craft_plugin_review::library::Catalog::scan(dir.path(), || false).unwrap();
+    let entry = catalog.entries.first().unwrap();
+    let (grant, preview) = proposal(&s);
+    assert!(!s.plugin_review_entry(entry).unwrap().enabled);
+    assert!(s.apply_scene(grant, preview).is_err());
+    let (grant, preview) = proposal(&s);
+    std::fs::write(&path, b"invalid").unwrap();
+    assert!(s.plugin_review_entry(entry).is_err());
+    assert!(s.apply_scene(grant, preview).is_err());
+    assert!(s.plugin_review_status().is_none());
+}

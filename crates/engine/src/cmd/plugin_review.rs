@@ -35,6 +35,7 @@ mod formation;
 mod holdout;
 mod motion;
 mod preview;
+pub mod scene;
 mod timing;
 mod view;
 pub use camera::{CameraLook, CameraOffer};
@@ -572,8 +573,8 @@ impl Session {
         if let Some(reason) = &target.refusal {
             return Err(reason.clone());
         }
-        if !matches!(target.route, library::Route::Layer | library::Route::Card) {
-            return Err("Choose a layer or card package.".into());
+        if !matches!(target.route, library::Route::Layer | library::Route::Card | library::Route::Tool) {
+            return Err("Choose a layer, card or scene tool package.".into());
         }
         entry.open(&mut self.plugin_review)
     }
@@ -1080,6 +1081,19 @@ fn status(s: &mut Session, _: &Value) -> Result<Value> {
 /// `plugin.review.offer`: what enabling the reviewed operation would grant. Enabling
 /// itself is the user's click in Effect ▸ Plugin Package…; no command does it.
 fn offer(s: &mut Session, _: &Value) -> Result<Value> {
+    if let Ok(offer) = s.plugin_review.tool_offer(library::Host::EffectCraft) {
+        return Ok(json!({
+            "status": offer.status,
+            "operation": offer.tool.command.name(),
+            "permission": offer.tool.command.permission(),
+            "layers": match s.scene_offer() {
+                Ok(scene) => json!(scene.description),
+                Err(reason) => json!({"unavailable": reason}),
+            },
+            "enabled": false,
+            "note": "Review the ordered selection in Effect > Plugin Package...",
+        }));
+    }
     if let Ok(offer) = s.plugin_review.card_offer() {
         return Ok(json!({
             "status": offer.status,

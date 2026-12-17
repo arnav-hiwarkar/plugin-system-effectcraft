@@ -34,6 +34,7 @@
 
 mod card;
 mod paint;
+mod scene;
 mod view;
 use effectcraft_engine::commands::plugin_review::{
     CameraLook, DRIFT_LIMIT, Form, KEY_BUDGET, KeyEase, KeySpacing, LayerFrame, LayerGrant, LayerLook, Links, MOTION_KEYS, MOTION_LIMIT, MotionUnits, Offer,
@@ -59,6 +60,7 @@ const PREVIEW_SIDE: u32 = 360;
 
 /// The review dialog or its enabled workspace.
 pub(crate) enum Flow {
+    Scene(Box<scene::Dialog>),
     Card(Box<card::Dialog>),
     /// Nothing reviewed, or the last import failed (`error`).
     Choose {
@@ -195,6 +197,12 @@ fn review(app: &mut EffectcraftApp) {
 
 /// The offer for the package under review, or why it can't be enabled for the layer.
 fn offered(app: &EffectcraftApp) -> Flow {
+    if let Ok(offer) = app.session.plugin_review.tool_offer(Host::EffectCraft) {
+        let tool = offer.tool;
+        let [a, b, c] = tool.version;
+        let title = format!("{} · {} · {a}.{b}.{c}\n{}\n{} · {}", tool.title, tool.id, offer.status.digest, tool.command.name(), tool.command.permission());
+        return Flow::Scene(Box::new(scene::Dialog::new(title, app.session.scene_offer())));
+    }
     if let Ok(offer) = app.session.plugin_review.card_offer() {
         return Flow::Card(Box::new(card::Dialog::new(offer, app.session.card_instance())));
     }
@@ -401,7 +409,7 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
         ui.separator();
         if !disabled && app.dialog.is_none() {
             let ui = &mut ui;
-            if let Some(action) = library_panel!(ui, &mut app.plugin_library, Host::EffectCraft, &[Route::Layer, Route::Card]) {
+            if let Some(action) = library_panel!(ui, &mut app.plugin_library, Host::EffectCraft, &[Route::Layer, Route::Card, Route::Tool]) {
                 library_action(app, action);
             }
         }
@@ -630,6 +638,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             ui.disable();
         }
         let error = match &mut flow {
+            Flow::Scene(scene) => scene.show(app, ui, &mut act),
             Flow::Card(card) => card.show(app, ui, &mut act),
             Flow::Picking(_, picker) => {
                 ui.label(tr(match picker {
@@ -791,7 +800,7 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
             };
             match &flow {
                 Flow::Choose { .. } | Flow::Picking(..) => {}
-                Flow::Card(_) => {}
+                Flow::Card(_) | Flow::Scene(_) => {}
                 Flow::Offered { offer, error, camera } => {
                     if error.is_some() || offer.layer_name().is_err() {
                         button(ui, "dialog.pluginPackage.review", "Review Again", false, true, Act::ReviewAgain);
@@ -869,6 +878,17 @@ fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
         Some(Act::Bundled) => {
             let result = app.session.plugin_review_import_bundled_beacon();
             imported(app, result);
+        }
+        Some(Act::Apply) if matches!(app.plugin_package, Some(Flow::Scene(_))) => {
+            if let Some(Flow::Scene(mut scene)) = app.plugin_package.take() {
+                match scene.apply(app) {
+                    Ok(()) => {
+                        app.ui.status = tr("Scene keys added. Undo removes the bake.").to_string();
+                        app.dialog = None;
+                    }
+                    Err(error) => app.plugin_package = Some(Flow::Choose { error: Some(error) }),
+                }
+            }
         }
         Some(Act::Apply) if matches!(app.plugin_package, Some(Flow::Card(_))) => {
             if let Some(Flow::Card(mut card)) = app.plugin_package.take() {

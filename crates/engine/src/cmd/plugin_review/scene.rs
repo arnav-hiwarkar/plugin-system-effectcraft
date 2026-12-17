@@ -1,0 +1,374 @@
+use super::{LayerTarget, PreviewTask, preview};
+use crate::Session;
+use craft_plugin_review::{
+    field::{bodies, rig},
+    library::Host,
+    tool::{Command, Ticket, ToolGrant, ToolOffer},
+};
+use effectcraft_project::{AutoOrient, ItemKind, Keyframe, Layer, LayerSource, Project, Value};
+use effectcraft_time::Tick;
+
+#[derive(Clone)]
+pub struct Scene {
+    offer: ToolOffer,
+    target: LayerTarget,
+    pub description: String,
+}
+
+pub struct Permission {
+    grant: ToolGrant<LayerTarget>,
+    scene: Scene,
+}
+
+impl Permission {
+    pub fn cancel(&self) {
+        self.grant.cancel();
+    }
+}
+
+pub struct Frame {
+    pub seconds: f64,
+    pub lines: Vec<Vec<[f64; 2]>>,
+    pub detail: String,
+}
+
+pub struct Preview {
+    ticket: Ticket,
+    project: Project,
+    frames: Vec<Frame>,
+    pub summary: String,
+}
+
+impl Preview {
+    pub fn frames(&self) -> &[Frame] {
+        &self.frames
+    }
+}
+
+impl Session {
+    fn scene_target(&self) -> Result<LayerTarget, String> {
+        let layers = self.state.selected_layers.as_slice();
+        if layers.len() > bodies::MAX_BODIES {
+            return Err("Select at most sixteen layers.".into());
+        }
+        Ok(LayerTarget {
+            project: self.project.clone(),
+            revision: self.revision,
+            comp: self.active_comp_id().ok_or("Open a composition.")?,
+            layer: *layers.first().ok_or("Select the scene layers in role order.")?,
+            layers: layers.into(),
+            keys: self.state.selected_keys.as_slice().into(),
+            timeline: true,
+            selection_epoch: self.plugin_selection_epoch,
+            render_context: preview::RenderContext::capture(self),
+            time: self.time(),
+            camera: None,
+        })
+    }
+
+    pub fn scene_offer(&self) -> Result<Scene, String> {
+        let offer = self.plugin_review.tool_offer(Host::EffectCraft)?;
+        let target = self.scene_target()?;
+        let comp = target.project.comp(target.comp).ok_or("Missing composition.")?;
+        if comp.pixel_aspect != 1.0 {
+            return Err("Choose a square-pixel composition.".into());
+        }
+        let start = target.time;
+        let (roles, end, settings) = match &offer.tool.command {
+            Command::Rig(r) => {
+                if target.layers.len() != 5 {
+                    return Err("Select five layers in order — root, elbow, tip, target and pole.".into());
+                }
+                let times = rig_times(&target)?;
+                (
+                    Some(["Root · Rotation", "Elbow · Position and Rotation", "Tip · Position", "Target · read only", "Pole · read only"]),
+                    *times.last().ok_or("Empty bake.")?,
+                    format!("Bend {:?}, offset {:?} px, pole deadband {} px · {} frames", r.bend, r.target_offset, r.pole_deadband, times.len()),
+                )
+            }
+            Command::Bodies(s) => {
+                s.validate()?;
+                if s.joints.iter().any(|j| j.a.max(j.b) >= target.layers.len()) {
+                    return Err("Select a solid for each joint slot.".into());
+                }
+                let mut settings = format!(
+                    "Position and Rotation · {} steps at {} Hz, stride {} · gravity {:?}, floor {}, bounce {}, friction {}, force {}, seed {}",
+                    s.steps,
+                    bodies::HZ,
+                    s.stride,
+                    s.gravity,
+                    s.floor,
+                    s.bounce,
+                    s.friction,
+                    s.force,
+                    s.seed
+                );
+                for j in &s.joints {
+                    settings.push_str(&format!("\nJoint {} {:?} ↔ {} {:?} · {} px", j.a, j.anchor_a, j.b, j.anchor_b, j.length));
+                }
+                (None, start + body_time(s.steps), settings)
+            }
+            _ => return Err("Choose a rig or rigid body tool.".into()),
+        };
+        if start < Tick::ZERO || end >= comp.duration {
+            return Err("Move the playhead earlier so the bake fits in the composition.".into());
+        }
+        let mut description = format!(
+            "{} · #{} · {:.4}–{:.4} s\n{settings}",
+            target.project.item(target.comp).ok_or("Missing composition.")?.name,
+            target.comp.0,
+            start.seconds(),
+            end.seconds()
+        );
+        for (i, &id) in target.layers.iter().enumerate() {
+            if target.layers[..i].contains(&id) {
+                return Err("Each role needs a distinct layer.".into());
+            }
+            let l = comp.layer(id).ok_or("Missing selection.")?;
+            let control = roles.is_some() && i >= 3;
+            if l.parent.is_some()
+                || l.switches.three_d
+                || l.switches.adjustment
+                || !matches!(l.auto_orient, AutoOrient::Off)
+                || matches!(l.source, LayerSource::Camera | LayerSource::Light { .. })
+                || (!control && l.switches.locked)
+                || !l.is_active_at(start)
+                || !l.is_active_at(end)
+                || !l.stretch.is_finite()
+                || l.stretch <= 0.0
+            {
+                return Err(format!(
+                    "{} needs an independent 2D transform, positive stretch and coverage of the bake. Unlock driven layers and turn off auto-orientation.",
+                    l.name
+                ));
+            }
+            let tr = l.transform().ok_or("Missing transform.")?;
+            if tr.get("positionX").is_some() {
+                return Err("Join Position dimensions first.".into());
+            }
+            for name in ["anchor", "scale", "position", "rotation"] {
+                let p = tr.get(name).ok_or("Missing transform property.")?;
+                if p.expr.is_some() || (!(control && name == "position") && !p.keys.is_empty()) {
+                    return Err(format!("{} · {name} must be static. Only target and pole Position may have keys. Expressions are unsupported.", l.name));
+                }
+            }
+            let [x, y] = point(l, "scale", start)?;
+            if x.abs() < 1e-6 || y.abs() < 1e-6 {
+                return Err("Use nonzero scale on both axes.".into());
+            }
+            if roles.is_none() {
+                body(&target, l)?;
+            }
+            description.push_str(&format!("\n{i} · {} · {} (#{})", roles.map_or("Solid", |r| r[i]), l.name, id.0));
+        }
+        Ok(Scene { offer, target, description })
+    }
+
+    pub fn check_scene(&self, scene: &Scene, permission: Option<&Permission>) -> Result<(), String> {
+        let current = self.scene_target()?;
+        if current != scene.target || !self.plugin_review_status().is_some_and(|s| s.digest == scene.offer.status.digest) {
+            return Err("Selection, project, playhead or package changed. Review again.".into());
+        }
+        if let Some(p) = permission {
+            p.grant.check(&self.plugin_review, &current)?;
+        }
+        Ok(())
+    }
+
+    pub fn enable_scene(&self, scene: &Scene) -> Result<Permission, String> {
+        self.check_scene(scene, None)?;
+        let grant = self.plugin_review.enable_tool(&scene.offer, scene.target.clone())?;
+        Ok(Permission { grant, scene: scene.clone() })
+    }
+
+    pub fn preview_scene(&self, p: &Permission, wake: impl FnOnce() + Send + 'static) -> Result<PreviewTask<Preview>, String> {
+        let ticket = p.grant.begin(&self.plugin_review, &self.scene_target()?)?;
+        let scene = p.scene.clone();
+        PreviewTask::start_interruptible(
+            move |stop| {
+                let stopped = || ticket.is_cancelled() || stop.load(std::sync::atomic::Ordering::Acquire);
+                let (project, frames, summary) = stage(&scene.target, &scene.offer.tool.command, &stopped)?;
+                if stopped() {
+                    return Err("Cancelled.".into());
+                }
+                Ok(Preview { ticket, project, frames, summary })
+            },
+            wake,
+        )
+    }
+
+    pub fn apply_scene(&mut self, p: Permission, preview: Preview) -> Result<(), String> {
+        p.grant.finish(&self.plugin_review, &self.scene_target()?, &preview.ticket)?;
+        self.edit("Bake Scene Keys", None, |project, _| {
+            *project = preview.project;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
+    }
+}
+
+fn body_time(step: u32) -> Tick {
+    Tick::from_units(i64::from(step), i64::from(bodies::HZ))
+}
+
+fn rig_times(t: &LayerTarget) -> Result<Vec<Tick>, String> {
+    let comp = t.project.comp(t.comp).ok_or("Missing composition.")?;
+    let end = comp.work_area.1.min(comp.duration);
+    let mut times = Vec::new();
+    for i in 0..=rig::MAX_SAMPLES {
+        let at = t.time + comp.frame_rate.tick_of(i as i64);
+        if at >= end {
+            break;
+        }
+        if i == rig::MAX_SAMPLES {
+            return Err("Shorten the work area to at most 4096 frames.".into());
+        }
+        times.push(at);
+    }
+    if times.is_empty() {
+        return Err("Move the playhead before the end of the work area.".into());
+    }
+    Ok(times)
+}
+
+fn point(l: &Layer, name: &str, at: Tick) -> Result<rig::Point, String> {
+    match l.transform().and_then(|tr| tr.get(name)).map(|p| p.value_at(l.layer_time(at))) {
+        Some(Value::Vec3([x, y, _])) if x.is_finite() && y.is_finite() => Ok([x, y]),
+        _ => Err(format!("{} needs a finite {name}.", l.name)),
+    }
+}
+
+fn rotation(l: &Layer) -> Result<f64, String> {
+    match l.transform().and_then(|tr| tr.get("rotation")).map(|p| &p.value) {
+        Some(Value::Scalar(r)) if r.is_finite() => Ok(*r),
+        _ => Err("Missing finite rotation.".into()),
+    }
+}
+
+fn body(t: &LayerTarget, l: &Layer) -> Result<bodies::Body, String> {
+    let LayerSource::Solid { item } = l.source else {
+        return Err("Select rectangular solids for body slots.".into());
+    };
+    let Some(ItemKind::Solid(s)) = t.project.item(item).map(|i| &i.kind) else {
+        return Err("Missing solid.".into());
+    };
+    if s.pixel_aspect != 1.0 {
+        return Err("Use square-pixel solids.".into());
+    }
+    let [w, h] = [f64::from(s.width), f64::from(s.height)];
+    let [ax, ay] = point(l, "anchor", t.time)?;
+    let [sx, sy] = point(l, "scale", t.time)?;
+    let vertices = [[0., 0.], [w, 0.], [w, h], [0., h]].map(|[x, y]| [(x - ax) * sx / 100., (y - ay) * sy / 100.]).to_vec();
+    Ok(bodies::Body { vertices, position: point(l, "position", t.time)?, degrees: rotation(l)?, mass: 1., pinned: false, velocity: [0.; 2], spin: 0. })
+}
+
+fn write(project: &mut Project, t: &LayerTarget, i: usize, at: Tick, position: Option<rig::Point>, degrees: Option<f64>) -> Result<(), String> {
+    let id = *t.layers.get(i).ok_or("Missing role.")?;
+    let l = project.comp_mut(t.comp).and_then(|c| c.layer_mut(id)).ok_or("Missing layer.")?;
+    let time = l.layer_time(at);
+    let tr = l.props.sub_mut("transform").ok_or("Missing transform.")?;
+    for (name, on) in [("position", position.is_some()), ("rotation", degrees.is_some())] {
+        if !on {
+            continue;
+        }
+        let p = tr.prop_mut(name).ok_or("Missing channel.")?;
+        if p.expr.is_some() || p.static_only || p.hold_only || p.keys.last().is_some_and(|k| k.time >= time) {
+            return Err("Cannot insert ordered linear keys on this channel.".into());
+        }
+        let value = match (name, &p.value, position, degrees) {
+            ("position", Value::Vec3([_, _, z]), Some([x, y]), _) => Value::Vec3([x, y, *z]),
+            ("rotation", Value::Scalar(_), _, Some(r)) => Value::Scalar(r),
+            _ => return Err("Invalid transform channel.".into()),
+        };
+        let mut key = Keyframe::new(time, value);
+        key.spatial_auto = false;
+        p.keys.push(key);
+    }
+    Ok(())
+}
+
+fn stage(t: &LayerTarget, command: &Command, stopped: &dyn Fn() -> bool) -> Result<(Project, Vec<Frame>, String), String> {
+    if stopped() {
+        return Err("Cancelled.".into());
+    }
+    let comp = t.project.comp(t.comp).ok_or("Missing composition.")?;
+    let layers = t.layers.iter().map(|&id| comp.layer(id).ok_or("Missing layer.")).collect::<Result<Vec<_>, _>>()?;
+    let mut project = (*t.project).clone();
+    let mut frames = Vec::new();
+    let summary = match command {
+        Command::Rig(r) => {
+            let &[root, elbow, tip, target, pole] = layers.as_slice() else {
+                return Err("Select five layers.".into());
+            };
+            let bindings = rig::Bindings { root: root.id.0, elbow: elbow.id.0, tip: tip.id.0, target: target.id.0, pole: pole.id.0 };
+            let rest = rig::Rest {
+                root: point(root, "position", t.time)?,
+                elbow: point(elbow, "position", t.time)?,
+                tip: point(tip, "position", t.time)?,
+                rotation: [rotation(root)?, rotation(elbow)?],
+            };
+            let mut samples = Vec::new();
+            for at in rig_times(t)? {
+                if stopped() {
+                    return Err("Cancelled.".into());
+                }
+                let aim = point(target, "position", at)?;
+                if (aim[0] + r.target_offset[0] - rest.root[0]).hypot(aim[1] + r.target_offset[1] - rest.root[1]) < 1e-8 {
+                    return Err("The target coincides with the root. Move it or change its offset.".into());
+                }
+                samples.push(rig::Sample { tick: at.0, target: aim, pole: point(pole, "position", at)? });
+            }
+            let poses = r.bake(bindings, rest, &samples, stopped)?;
+            let mut clamped = 0;
+            for p in poses {
+                if stopped() {
+                    return Err("Cancelled.".into());
+                }
+                let at = Tick(p.tick);
+                write(&mut project, t, 0, at, None, Some(p.rotation[0]))?;
+                write(&mut project, t, 1, at, Some(p.elbow), Some(p.rotation[1]))?;
+                write(&mut project, t, 2, at, Some(p.tip), None)?;
+                clamped += usize::from(p.clamped);
+                frames.push(Frame {
+                    seconds: at.seconds(),
+                    lines: vec![vec![rest.root, p.elbow, p.tip]],
+                    detail: format!(
+                        "Elbow {:.1}, {:.1} · tip {:.1}, {:.1} · rotations {:.1}°, {:.1}°",
+                        p.elbow[0], p.elbow[1], p.tip[0], p.tip[1], p.rotation[0], p.rotation[1]
+                    ),
+                });
+            }
+            format!("{} keys · {clamped} frames limited by reach", frames.len() * 4)
+        }
+        Command::Bodies(s) => {
+            let input = layers.iter().map(|l| body(t, l)).collect::<Result<Vec<_>, _>>()?;
+            let bake = s.bake(&input, stopped)?;
+            for sample in bake.samples {
+                if stopped() {
+                    return Err("Cancelled.".into());
+                }
+                let at = t.time + body_time(sample.tick);
+                let mut lines = Vec::new();
+                let mut detail = String::new();
+                for (i, (p, b)) in sample.poses.iter().zip(&input).enumerate() {
+                    write(&mut project, t, i, at, Some(p.position), Some(p.degrees))?;
+                    let [x, y] = p.position;
+                    let (sin, cos) = p.degrees.to_radians().sin_cos();
+                    let mut outline = b.vertices.iter().map(|&[a, b]| [x + a * cos - b * sin, y + a * sin + b * cos]).collect::<Vec<_>>();
+                    if let Some(&first) = outline.first() {
+                        outline.push(first);
+                    }
+                    lines.push(outline);
+                    detail.push_str(&format!("{i} · {x:.1}, {y:.1} · {:.1}°  ", p.degrees));
+                }
+                frames.push(Frame { seconds: at.seconds(), lines, detail });
+            }
+            format!("{} keys · {} contact starts", frames.len() * input.len() * 2, bake.events.len())
+        }
+        _ => return Err("Unsupported scene operation.".into()),
+    };
+    Ok((project, frames, summary))
+}
+
+#[cfg(test)]
+mod tests;
