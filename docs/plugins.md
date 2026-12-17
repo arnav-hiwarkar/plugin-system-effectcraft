@@ -439,3 +439,15 @@ Open **Effect → Plugin Package…** with Proof Frame and a square-pixel compos
 Use sRGB output or unmanaged gamma 2.2, up to 16,777,216 pixels. Choose a trusted private directory on a supported local volume. Existing paths and unsupported storage are refused. The folder must remain under your control during the write.
 
 Proof Frame refuses a snapshot if required video or proxy frames cannot be decoded, including inside nested compositions. Relink missing media and review again. Ordinary playback can still show the remaining layers.
+
+## Duplicate nested compositions
+
+Open the composition you want to copy. Choose a duplication package through Effect ▸ Plugin Package… or review it in the Plugin Workspace library. Check the composition name and package depth, then choose **Enable for This Composition** and **Preview Dependency Plan**. No layer selection is needed.
+
+Review the numbered names and item IDs before choosing **Duplicate Compositions**. Each composition and solid gets one new project item in its existing folder. Repeated uses point to the same copy. A name already in use advances to the next available number, including names reserved earlier in the preview. Footage remains linked to the original project item. No media file is read or copied. Parent, matte, tracker and layer control links, including keyed controls, follow the copied layers.
+
+Cancel discards the private preview. Changing the project, selection, frame or package requires a fresh review. Applying leaves the original composition open. One Undo removes the entire copy. Save and reopen the project to keep editing the copies without the package.
+
+Depth counts nested composition edges from the open composition. The package allows 1–16 levels. Every path must fit, including paths to a repeated composition. Preview accepts up to 4096 project items, 128 reachable items including the root, 512 reachable layers and 16 MiB of serialized dependencies. Dependency names are limited to 256 UTF-8 bytes and property groups to 32 levels below the root.
+
+The preview refuses cycles, unresolved or mismatched references, proxies, model or data sources, baked motion, Essential Graphics controls or overrides, Roto Brush and Object Matte effects, and expressions including disabled ones. It never attempts to rewrite expression text.

@@ -173,7 +173,7 @@ impl Dialog {
         if self.permission.is_none() {
             let label = if scene.is_shake() {
                 "Enable Shake Keys Only"
-            } else if scene.is_surface() || scene.is_delivery() || scene.is_guides() {
+            } else if scene.is_duplicate() || scene.is_surface() || scene.is_delivery() || scene.is_guides() {
                 "Enable for This Composition"
             } else if scene.cue_kind().is_some() {
                 "Enable for This File and Composition"
@@ -205,7 +205,7 @@ impl Dialog {
         }
         ui.strong(tr(if scene.is_shake() {
             if self.permission.as_ref()?.changes_blur() { "Enabled for shake keys and the displayed blur change" } else { "Enabled for shake keys only" }
-        } else if scene.is_surface() || scene.is_delivery() || scene.is_guides() {
+        } else if scene.is_duplicate() || scene.is_surface() || scene.is_delivery() || scene.is_guides() {
             "Enabled for this composition"
         } else if scene.cue_kind().is_some() {
             "Enabled for this file and composition"
@@ -270,7 +270,7 @@ impl Dialog {
             ui.label(tr("Preparing preview…"));
         } else if let Some(preview) = &self.shown {
             ui.label(&preview.summary);
-            if !scene.is_delivery() && !scene.is_guides() && !scene.is_mix() {
+            if !scene.is_duplicate() && !scene.is_delivery() && !scene.is_guides() && !scene.is_mix() {
                 ui.add(egui::Slider::new(&mut self.index, 0..=preview.frames().len().saturating_sub(1)).text(tr("Preview sample")));
             }
             let frame = preview.frames().get(self.index);
@@ -314,7 +314,7 @@ impl Dialog {
                 } else {
                     ui.label(format!("{:.4} s · {}", frame.seconds, frame.detail));
                 }
-            } else if !scene.is_delivery() {
+            } else if !scene.is_delivery() && !scene.is_duplicate() {
                 return Some(tr("Missing preview sample.").to_string());
             }
             let apply = ui.button(tr(scene.apply_label()));
@@ -337,7 +337,9 @@ impl Dialog {
                 }
             }
         } else {
-            let label = if scene.is_mix() {
+            let label = if scene.is_duplicate() {
+                "Preview Dependency Plan"
+            } else if scene.is_mix() {
                 "Preview Layer Blend"
             } else if scene.is_wipe() {
                 "Preview Wipe"

@@ -1,6 +1,7 @@
 mod art;
 mod cues;
 mod delivery;
+mod duplicate;
 mod filter;
 mod flow;
 mod guides;
@@ -33,6 +34,9 @@ pub struct Scene {
 }
 
 impl Scene {
+    pub fn is_duplicate(&self) -> bool {
+        matches!(self.offer.tool.command, Command::Duplicate { .. })
+    }
     pub fn is_shake(&self) -> bool {
         matches!(self.offer.tool.command, Command::Shake(_))
     }
@@ -73,6 +77,9 @@ impl Scene {
         matches!(self.offer.tool.command, Command::Art { .. }) && self.transfer.is_none()
     }
     pub fn apply_label(&self) -> &'static str {
+        if self.is_duplicate() {
+            return "Duplicate Compositions";
+        }
         if let Command::Filter(settings) = self.offer.tool.command {
             return filter::label(settings);
         }
@@ -177,6 +184,7 @@ impl Session {
         let target = self.scene_target()?;
         let comp = target.project.comp(target.comp).ok_or("Missing composition.")?;
         let plan = match &offer.tool.command {
+            Command::Duplicate { depth } => Some(duplicate::describe(&target, *depth)?),
             Command::Filter(settings) => Some(filter::describe(&target, *settings)?),
             Command::Delivery(_) if self.is_rendering() => return Err("Wait for the render queue to finish.".into()),
             Command::Delivery(request) => Some(delivery::describe(&target, request)?),
@@ -614,6 +622,7 @@ fn stage(t: &LayerTarget, command: &Command, change_blur: bool, stopped: &dyn Fn
         return surface::stage(t, surface, stopped);
     }
     match command {
+        Command::Duplicate { depth } => return duplicate::stage(t, *depth, stopped),
         Command::Delivery(request) => return delivery::stage(t, request),
         Command::Guides(settings) => return guides::stage(t, settings, stopped),
         _ => {}
