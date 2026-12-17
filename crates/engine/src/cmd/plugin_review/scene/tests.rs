@@ -1,3 +1,4 @@
+mod cloning;
 mod duplicate;
 mod layout;
 use super::*;

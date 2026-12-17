@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 mod curve;
 
-const TRACK_LIMIT: usize = 4096;
+pub(super) const TRACK_LIMIT: usize = 4096;
 const TRACKS: [&str; 4] = ["position", "rotation", "opacity", "scale"];
 
 pub(super) fn admit(comp: &Comp, ids: &[LayerId], keys: &[KeyRef], timing: Timing) -> Result<(), String> {
@@ -73,14 +73,14 @@ impl Plan {
     }
 }
 
-fn plus(t: Tick, d: Tick) -> Result<Tick, String> {
+pub(super) fn plus(t: Tick, d: Tick) -> Result<Tick, String> {
     let v = t.0.checked_add(d.0).ok_or("Time overflow.")?;
     if !(Tick::MIN.0..=Tick::MAX.0).contains(&v) {
         return Err("The edit would leave the supported time range.".into());
     }
     Ok(Tick(v))
 }
-fn short_name(name: &str) -> String {
+pub(super) fn short_name(name: &str) -> String {
     name.chars().take(64).collect()
 }
 
@@ -161,7 +161,7 @@ fn span_plan(comp: &Comp, ids: &[LayerId], timing: Timing, steps: &[TimingStep],
     Ok(Plan { first, edits, report, selection: None })
 }
 
-fn property(comp: &Comp, k: KeyRef) -> Result<(&'static str, &Property), String> {
+pub(super) fn property(comp: &Comp, k: KeyRef) -> Result<(&'static str, &Property), String> {
     let transform = comp.layer(k.layer).and_then(|l| l.transform()).ok_or("Missing transform.")?;
     TRACKS
         .iter()
@@ -169,7 +169,7 @@ fn property(comp: &Comp, k: KeyRef) -> Result<(&'static str, &Property), String>
         .ok_or("Select Position, Rotation, Scale or Opacity keys without separated dimensions.".into())
 }
 
-fn describe(value: &Param) -> Result<String, String> {
+pub(super) fn describe(value: &Param) -> Result<String, String> {
     match value {
         Param::Scalar(x) if x.is_finite() => Ok(format!("{x:.3}")),
         Param::Vec3(p) if p.iter().all(|v| v.is_finite()) => Ok(format!("({:.2}, {:.2}, {:.2})", p[0], p[1], p[2])),

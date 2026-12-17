@@ -1,4 +1,5 @@
 mod art;
+mod clone_keys;
 mod cues;
 mod delivery;
 mod duplicate;
@@ -38,6 +39,10 @@ impl Scene {
     pub fn is_duplicate(&self) -> bool {
         matches!(self.offer.tool.command, Command::Duplicate { .. })
     }
+    pub fn is_clone_keys(&self) -> bool {
+        matches!(self.offer.tool.command, Command::CloneKeys { .. })
+    }
+
     pub fn is_shake(&self) -> bool {
         matches!(self.offer.tool.command, Command::Shake(_))
     }
@@ -83,6 +88,9 @@ impl Scene {
         }
         if let Command::Filter(settings) = self.offer.tool.command {
             return filter::label(settings);
+        }
+        if self.is_clone_keys() {
+            return "Clone Selected Keys";
         }
         if self.is_flow() {
             return "Bake Movie Motion";
@@ -187,6 +195,7 @@ impl Session {
         let comp = target.project.comp(target.comp).ok_or("Missing composition.")?;
         let plan = match &offer.tool.command {
             Command::Duplicate { depth } => Some(duplicate::describe(&target, *depth)?),
+            Command::CloneKeys { offset_frames } => Some(clone_keys::describe(&target, *offset_frames)?),
             Command::Filter(settings) => Some(filter::describe(&target, *settings)?),
             Command::Delivery(_) if self.is_rendering() => return Err("Wait for the render queue to finish.".into()),
             Command::Delivery(request) => Some(delivery::describe(&target, request)?),
@@ -628,6 +637,7 @@ fn stage(t: &LayerTarget, command: &Command, change_blur: bool, stopped: &dyn Fn
     }
     match command {
         Command::Duplicate { depth } => return duplicate::stage(t, *depth, stopped),
+        Command::CloneKeys { offset_frames } => return clone_keys::stage(t, *offset_frames, stopped),
         Command::Delivery(request) => return delivery::stage(t, request),
         Command::Guides(settings) => return guides::stage(t, settings, stopped),
         _ => {}

@@ -180,7 +180,13 @@ impl Dialog {
             }
         };
 
-        ui.label(&scene.description);
+        if scene.is_clone_keys() {
+            egui::ScrollArea::vertical().id_salt("clone_keys_review").max_height(120.).show(ui, |ui| {
+                ui.label(&scene.description);
+            });
+        } else {
+            ui.label(&scene.description);
+        }
         if scene.is_picture() {
             return self.picture.show(app, ui, act, scene);
         }
@@ -375,6 +381,8 @@ impl Dialog {
         } else {
             let label = if scene.is_duplicate() {
                 "Preview Dependency Plan"
+            } else if scene.is_clone_keys() {
+                "Preview Key Copies"
             } else if scene.is_mix() {
                 "Preview Layer Blend"
             } else if scene.is_wipe() {
