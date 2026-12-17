@@ -2,7 +2,7 @@ mod picture;
 use super::{Act, EffectcraftApp, blocked, tr};
 use effectcraft_engine::commands::plugin_review::{
     PreviewTask,
-    scene::{Permission, Preview, Scene, VerifiedCue},
+    scene::{Permission, Preview, Scene, VerifiedCue, VerifiedWipe},
 };
 
 pub(crate) struct Dialog {
@@ -13,6 +13,9 @@ pub(crate) struct Dialog {
     reading: Option<PreviewTask<Scene>>,
     verifying: Option<PreviewTask<VerifiedCue>>,
     verified: Option<VerifiedCue>,
+    approving: Option<PreviewTask<()>>,
+    checking_wipe: Option<PreviewTask<VerifiedWipe>>,
+    verified_wipe: Option<VerifiedWipe>,
     pending: Option<PreviewTask<Preview>>,
     shown: Option<Preview>,
     bounds: egui::Rect,
@@ -39,6 +42,9 @@ impl Dialog {
             reading: None,
             verifying: None,
             verified: None,
+            approving: None,
+            checking_wipe: None,
+            verified_wipe: None,
             pending: None,
             shown: None,
             bounds: egui::Rect::NOTHING,
@@ -59,6 +65,9 @@ impl Dialog {
             self.shown = None;
             self.wipe = None;
             self.pending = None;
+            self.approving = None;
+            self.checking_wipe = None;
+            self.verified_wipe = None;
             self.reading = None;
             self.verifying = None;
             self.verified = None;
@@ -77,7 +86,12 @@ impl Dialog {
                 Ok(scene)
             });
         }
-        if blocked(app) && (self.verifying.is_some() || self.verified.is_some()) {
+        if blocked(app)
+            && (self.verifying.is_some() || self.verified.is_some() || self.approving.is_some() || self.checking_wipe.is_some() || self.verified_wipe.is_some())
+        {
+            self.approving = None;
+            self.checking_wipe = None;
+            self.verified_wipe = None;
             if let Some(p) = self.permission.take() {
                 p.cancel();
             }
@@ -101,7 +115,23 @@ impl Dialog {
                 }
             }
         }
-        if self.verified.is_some() {
+        if let Some(task) = &self.checking_wipe {
+            let Some(result) = task.poll() else {
+                ui.label(tr("Checking both wipe files…"));
+                return None;
+            };
+            self.checking_wipe = None;
+            match result {
+                Ok(verified) => self.verified_wipe = Some(verified),
+                Err(e) => {
+                    if let Some(p) = self.permission.take() {
+                        p.cancel();
+                    }
+                    self.scene = Err(e);
+                }
+            }
+        }
+        if self.verified.is_some() || self.verified_wipe.is_some() {
             if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                 *act = Some(Act::Apply);
             }
@@ -179,6 +209,40 @@ impl Dialog {
         } else {
             "Enabled for this selection"
         }));
+        if let Some(task) = &self.approving {
+            let Some(result) = task.poll() else {
+                ui.label(tr("Checking approved wipe file…"));
+                return None;
+            };
+            self.approving = None;
+            if let Err(e) = result {
+                self.error = Some(e);
+            }
+        }
+        if let Some(approved) = self.permission.as_ref()?.wipe_approvals()
+            && approved != [true, true]
+        {
+            for (index, label, id) in
+                [(0, "Approve Outgoing File", "dialog.pluginPackage.scene.outgoing"), (1, "Approve Incoming File", "dialog.pluginPackage.scene.incoming")]
+            {
+                if approved[index] {
+                    ui.label(tr(if index == 0 { "Outgoing file approved" } else { "Incoming file approved" }));
+                    continue;
+                }
+                let button = ui.button(tr(label));
+                app.auto.add(id, button.rect, label);
+                if button.clicked() && !blocked(app) {
+                    let ctx = ui.ctx().clone();
+                    self.error = None;
+                    match app.session.approve_wipe_input(self.permission.as_ref()?, index, move || ctx.request_repaint()) {
+                        Ok(task) => self.approving = Some(task),
+                        Err(e) => self.error = Some(e),
+                    }
+                    break;
+                }
+            }
+            return self.error.clone();
+        }
         if let Some(result) = self.pending.as_ref().and_then(PreviewTask::poll) {
             self.pending = None;
             match result {
@@ -249,7 +313,13 @@ impl Dialog {
             let apply = ui.button(tr(scene.apply_label()));
             app.auto.add("dialog.pluginPackage.scene.apply", apply.rect, scene.apply_label());
             if apply.clicked() && !blocked(app) {
-                if scene.cue_kind().is_some() {
+                if self.permission.as_ref()?.wipe_approvals().is_some() {
+                    let ctx = ui.ctx().clone();
+                    match app.session.verify_wipe(self.permission.as_ref()?, self.shown.take()?, move || ctx.request_repaint()) {
+                        Ok(task) => self.checking_wipe = Some(task),
+                        Err(e) => self.error = Some(e),
+                    }
+                } else if scene.cue_kind().is_some() {
                     let ctx = ui.ctx().clone();
                     match app.session.verify_scene_cue(self.permission.as_ref()?, self.shown.take()?, move || ctx.request_repaint()) {
                         Ok(task) => self.verifying = Some(task),
@@ -307,6 +377,9 @@ impl Dialog {
     pub(super) fn apply(&mut self, app: &mut EffectcraftApp) -> Result<(), String> {
         if blocked(app) {
             return Err("Apply from the desktop dialog.".into());
+        }
+        if let Some(verified) = self.verified_wipe.take() {
+            return app.session.apply_verified_wipe(self.permission.take().ok_or("Enable first.")?, verified);
         }
         if let Some(verified) = self.verified.take() {
             return app.session.apply_verified_cue(self.permission.take().ok_or("Enable first.")?, verified);

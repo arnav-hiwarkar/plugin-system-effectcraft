@@ -1,6 +1,7 @@
 //! On two opaque full-frame layers, attenuating the upper premultiplied
 //! pixel by (1 - weight) and compositing Normal gives the two-source mix.
 //! A translucent or transformed source would break that equivalence.
+mod footage;
 use super::{AutoOrient, Frame, ItemKind, Keyframe, Layer, LayerSource, LayerTarget, Project, Tick, Value};
 use craft_plugin_review::field::frames::{self, Grid, Slot, Wipe};
 use effectcraft_color::BlendMode;
@@ -8,16 +9,23 @@ use effectcraft_project::{
     Comp, Solid, Switches,
     build::{self, Ids},
 };
+pub use footage::VerifiedWipe;
+pub(super) use footage::{Approvals, stage_files};
 
 const ID: &str = "ec.transition.smoothwipe";
-const PAIR: &str = "Select both layers of a two-layer composition. Put the outgoing solid above the incoming solid.";
-const PLAIN: &str = "Use two unlocked, visible, composition-sized square-pixel solids with default transforms, switches and Normal blending. Remove masks, effects, styles, proxies and links.";
+const PAIR: &str = "Select both layers of a two-layer composition. Put the outgoing layer above the incoming layer.";
+const PLAIN: &str = "Use two unlocked, visible, composition-sized square-pixel layers with default transforms, switches and Normal blending. Remove masks, effects, styles, proxies and links.";
+
+enum Sources<'a> {
+    Solids([&'a Solid; 2]),
+    Files([footage::Input<'a>; 2]),
+}
 
 struct Pair<'a> {
     comp: &'a Comp,
     top: &'a Layer,
     bottom: &'a Layer,
-    sources: [&'a Solid; 2],
+    sources: Sources<'a>,
     first: i64,
     last: i64,
 }
@@ -35,10 +43,15 @@ pub(super) fn plain_solid<'a>(t: &'a LayerTarget, comp: &Comp, l: &Layer, opacit
     let ItemKind::Solid(s) = &src.kind else {
         return Err(PLAIN.into());
     };
-    if src.proxy.is_some()
-        || (s.width, s.height) != (comp.width, comp.height)
-        || s.pixel_aspect != 1.
-        || l.switches != Switches::default()
+    if src.proxy.is_some() || (s.width, s.height) != (comp.width, comp.height) || s.pixel_aspect != 1. {
+        return Err(PLAIN.into());
+    }
+    plain_layer(comp, l, opacity, false)?;
+    Ok(s)
+}
+
+fn plain_layer(comp: &Comp, l: &Layer, opacity: f64, audio: bool) -> Result<(), String> {
+    if l.switches != Switches::default()
         || l.blend_mode != BlendMode::Normal
         || l.preserve_transparency
         || l.track_matte.is_some()
@@ -48,18 +61,21 @@ pub(super) fn plain_solid<'a>(t: &'a LayerTarget, comp: &Comp, l: &Layer, opacit
         || l.stretch != 100.
         || !matches!(l.auto_orient, AutoOrient::Off)
         || !l.props.enabled
-        || l.props.children.len() != 4
+        || l.props.children.len() != 4 + usize::from(audio)
     {
         return Err(PLAIN.into());
     }
 
-    // Require the stock solid tree. Compare values, not generated property IDs.
-    let center = [f64::from(s.width) / 2., f64::from(s.height) / 2.];
+    // Require the stock layer tree. Compare values, not generated property IDs.
+    let center = [f64::from(comp.width) / 2., f64::from(comp.height) / 2.];
     let mut next = 1;
     let mut ids = Ids(&mut next);
     let mut transform = build::transform(&mut ids, center, center);
     transform.get_mut("opacity").ok_or(PLAIN)?.value = Value::Scalar(opacity);
-    for expected in [build::masks(&mut ids), build::effects(&mut ids), transform, build::material_options(&mut ids)] {
+    for expected in [build::masks(&mut ids), build::effects(&mut ids), transform, build::material_options(&mut ids)]
+        .into_iter()
+        .chain(audio.then(|| build::audio(&mut ids)))
+    {
         let group = l.props.sub(&expected.match_id).ok_or(PLAIN)?;
         if !group.enabled
             || group.children.len() != expected.children.len()
@@ -68,7 +84,7 @@ pub(super) fn plain_solid<'a>(t: &'a LayerTarget, comp: &Comp, l: &Layer, opacit
             return Err(PLAIN.into());
         }
     }
-    Ok(s)
+    Ok(())
 }
 
 fn pair(t: &LayerTarget, w: Wipe) -> Result<Pair<'_>, String> {
@@ -82,7 +98,7 @@ fn pair(t: &LayerTarget, w: Wipe) -> Result<Pair<'_>, String> {
     if top.id == bottom.id || !t.layers.contains(&top.id) || !t.layers.contains(&bottom.id) {
         return Err(PAIR.into());
     }
-    let sources = [source(t, comp, top)?, source(t, comp, bottom)?];
+
     let rate = comp.frame_rate;
     if comp.width == 0
         || comp.height == 0
@@ -95,20 +111,29 @@ fn pair(t: &LayerTarget, w: Wipe) -> Result<Pair<'_>, String> {
         || rate.snap(bottom.in_point) != bottom.in_point
         || rate.snap(top.out_point) != top.out_point
     {
-        return Err("Align the overlap to frames. The upper solid must start and end no later than the lower one, inside the composition.".into());
+        return Err("Align the overlap to frames. The upper layer must start and end no later than the lower one, inside the composition.".into());
     }
     let first = rate.frame_at(bottom.in_point);
     let last = rate.frame_at(top.out_point).saturating_sub(1);
     if last.saturating_sub(first) < 2 || rate.tick_of(last) <= bottom.in_point {
-        return Err("Overlap the solids for at least three frames.".into());
+        return Err("Overlap the layers for at least three frames.".into());
     }
+    let sources = match (&top.source, &bottom.source) {
+        (LayerSource::Solid { .. }, LayerSource::Solid { .. }) => Sources::Solids([source(t, comp, top)?, source(t, comp, bottom)?]),
+        (LayerSource::Footage { .. }, LayerSource::Footage { .. }) => Sources::Files(footage::inputs(t, comp, top, bottom, first, last)?),
+        _ => return Err("Choose two solids or two movie/still layers.".into()),
+    };
     Ok(Pair { comp, top, bottom, sources, first, last })
 }
 
 pub(super) fn describe(t: &LayerTarget, w: Wipe) -> Result<String, String> {
     let p = pair(t, w)?;
+    let reads = match &p.sources {
+        Sources::Solids(_) => "Read both solid colors.".to_owned(),
+        Sources::Files(files) => footage::description(files),
+    };
     Ok(format!(
-        "Composition #{} · {} × {} · overlap frames {}–{} inclusive (zero-based)\nOutgoing above · {} (#{}) → incoming below · {} (#{})\nRead both solid colors. Add Smooth Wipe to the upper layer only, with linear Progress keys from 0 to 100%. Slant {} · softness {} · {}.",
+        "Composition #{} · {} × {} · overlap frames {}–{} inclusive (zero-based)\nOutgoing above · {} (#{}) → incoming below · {} (#{})\n{reads} Add Smooth Wipe to the upper layer only, with linear Progress keys from 0 to 100%. Slant {} · softness {} · {}.",
         t.comp.0,
         p.comp.width,
         p.comp.height,
@@ -145,7 +170,8 @@ pub(super) fn stage(t: &LayerTarget, w: Wipe, stop: &dyn Fn() -> bool) -> Result
     let scale = (288. / width).min(162. / height);
     let size = [width, height].map(|n| (n * scale).round().max(1.) as usize);
     let grid = Grid { width: size[0], height: size[1], masked: false };
-    let [a, b] = p.sources.map(|s| {
+    let Sources::Solids(solids) = &p.sources else { return Err("Approve both files first.".into()) };
+    let [a, b] = solids.map(|s| {
         let [r, g, b] = s.color;
         vec![[r, g, b, 1.]; size[0] * size[1]]
     });
@@ -198,6 +224,15 @@ pub(super) fn stage(t: &LayerTarget, w: Wipe, stop: &dyn Fn() -> bool) -> Result
     if stop() {
         return Err("Cancelled.".into());
     }
+    let project = native(t, w, &p)?;
+    let summary = format!("{} samples · authored solid colors before display and project color processing · two editable Progress keys", frames.len());
+    Ok(Staged { project, frames, images, summary })
+}
+
+fn native(t: &LayerTarget, w: Wipe, p: &Pair<'_>) -> Result<Project, String> {
+    let [width, height] = [f64::from(p.comp.width), f64::from(p.comp.height)];
+    let start = p.comp.frame_rate.tick_of(p.first);
+    let end = p.comp.frame_rate.tick_of(p.last);
     let mut project = (*t.project).clone();
     let spec = effectcraft_effects::find(ID).ok_or("Smooth Wipe is unavailable.")?;
     let mut group = effectcraft_effects::instantiate(spec, &mut Ids(&mut project.next_id), spec.name, [width, height]);
@@ -207,8 +242,7 @@ pub(super) fn stage(t: &LayerTarget, w: Wipe, stop: &dyn Fn() -> bool) -> Result
     group.get_mut("progress").ok_or("Missing Progress.")?.keys =
         vec![Keyframe::new(p.top.layer_time(start), Value::Scalar(0.)), Keyframe::new(p.top.layer_time(end), Value::Scalar(100.))];
     project.comp_mut(t.comp).and_then(|c| c.layer_mut(p.top.id)).and_then(|l| l.props.sub_mut("effects")).ok_or(PLAIN)?.children.push(group.into());
-    let summary = format!("{} samples · authored solid colors before display and project color processing · two editable Progress keys", frames.len());
-    Ok(Staged { project, frames, images, summary })
+    Ok(project)
 }
 
 #[cfg(test)]

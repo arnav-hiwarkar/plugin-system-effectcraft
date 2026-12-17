@@ -20,6 +20,7 @@ use craft_plugin_review::{
 };
 use effectcraft_project::{AutoOrient, ItemKind, Keyframe, Layer, LayerSource, Project, Value};
 use effectcraft_time::Tick;
+pub use wipe::VerifiedWipe;
 
 #[derive(Clone)]
 pub struct Scene {
@@ -112,6 +113,7 @@ pub struct Permission {
     grant: ToolGrant<LayerTarget>,
     change_blur: bool,
     movie: Option<flow::Stamp>,
+    wipe_files: Option<wipe::Approvals>,
     scene: Scene,
 }
 
@@ -390,7 +392,7 @@ impl Session {
             Command::Flow(settings) => Some(flow::stamp(&scene.target, settings)?),
             _ => None,
         };
-        Ok(Permission { grant, scene: scene.clone(), change_blur: false, movie })
+        Ok(Permission { grant, movie, wipe_files: wipe::Approvals::for_scene(scene)?, scene: scene.clone(), change_blur: false })
     }
 
     pub fn enable_shake_with_blur_change(&self, scene: &Scene) -> Result<Permission, String> {
@@ -404,6 +406,11 @@ impl Session {
 
     pub fn preview_scene(&self, p: &Permission, wake: impl FnOnce() + Send + 'static) -> Result<PreviewTask<Preview>, String> {
         self.check_scene(&p.scene, Some(p))?;
+        if let Some(approved) = p.wipe_approvals()
+            && (self.command_gate.is_some() || approved != [true, true])
+        {
+            return Err("Approve both wipe files in the desktop dialog.".into());
+        }
         let ticket = p.grant.begin(&self.plugin_review, &self.scene_target()?)?;
         if let Command::Filter(settings) = p.scene.offer.tool.command {
             let target = p.scene.target.clone();
@@ -425,6 +432,9 @@ impl Session {
         let scene = p.scene.clone();
         let change_blur = p.change_blur;
         let movie = p.movie.map(|stamp| (stamp, self.footage.clone(), p.grant.cancellation()));
+        let wipe_files = p.wipe_files.clone();
+        let footage = self.footage.clone();
+        let cancellation = p.grant.cancellation();
         PreviewTask::start_interruptible(
             move |stop| {
                 let stopped = || ticket.is_cancelled() || stop.load(std::sync::atomic::Ordering::Acquire);
@@ -441,7 +451,13 @@ impl Session {
                     images = staged.images;
                     (staged.project, staged.frames, staged.summary, None)
                 } else if let Command::Wipe(settings) = &scene.offer.tool.command {
-                    let staged = wipe::stage(&scene.target, *settings, &stopped)?;
+                    let staged = if let Some(files) = wipe_files {
+                        let request = cancellation.for_request(stop.clone())?;
+                        let reader = effectcraft_render::CancellableFootage { inner: footage.as_ref(), cancel: stop.clone() };
+                        wipe::stage_files(&scene.target, *settings, &files, &reader, &|| stopped() || request.is_cancelled())?
+                    } else {
+                        wipe::stage(&scene.target, *settings, &stopped)?
+                    };
                     images = staged.images;
                     (staged.project, staged.frames, staged.summary, None)
                 } else if let Some(source) = &scene.cue {
@@ -466,6 +482,9 @@ impl Session {
     }
 
     pub fn apply_scene(&mut self, p: Permission, preview: Preview) -> Result<(), String> {
+        if p.wipe_files.is_some() {
+            return Err("Verify both wipe inputs before applying.".into());
+        }
         if p.scene.cue.is_some() {
             return Err("Verify the cue source before applying.".into());
         }
