@@ -65,6 +65,11 @@ use craft_plugin_review::{Adapter, BoundProgram, reference::Reference};
 pub use craft_plugin_review::{
     Control, ControlPoint, Grant, PreviewTask, Settings, Status, control_panel, control_widget, easing, easing_panel, library, library_panel, preference_panel,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use craft_plugin_review::{
+    preferences::files::{Files as PresetFiles, Picker as PresetPicker},
+    preset_files,
+};
 use effectcraft_keyframe::{Keyframe, Value as Param, set_key};
 use effectcraft_project::build::Ids;
 use effectcraft_project::{EmbeddedMesh, ItemId, LayerId, Project, Uid};

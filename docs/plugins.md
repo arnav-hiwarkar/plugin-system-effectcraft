@@ -184,6 +184,12 @@ The private CPU preview can reuse the masked input when only effect controls cha
 
 Try **Chromapath** on one layer. Drag the curve handles on **Path**, position the point on **Tint**, then adjust the **Finish** dial. The corresponding numeric controls are also available. Search across tabs, clear the search to return, or reset the listed values. A package can request controls through the v16 adapter. It cannot create its own window, invoke commands or approve itself.
 
+### Local presets
+
+On desktop, enable a layer package with **Package controls**. **Save preset…** proposes a new JSON file for the current numbers and colors, including hidden controls. Check the path and choose **Save new preset**. Existing files are protected. The file contains package identity and values only. It carries no project data or permissions.
+
+Choose **Load preset…** for a file up to 8 KiB from the same package build. Check the path, choose **Read preset once**, then inspect the changes before choosing **Use reviewed settings**. Preview the resulting draft before **Apply**. Cancel the preset to keep your draft, or use **Reset Controls** to return to package defaults. If a native chooser goes away without answering, use **Retry picker**. Changing the selection, closing the workspace or replacing the project retires the request.
+
 ## Formation
 
 Open an **Advanced 3D** composition. Select one visible, unlocked layer that can

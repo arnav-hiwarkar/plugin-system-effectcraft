@@ -45,6 +45,8 @@ use effectcraft_engine::commands::plugin_review::{
     library::{self, Host, Route},
     library_panel, motion_refusal,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use effectcraft_engine::commands::plugin_review::{PresetFiles, PresetPicker, preset_files};
 use effectcraft_engine::project::LayerId;
 use egui::{Color32, vec2};
 use std::sync::Arc;
@@ -87,6 +89,8 @@ pub(crate) enum Flow {
 
 pub(crate) enum Picker {
     Package,
+    #[cfg(not(target_arch = "wasm32"))]
+    Preset(Box<Enabled>, PresetPicker),
     Mesh(Box<Flow>),
     Art(Box<scene::Dialog>, bool),
     Track(Box<track::Dialog>, bool),
@@ -102,6 +106,8 @@ pub(crate) struct Enabled {
     /// The layer the grant is for.
     layer: LayerId,
     look: LayerLook,
+    #[cfg(not(target_arch = "wasm32"))]
+    preset_files: PresetFiles,
     paint: Option<paint::Paint>,
     preview: Option<view::Shown>,
     pending: Option<Job>,
@@ -231,9 +237,14 @@ fn choose(app: &mut EffectcraftApp, picker: Picker) {
     use std::sync::atomic::AtomicU64;
     static PICK: AtomicU64 = AtomicU64::new(1);
     let serial = PICK.fetch_add(1, Ordering::Relaxed);
-    let picture = matches!(&picker, Picker::Picture(_));
-    let save_track = matches!(&picker, Picker::Track(_, true));
-    let export = matches!(&picker, Picker::Art(_, true));
+    let save = match &picker {
+        #[cfg(not(target_arch = "wasm32"))]
+        Picker::Preset(_, request) if request.saving() => Some(("preset.json", "json")),
+        Picker::Track(_, true) => Some(("Track.json", "json")),
+        Picker::Picture(_) => Some(("ProofFrame.qoi", "qoi")),
+        Picker::Art(_, true) => Some(("Outlines.json", "json")),
+        _ => None,
+    };
     let art = matches!(&picker, Picker::Art(..));
     let extension = match &picker {
         Picker::Package => {
@@ -243,6 +254,8 @@ fn choose(app: &mut EffectcraftApp, picker: Picker) {
         Picker::Mesh(_) => Some("obj"),
         Picker::Picture(_) => Some("qoi"),
         Picker::Cue(_, kind) => Some(kind.extension()),
+        #[cfg(not(target_arch = "wasm32"))]
+        Picker::Preset(..) => Some("json"),
         Picker::Art(..) | Picker::Track(..) => Some("json"),
         Picker::Folder => None,
     };
@@ -252,12 +265,8 @@ fn choose(app: &mut EffectcraftApp, picker: Picker) {
         let tx = app.dialog_answers.0.clone();
         app.file_dialogs.opened();
         spawn(
-            if save_track {
-                FileDialog::Save { default: "Track.json".into(), ext: "json".into(), project: false }
-            } else if picture {
-                FileDialog::Save { default: "ProofFrame.qoi".into(), ext: "qoi".into(), project: false }
-            } else if export {
-                FileDialog::Save { default: "Outlines.json".into(), ext: "json".into(), project: false }
+            if let Some((default, ext)) = save {
+                FileDialog::Save { default: default.into(), ext: ext.into(), project: false }
             } else if art {
                 FileDialog::Open { exts: vec!["json".into(), "craftart".into()], many: false }
             } else {
@@ -269,13 +278,11 @@ fn choose(app: &mut EffectcraftApp, picker: Picker) {
         );
         return;
     }
-    let paths = match extension {
-        _ if save_track => app.hooks.save_dialog("Track.json").map(|path| path.into_iter().collect()),
-        _ if picture => app.hooks.save_dialog("ProofFrame.qoi").map(|path| path.into_iter().collect()),
-        _ if export => app.hooks.save_dialog("Outlines.json").map(|path| path.into_iter().collect()),
+    let paths = match (save, extension) {
+        (Some((default, _)), _) => app.hooks.save_dialog(default).map(|path| path.into_iter().collect()),
         _ if art => app.hooks.pick_files.as_ref().map(|pick| pick(&["json", "craftart"])),
-        Some(ext) => app.hooks.pick_files.as_ref().map(|pick| pick(&[ext])),
-        None => app.hooks.pick_folder.as_ref().map(|pick| pick().into_iter().collect()),
+        (_, Some(ext)) => app.hooks.pick_files.as_ref().map(|pick| pick(&[ext])),
+        (_, None) => app.hooks.pick_folder.as_ref().map(|pick| pick().into_iter().collect()),
     };
     answered(app, Some(serial), paths.ok_or_else(|| tr("No file chooser is available here.").to_string()));
 }
@@ -298,6 +305,37 @@ fn accept_picker(app: &mut EffectcraftApp, serial: Option<u64>, paths: Result<Ve
         return;
     }
     let Some(Flow::Picking(_, picker)) = app.plugin_package.take() else { return };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Picker::Preset(mut on, request) = picker {
+        app.dialog = None;
+        if !app.ui.dock.is_open(WORKSPACE) {
+            return;
+        }
+        if let Err(error) = app.session.plugin_layer_check(&on.grant) {
+            app.plugin_package = Some(Flow::Stale(error));
+            return;
+        }
+        if request.live() {
+            if blocked(app) {
+                on.preset_files.reset();
+            } else {
+                let selected = paths.and_then(|paths| match paths.as_slice() {
+                    [] => {
+                        on.preset_files.reset();
+                        Ok(())
+                    }
+                    [path] if !path.is_empty() => on.preset_files.selected(request, std::path::Path::new(path)),
+                    _ => Err(tr("Choose one preset file.").to_string()),
+                });
+                if let Err(error) = selected {
+                    on.preset_files.reset();
+                    on.preset_files.report(error);
+                }
+            }
+        }
+        app.plugin_package = Some(Flow::Enabled(on));
+        return;
+    }
     if matches!(picker, Picker::Folder) {
         app.dialog = None;
         if blocked(app) || !app.ui.dock.is_open(WORKSPACE) {
@@ -378,6 +416,10 @@ fn accept_picker(app: &mut EffectcraftApp, serial: Option<u64>, paths: Result<Ve
 /// What the user asked for this frame.
 enum Act {
     Choose,
+    #[cfg(not(target_arch = "wasm32"))]
+    ChoosePreset(PresetPicker),
+    #[cfg(not(target_arch = "wasm32"))]
+    RetryPreset,
     ChooseMesh,
     ChooseArt(bool),
     ChooseTrack(bool),
@@ -445,11 +487,23 @@ pub(crate) fn sync(app: &mut EffectcraftApp) {
     if app.dialog == Some(Dialog::UnsavedChanges) && app.dialog_state.unsaved.resume_plugin {
         return;
     }
-    if matches!(app.plugin_package, Some(Flow::Picking(_, Picker::Folder))) && !app.ui.dock.is_open(WORKSPACE) {
+    let workspace_picker = matches!(app.plugin_package, Some(Flow::Picking(_, Picker::Folder)));
+    #[cfg(not(target_arch = "wasm32"))]
+    let workspace_picker = workspace_picker || matches!(app.plugin_package, Some(Flow::Picking(_, Picker::Preset(..))));
+    if workspace_picker && !app.ui.dock.is_open(WORKSPACE) {
         app.plugin_package = None;
         if app.dialog == Some(Dialog::PluginPackage) {
             app.dialog = None;
         }
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.dialog == Some(Dialog::PluginPackage)
+        && let Some(Flow::Picking(_, Picker::Preset(on, _))) = &app.plugin_package
+        && let Err(error) = app.session.plugin_layer_check(&on.grant)
+    {
+        app.plugin_package = Some(Flow::Stale(error));
+        app.dialog = None;
         return;
     }
     if matches!(app.plugin_package, Some(Flow::Enabled(_) | Flow::Stale(_))) {
@@ -625,6 +679,8 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
     let mut act = None;
     ui.horizontal_wrapped(|ui| {
         let ready = on.error.is_none() && on.paint.as_ref().is_none_or(paint::Paint::ready) && !on.dirty && on.pending.is_none() && on.preview.is_some();
+        #[cfg(not(target_arch = "wasm32"))]
+        let ready = ready && !on.preset_files.pending();
         let mut button = |id: &str, label: &str, enabled: bool, action: Act| {
             let r = ui.add_enabled(enabled, egui::Button::new(tr(label)));
             app.auto.add(&format!("dialog.pluginPackage.{id}"), r.rect, label);
@@ -653,12 +709,12 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
         ui.columns(2, |columns| {
             let [left, right] = columns else { return };
             egui::ScrollArea::vertical().id_salt((id, "preview")).show(left, |ui| preview(app, ui, &t, &mut on));
-            egui::ScrollArea::vertical().id_salt((id, "settings")).show(right, |ui| settings(app, ui, &t, &mut on));
+            egui::ScrollArea::vertical().id_salt((id, "settings")).show(right, |ui| settings(app, ui, &t, &mut on, &mut act));
         });
     } else {
         egui::ScrollArea::both().id_salt((id, "stack")).show(&mut ui, |ui| {
             preview(app, ui, &t, &mut on);
-            settings(app, ui, &t, &mut on);
+            settings(app, ui, &t, &mut on, &mut act);
         });
     }
     if matches!(act, Some(Act::Apply)) && (on.dirty || on.paint.as_ref().is_some_and(|p| !p.ready())) {
@@ -749,8 +805,11 @@ fn preview(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut Ena
     }
 }
 
-fn settings(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut Enabled) {
+fn settings(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut Enabled, act: &mut Option<Act>) {
     let ctx = ui.ctx().clone();
+    if act.is_some() {
+        ui.disable();
+    }
     if matches!(on.look.settings, Settings::Motion(_)) && motion_keys(app, ui, t, &mut on.look) {
         on.dirty = true;
         ctx.request_repaint();
@@ -765,6 +824,8 @@ fn settings(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut En
         app.auto.add("dialog.pluginPackage.curve", toggle.rect, "Use one curve for selected keys");
         if toggle.changed() {
             on.look.curve = enabled.then(Default::default);
+            #[cfg(not(target_arch = "wasm32"))]
+            on.preset_files.reset();
         }
         let mut changed = toggle.changed();
         if let Some(curve) = &mut on.look.curve {
@@ -811,6 +872,17 @@ fn settings(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut En
         {
             on.dirty = true;
             ctx.request_repaint();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if !blocked(app) && app.dialog.is_none() && act.is_none() {
+            let result = preset_files!(ui, &mut on.preset_files, &on.offer.status, controls, values);
+            if result.changed {
+                on.dirty = true;
+                ctx.request_repaint();
+            }
+            if let Some(request) = result.picker {
+                *act = Some(Act::ChoosePreset(request));
+            }
         }
         ui.separator();
     }
@@ -865,8 +937,14 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
                     Picker::Cue(..) => "Waiting for a cue source…",
                     Picker::Art(..) => "Waiting for a path file…",
                     Picker::Track(..) => "Waiting for a track file…",
+                    #[cfg(not(target_arch = "wasm32"))]
+                    Picker::Preset(..) => "Waiting for a preset file…",
                     Picker::Folder => "Waiting for a folder…",
                 }));
+                #[cfg(not(target_arch = "wasm32"))]
+                if matches!(picker, Picker::Preset(..)) && !automated && !app.file_dialogs.any() && ui.button(tr("Retry picker")).clicked() {
+                    act = Some(Act::RetryPreset);
+                }
                 None
             }
             Flow::Choose { error } => {
@@ -1068,6 +1146,12 @@ fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
     match act {
         None => {}
         Some(Act::Cancel) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(Flow::Picking(serial, Picker::Preset(..))) = &app.plugin_package {
+                let serial = *serial;
+                answered(app, Some(serial), Ok(Vec::new()));
+                return;
+            }
             app.plugin_package = None;
             app.dialog = None;
         }
@@ -1077,6 +1161,30 @@ fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
             app.show_panel(WORKSPACE);
         }
         Some(Act::Choose) => choose(app, Picker::Package),
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(Act::ChoosePreset(request)) => {
+            if !blocked(app) && app.dialog.is_none() && app.ui.dock.is_open(WORKSPACE) && request.live() {
+                check_selection(app);
+                if matches!(app.plugin_package, Some(Flow::Enabled(_)))
+                    && let Some(Flow::Enabled(on)) = app.plugin_package.take()
+                {
+                    choose(app, Picker::Preset(on, request));
+                }
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(Act::RetryPreset) => {
+            sync(app);
+            if !blocked(app)
+                && app.dialog == Some(Dialog::PluginPackage)
+                && !app.file_dialogs.any()
+                && let Some(Flow::Picking(_, Picker::Preset(_, request))) = &app.plugin_package
+                && request.live()
+                && let Some(Flow::Picking(_, picker)) = app.plugin_package.take()
+            {
+                choose(app, picker);
+            }
+        }
         Some(Act::ChoosePicture) => {
             if !blocked(app)
                 && let Some(Flow::Scene(dialog)) = app.plugin_package.take()
@@ -1191,6 +1299,8 @@ fn dispatch(app: &mut EffectcraftApp, act: Option<Act>) {
         Some(Act::ReviewAgain) => review(app),
         Some(Act::Reset) => {
             if let Some(Flow::Enabled(on)) = &mut app.plugin_package {
+                #[cfg(not(target_arch = "wasm32"))]
+                on.preset_files.reset();
                 on.look = LayerLook::from_grant(&on.offer, &on.grant);
                 if let Some(paint) = &mut on.paint {
                     paint.reset(&mut on.look);
@@ -1229,6 +1339,8 @@ fn enable(app: &mut EffectcraftApp) {
             Flow::Enabled(Box::new(Enabled {
                 layer,
                 paint,
+                #[cfg(not(target_arch = "wasm32"))]
+                preset_files: PresetFiles::default(),
                 stage: view::Stage::new(offer.settings, &offer.controls, offer.field.is_some(), app.session.plugin_layer_frames(&grant).ok()),
                 look: LayerLook::from_grant(&offer, &grant),
                 offer,
@@ -1671,6 +1783,124 @@ mod tests {
         open(&mut app);
         enable(&mut app);
         (app, id)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    mod presets {
+        use super::*;
+
+        fn request(app: &mut EffectcraftApp, saving: bool) -> PresetPicker {
+            let Some(Flow::Enabled(on)) = &mut app.plugin_package else { panic!() };
+            // Exercise the picker with a real layer grant and a stand-in RGB binding.
+            if on.look.custom.is_empty() {
+                on.look.custom.extend([0.2, 0.3, 0.4]);
+            }
+            on.preset_files.request(saving, &on.offer.status, &on.offer.controls, &on.look.custom).unwrap()
+        }
+
+        #[test]
+        fn native_answers_only_start_review_and_reset_discards_it() {
+            for saving in [false, true] {
+                let (mut app, _) = enabled_beacon();
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("settings.json");
+                if !saving {
+                    std::fs::write(&path, "invalid until read").unwrap();
+                }
+                let reply = path.display().to_string();
+                app.hooks.file_dialog_async = Some(Box::new(move |dialog, done| {
+                    if saving {
+                        assert_eq!(dialog, FileDialog::Save { default: "preset.json".into(), ext: "json".into(), project: false });
+                    } else {
+                        assert_eq!(dialog, FileDialog::Open { exts: vec!["json".into()], many: false });
+                    }
+                    done(Ok(vec![reply.clone()]));
+                }));
+                let picker = request(&mut app, saving);
+                let Some(Flow::Enabled(on)) = &app.plugin_package else { panic!() };
+                let draft = on.look.custom.clone();
+                dispatch(&mut app, Some(Act::ChoosePreset(picker)));
+                app.run_dialog_answers();
+                let Some(Flow::Enabled(on)) = &mut app.plugin_package else { panic!() };
+                assert_eq!(on.look.custom, draft);
+                assert_eq!(on.preset_files.display(&on.offer.status, &draft).1, Some(path.as_path()));
+                dispatch(&mut app, Some(Act::Reset));
+                assert!(matches!(&app.plugin_package, Some(Flow::Enabled(on)) if !on.preset_files.pending()));
+                assert_eq!(path.exists(), !saving);
+            }
+        }
+
+        #[test]
+        fn automation_cannot_open_a_picker_and_cancel_only_retires_the_preset() {
+            let (mut app, _) = enabled_beacon();
+            let picker = request(&mut app, true);
+            app.hooks.file_dialog_async = Some(Box::new(|_, done| done(Err("late failure".into()))));
+            for synthetic in [true, false] {
+                app.synthetic_in_flight = synthetic;
+                app.agent_in_flight = !synthetic;
+                dispatch(&mut app, Some(Act::ChoosePreset(picker.clone())));
+                assert!(!app.file_dialogs.any());
+            }
+            app.agent_in_flight = false;
+            dispatch(&mut app, Some(Act::ChoosePreset(picker.clone())));
+            assert!(app.file_dialogs.any());
+            dispatch(&mut app, Some(Act::Cancel));
+            assert!(!picker.live());
+            app.run_dialog_answers();
+            let Some(Flow::Enabled(on)) = &app.plugin_package else { panic!() };
+            app.session.plugin_layer_check(&on.grant).unwrap();
+            assert!(!on.preset_files.pending());
+            assert!(on.preset_files.message().is_none());
+
+            let next = request(&mut app, false);
+            dispatch(&mut app, Some(Act::ChoosePreset(next.clone())));
+            app.session.execute("file.closeProject", json!({})).unwrap();
+            app.session.plugin_review_import_bundled_beacon().unwrap();
+            app.run_dialog_answers();
+            assert!(!next.live());
+            assert!(app.dialog.is_none() && app.plugin_package.is_none());
+            assert!(app.session.plugin_review_status().is_some());
+        }
+
+        #[test]
+        fn closing_the_workspace_revokes_the_picker_even_if_reopened_before_the_answer() {
+            let (mut app, _) = enabled_beacon();
+            app.hooks.file_dialog_async = Some(Box::new(|_, done| done(Ok(vec!["late.json".into()]))));
+            let picker = request(&mut app, true);
+            dispatch(&mut app, Some(Act::ChoosePreset(picker.clone())));
+            app.close_panel(WORKSPACE);
+            assert!(!picker.live());
+            app.show_panel(WORKSPACE);
+            app.run_dialog_answers();
+            assert!(app.plugin_package.is_none() && app.dialog.is_none());
+        }
+
+        #[test]
+        fn retry_keeps_ownership_but_rejects_the_old_answer_and_changed_selection() {
+            let (mut app, _) = enabled_beacon();
+            app.hooks.file_dialog_async = Some(Box::new(|_, _| {}));
+            let picker = request(&mut app, false);
+            dispatch(&mut app, Some(Act::ChoosePreset(picker.clone())));
+            let serial = |app: &EffectcraftApp| match &app.plugin_package {
+                Some(Flow::Picking(id, Picker::Preset(..))) => *id,
+                _ => panic!(),
+            };
+            let first = serial(&app);
+            dispatch(&mut app, Some(Act::RetryPreset));
+            assert_eq!(serial(&app), first);
+            assert!(app.file_dialogs.up(false, 0.0));
+            assert!(!app.file_dialogs.up(true, 0.1));
+            dispatch(&mut app, Some(Act::RetryPreset));
+            let second = serial(&app);
+            assert_ne!(first, second);
+            answered(&mut app, Some(first), Err("expired".into()));
+            assert_eq!(serial(&app), second);
+            assert!(picker.live());
+            app.session.state.selected_layers.clear();
+            answered(&mut app, Some(second), Ok(vec!["stale.json".into()]));
+            assert!(!picker.live());
+            assert!(matches!(app.plugin_package, Some(Flow::Stale(_))));
+        }
     }
 
     #[test]
