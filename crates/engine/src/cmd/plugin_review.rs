@@ -539,6 +539,10 @@ type FrameEdit =
 const REVIEW_ONLY: &str = "Review only: the package is not installed or enabled, and nothing in it runs.";
 
 impl Session {
+    fn review_footage(&self) -> Arc<dyn FootageSource> {
+        self.footage.without_prefetch().unwrap_or_else(|| self.footage.clone())
+    }
+
     /// Review a package's bytes. Every attempt replaces the previous review, even when the new
     /// package is invalid.
     pub fn plugin_review_import(&mut self, bytes: &[u8]) -> std::result::Result<Status, String> {
@@ -736,7 +740,8 @@ impl Session {
         if let Some(bound) = target.camera
             && !(settled && grant.camera_matched.load(std::sync::atomic::Ordering::Acquire))
         {
-            let frame = camera::sample(&self.project, target.comp, target.time, self.expr.as_deref(), self.footage.as_ref()).inspect_err(|_| grant.cancel())?;
+            let frame = camera::sample(&self.project, target.comp, target.time, self.expr.as_deref(), self.review_footage().as_ref())
+                .inspect_err(|_| grant.cancel())?;
             if frame != bound {
                 grant.cancel();
                 return Err("The active camera changed. Review the current camera again.".into());
@@ -765,10 +770,11 @@ impl Session {
         if offer.target.as_ref().map_err(Clone::clone)? != &target {
             return Err("The layer or frame changed. Review the current target again.".into());
         }
+        let footage = self.review_footage();
         let inner = self.plugin_review.enable_with(&offer.package, || {
             if camera {
                 let reviewed = offer.camera().ok_or("Only Formation packages can be placed against the camera.")??;
-                let frame = camera::sample(&self.project, target.comp, target.time, self.expr.as_deref(), self.footage.as_ref())?;
+                let frame = camera::sample(&self.project, target.comp, target.time, self.expr.as_deref(), footage.as_ref())?;
                 if reviewed.camera != frame.camera {
                     return Err("The active camera changed. Review the current camera again.".into());
                 }
@@ -800,7 +806,7 @@ impl Session {
         look.camera.validate()?;
         let frames = if look.camera.follow && look.preview_pose.is_none() {
             let bounds = FrameSpan::motion_bounds(target)?;
-            camera::follow(target, bound, bounds, self.expr.as_deref(), self.footage.as_ref(), &|| false)?
+            camera::follow(target, bound, bounds, self.expr.as_deref(), self.review_footage().as_ref(), &|| false)?
         } else {
             vec![bound]
         };
@@ -938,6 +944,7 @@ impl Session {
             if stopped() {
                 return Err("Preview cancelled.".into());
             }
+            let footage = footage.without_prefetch().unwrap_or(footage);
             let input = CancellableFootage { inner: footage.as_ref(), cancel: cancel.clone() };
             let (edited, (light, proposed, report)) = match edit {
                 Some(edit) => {

@@ -40,7 +40,7 @@ fn preview(s: &Session, scene: &Scene) -> Result<(Permission, Preview), String> 
     let p = s.enable_scene(scene)?;
     let ticket = p.grant.begin(&s.plugin_review, &scene.target)?;
     let (project, frames, summary) = stage(scene, scene.cue.as_ref().unwrap(), &BeatOptions::default(), &|| ticket.is_cancelled())?;
-    Ok((p, Preview { ticket, project, frames, summary, images: vec![], output: None }))
+    Ok((p, Preview { filter_files: Default::default(), ticket, project, frames, summary, images: vec![], output: None }))
 }
 
 #[test]

@@ -3,6 +3,7 @@ mod cues;
 mod delivery;
 mod duplicate;
 mod filter;
+pub use filter::FilterApply;
 mod flow;
 mod guides;
 pub use cues::{BeatEdit, BeatOptions, BeatSpeed, CueKind, VerifiedCue};
@@ -142,6 +143,7 @@ pub struct Frame {
 }
 
 pub struct Preview {
+    filter_files: effectcraft_render::reads::ReadFiles,
     ticket: Ticket,
     output: Option<Vec<u8>>,
     images: Vec<wipe::Image>,
@@ -432,27 +434,27 @@ impl Session {
                 move |stop| {
                     let request = cancel.for_request(stop.clone())?;
                     let stopped = || request.is_cancelled() || ticket.is_cancelled();
-                    let wipe::Staged { project, frames, images, summary } = job(stop, &stopped)?;
+                    let (wipe::Staged { project, frames, images, summary }, filter_files) = job(stop, &stopped)?;
                     if stopped() {
                         return Err("Filter preview cancelled.".into());
                     }
-                    Ok(Preview { ticket, project, frames, images, summary, output: None })
+                    Ok(Preview { filter_files, ticket, project, frames, images, summary, output: None })
                 },
                 wake,
             );
         }
         let scene = p.scene.clone();
         let change_blur = p.change_blur;
-        let movie = p.movie.map(|stamp| (stamp, self.footage.clone(), p.grant.cancellation()));
+        let movie = p.movie;
         let wipe_files = p.wipe_files.clone();
-        let footage = self.footage.clone();
+        let footage = self.review_footage();
         let cancellation = p.grant.cancellation();
         PreviewTask::start_interruptible(
             move |stop| {
                 let stopped = || ticket.is_cancelled() || stop.load(std::sync::atomic::Ordering::Acquire);
                 let mut images = Vec::new();
                 let (project, frames, summary, output) = if let Command::Flow(settings) = &scene.offer.tool.command {
-                    let (stamp, footage, cancellation) = movie.ok_or("Missing approved movie.")?;
+                    let stamp = movie.ok_or("Missing approved movie.")?;
                     let _request = cancellation.for_request(stop.clone())?;
                     let reader = effectcraft_render::CancellableFootage { inner: footage.as_ref(), cancel: stop.clone() };
                     let staged = flow::stage(&scene.target, *settings, stamp, &reader, &stopped)?;
@@ -487,13 +489,16 @@ impl Session {
                 if stopped() {
                     return Err("Cancelled.".into());
                 }
-                Ok(Preview { ticket, project, frames, summary, output, images })
+                Ok(Preview { filter_files: Default::default(), ticket, project, frames, summary, output, images })
             },
             wake,
         )
     }
 
     pub fn apply_scene(&mut self, p: Permission, preview: Preview) -> Result<(), String> {
+        if preview.needs_filter_check() {
+            return Err("Check filter sources before applying.".into());
+        }
         if p.wipe_files.is_some() {
             return Err("Verify both wipe inputs before applying.".into());
         }

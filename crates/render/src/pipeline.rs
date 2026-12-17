@@ -1783,6 +1783,16 @@ impl<'a> Renderer<'a> {
         Renderer { whole_raster: true, ..*self }.whole_layer_input(ctx, layer, effects)
     }
 
+    pub fn layer_input_checked(&self, ctx: &EvalCtx, layer: &Layer, effects: usize) -> Result<Arc<Buf>, &'static str> {
+        let local = std::sync::OnceLock::new();
+        let report = self.effect_refusal.unwrap_or(&local);
+        let buf = Renderer { effect_refusal: Some(report), source_refusal: Some(report), cache: None, accel: None, ..*self }.layer_input(ctx, layer, effects);
+        match report.get() {
+            Some(reason) => Err(*reason),
+            None => buf.ok_or("Could not read the selected layer frame."),
+        }
+    }
+
     pub fn owned_effect_input(&self, ctx: &EvalCtx, layer: &Layer) -> Option<Buf> {
         let mut source = Renderer { whole_raster: true, ..*self };
         if self.movie_export

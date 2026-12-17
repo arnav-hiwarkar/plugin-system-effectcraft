@@ -174,7 +174,7 @@ impl Session {
         }
         let grant = self.plugin_review.enable_tool(&scene.offer, destination.clone())?;
         let ticket = grant.begin(&self.plugin_review, &destination)?;
-        let footage = self.footage.clone();
+        let footage = self.review_footage();
         let expr = self.expr.clone();
         let opts = self.render_opts(RenderOpts { scale: 1., backend: Backend::Cpu, ..Default::default() });
         PreviewTask::start_interruptible(

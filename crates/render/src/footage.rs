@@ -18,6 +18,10 @@ pub enum FloatCurve {
 
 /// Supplies decoded footage frames (implemented by the media layer).
 pub trait FootageSource: Send + Sync {
+    fn without_prefetch(&self) -> Option<Arc<dyn FootageSource>> {
+        None
+    }
+
     /// The frame of `item` at source time `t`, straight from the file (any size).
     fn frame(&self, item: ItemId, footage: &Footage, t: Tick) -> Option<Arc<Image>>;
     /// [`FootageSource::frame`] for a render that shows it at `width` × `height`, at most half its

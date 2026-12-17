@@ -736,6 +736,7 @@ impl AuxFootage {
 ///   to each.
 #[derive(Clone)]
 pub struct MediaPool {
+    playback: bool,
     inner: Arc<Inner>,
 }
 
@@ -833,6 +834,7 @@ impl MediaPool {
 
     fn unregistered(bytes: usize) -> Self {
         Self {
+            playback: true,
             inner: Arc::new(Inner {
                 sources: Mutex::default(),
                 files: Mutex::default(),
@@ -966,7 +968,7 @@ impl MediaPool {
 
     /// Decode (or fetch from cache) the frame of `footage` at source time `t`.
     pub fn frame_at(&self, footage: &Footage, t: Tick) -> Result<Arc<Image>> {
-        Inner::frame_at(&self.inner, footage, t, true, None, FloatCurve::Srgb)
+        Inner::frame_at(&self.inner, footage, t, self.playback, None, FloatCurve::Srgb)
     }
 
     /// [`FootageSource::frame8`]: `None` (the renderer then asks for the float frame) for
@@ -979,7 +981,7 @@ impl MediaPool {
         if lock(&self.inner.cache).wide.contains(footage.path.as_str()) {
             return None;
         }
-        match Inner::frame_px(&self.inner, footage, t, true, size, float, true, None, None) {
+        match Inner::frame_px(&self.inner, footage, t, self.playback, size, float, true, None, None) {
             Ok(Pixels::Q8(f)) => Some(f),
             _ => None,
         }
@@ -990,7 +992,7 @@ impl MediaPool {
         if footage.missing {
             return None;
         }
-        match Inner::frame_at(&self.inner, footage, t, true, size, float) {
+        match Inner::frame_at(&self.inner, footage, t, self.playback, size, float) {
             Ok(img) => Some(img),
             // nobody wants the frame any more (`cancellable`): not an error
             Err(MediaError::Cancelled) => None,
@@ -1960,6 +1962,10 @@ impl MediaPool {
 }
 
 impl FootageSource for MediaPool {
+    fn without_prefetch(&self) -> Option<Arc<dyn FootageSource>> {
+        Some(Arc::new(Self { inner: self.inner.clone(), playback: false }))
+    }
+
     fn set_conform_folder(&self, folder: Option<std::path::PathBuf>) {
         MediaPool::set_conform_folder(self, folder);
     }
@@ -2011,7 +2017,7 @@ impl FootageSource for MediaPool {
         if footage.missing {
             return None;
         }
-        Inner::frame_at_rows(&self.inner, footage, t, true, size, float, Some(rows)).ok()
+        Inner::frame_at_rows(&self.inner, footage, t, self.playback, size, float, Some(rows)).ok()
     }
     /// Only an OpenEXR frame whose channels no effect reads is read by rows (others whole, see
     /// [`Inner::frame_at_rows`]).
@@ -2173,6 +2179,33 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_reads_leave_playback_position_and_read_ahead_alone() {
+        let pool = MediaPool::new();
+        let review = pool.without_prefetch().unwrap();
+        let rate = FrameRate::FPS_30;
+        let f = Footage {
+            path: "/review.mov".into(),
+            kind: FootageKind::Video,
+            frame_rate: rate,
+            duration: rate.tick_of(10),
+            has_video: true,
+            ..Default::default()
+        };
+        pool.add_bytes(&f.path, Arc::from([0u8; 8]));
+        let item = ItemId(1);
+        let _ = pool.frame(item, &f, Tick::ZERO);
+        let before = lock(&pool.inner.cache).last.clone();
+        assert!(!before.is_empty());
+        let _ = review.frame(item, &f, rate.tick_of(1));
+        let _ = review.frame8(item, &f, rate.tick_of(2), None, FloatCurve::Srgb);
+        let _ = review.frame_rows(item, &f, rate.tick_of(3), None, FloatCurve::Srgb, (0, 1));
+        assert_eq!(pool.stats().prefetched, 0);
+        assert_eq!(lock(&pool.inner.cache).last, before);
+        let _ = pool.frame(item, &f, rate.tick_of(4));
+        assert_ne!(lock(&pool.inner.cache).last, before);
+    }
 
     /// #2042: a read queued before its file was forgotten (as a read-ahead of a closed project's
     /// movie is, by the read of the frame before) decodes nothing and keeps nothing; a read asked

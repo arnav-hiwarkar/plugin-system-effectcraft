@@ -1,11 +1,17 @@
 //! Preview the proposed effect on one real layer, in the same CPU stack used on reopen.
-use super::{Frame, ItemKind, LayerSource, LayerTarget, Session, Tick, Value, wipe};
+use super::{Frame, ItemKind, LayerSource, LayerTarget, Permission, Preview, PreviewTask, Session, Tick, Value, wipe};
 use craft_plugin_review::field::filters::Filter;
 use effectcraft_color::ColorSpace;
 use effectcraft_effects::reviewed_filter::{ID, admit};
 use effectcraft_project::{FootageKind, build::Ids};
-use effectcraft_render::{Backend, CancellableFootage, RenderOpts, Renderer};
-use std::sync::{Arc, OnceLock, atomic::AtomicBool};
+use effectcraft_render::{
+    Backend, CancellableFootage, RenderOpts, Renderer,
+    reads::{FileStamp, ReadFiles, ReadLog},
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 pub(super) fn label(filter: Filter) -> &'static str {
     match filter {
@@ -81,8 +87,8 @@ pub(super) fn job(
     session: &Session,
     t: LayerTarget,
     filter: Filter,
-) -> impl FnOnce(Arc<AtomicBool>, &dyn Fn() -> bool) -> Result<wipe::Staged, String> + Send + 'static + use<> {
-    let footage = session.footage.clone();
+) -> impl FnOnce(Arc<AtomicBool>, &dyn Fn() -> bool) -> Result<(wipe::Staged, ReadFiles), String> + Send + 'static + use<> {
+    let footage = session.review_footage();
     let expr = session.expr.clone();
     let opts = session.render_opts(RenderOpts { scale: 1., backend: Backend::Cpu, ..Default::default() });
     move |cancel, stopped| {
@@ -102,17 +108,23 @@ pub(super) fn job(
         let count = fx.groups().count();
         check()?;
         let input = CancellableFootage { inner: footage.as_ref(), cancel };
-        let refusal = OnceLock::new();
+        let log = ReadLog::new();
         let mut renderer = Renderer::new(&project, &input, opts);
         renderer.expr = expr.as_deref();
-        renderer.effect_refusal = Some(&refusal);
+        renderer.reads = Some(&log);
         let ctx = renderer.eval_ctx(t.comp, t.time).ok_or("Missing composition.")?;
         let layer = ctx.comp.layer(t.layer).ok_or("Missing layer.")?;
-        let buf = renderer.layer_input(&ctx, layer, count).ok_or("Could not read the selected layer frame.")?;
+        let buf = renderer.layer_input_checked(&ctx, layer, count)?;
         check()?;
-        if let Some(reason) = refusal.get() {
-            return Err((*reason).into());
+        let files = log.files();
+        if let LayerSource::Footage { item } = layer.source {
+            let Some(ItemKind::Footage(file)) = project.item(item).map(|i| &i.kind) else { return Err(CHANGED.into()) };
+            let embedded = layer.flow.as_ref().and_then(|b| b.frame(item, file, ctx.source_time(layer))).is_some();
+            if !embedded && (files.is_empty() || (file.kind != FootageKind::Sequence && files.get(&file.path).is_none())) {
+                return Err(CHANGED.into());
+            }
         }
+        verify(&files, stopped)?;
         let img = &buf.img;
         let (w, h) = (img.width as usize, img.height as usize);
         if buf.scale != 1. || filter.cost(w, h)?.pixels != img.data.len() {
@@ -144,12 +156,86 @@ pub(super) fn job(
             Frame {
                 seconds: t.time.seconds(), particles: vec![], lines: vec![], detail: format!("{name} · {w} × {h} · layer before styles and compositing")
             };
-        Ok(wipe::Staged {
-            project,
-            frames: vec![frame],
-            images: vec![wipe::Image { size, rgba }],
-            summary: "Full-resolution CPU filter · sRGB thumbnail with alpha · edit Strength in Effect Controls after applying".into(),
-        })
+        Ok((
+            wipe::Staged {
+                project,
+                frames: vec![frame],
+                images: vec![wipe::Image { size, rgba }],
+                summary: "Full-resolution CPU filter · sRGB thumbnail with alpha · edit Strength in Effect Controls after applying".into(),
+            },
+            files,
+        ))
+    }
+}
+
+const CHANGED: &str = "Filter source changed or unavailable. Reload footage and review again.";
+
+fn verify(files: &ReadFiles, stopped: &dyn Fn() -> bool) -> Result<(), String> {
+    if !files.is_complete() {
+        return Err(CHANGED.into());
+    }
+    for file in files.files() {
+        if stopped() {
+            return Err("Filter preview cancelled.".into());
+        }
+        if !matches!(file.stamp, FileStamp::Native { modified: Some(_), .. }) || FileStamp::native(&file.path) != Some(file.stamp) {
+            return Err(CHANGED.into());
+        }
+    }
+    Ok(())
+}
+
+impl Preview {
+    pub fn needs_filter_check(&self) -> bool {
+        !self.filter_files.is_empty() || !self.filter_files.is_complete()
+    }
+}
+
+pub struct FilterApply {
+    permission: Option<Permission>,
+    task: PreviewTask<Preview>,
+}
+
+impl Drop for FilterApply {
+    fn drop(&mut self) {
+        if let Some(p) = &self.permission {
+            p.cancel();
+        }
+    }
+}
+
+impl FilterApply {
+    pub fn poll(&mut self, session: &mut Session) -> Option<Result<(), String>> {
+        let p = self.permission.as_ref()?;
+        if let Err(e) = session.check_scene(&p.scene, Some(p)) {
+            p.cancel();
+            return Some(Err(e));
+        }
+        let result = self.task.poll()?;
+        Some(result.and_then(|preview| session.commit_scene(self.permission.take().ok_or("Enable first.")?, preview)))
+    }
+}
+
+impl Session {
+    pub fn apply_filter(&self, p: Permission, preview: Preview, wake: impl FnOnce() + Send + 'static) -> Result<FilterApply, String> {
+        if self.command_gate.is_some() || !matches!(p.scene.offer.tool.command, super::Command::Filter(_)) || !preview.needs_filter_check() {
+            return Err("Review the filter in the desktop dialog.".into());
+        }
+        self.check_scene(&p.scene, Some(&p))?;
+        let cancel = p.grant.cancellation();
+        let task = PreviewTask::start_interruptible(
+            move |stop| {
+                let request = cancel.for_request(stop.clone())?;
+                let stopped = || request.is_cancelled() || preview.ticket.is_cancelled() || stop.load(Ordering::Acquire);
+                verify(&preview.filter_files, &stopped)?;
+                if stopped() {
+                    return Err("Filter preview cancelled.".into());
+                }
+                Ok(preview)
+            },
+            wake,
+        )?;
+        Ok(FilterApply { permission: Some(p), task })
     }
 }
 

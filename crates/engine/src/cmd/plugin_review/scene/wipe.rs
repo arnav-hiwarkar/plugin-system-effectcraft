@@ -51,7 +51,8 @@ pub(super) fn plain_solid<'a>(t: &'a LayerTarget, comp: &Comp, l: &Layer, opacit
 }
 
 fn plain_layer(comp: &Comp, l: &Layer, opacity: f64, audio: bool) -> Result<(), String> {
-    if l.switches != Switches::default()
+    if l.flow.is_some()
+        || l.switches != Switches::default()
         || l.blend_mode != BlendMode::Normal
         || l.preserve_transparency
         || l.track_matte.is_some()

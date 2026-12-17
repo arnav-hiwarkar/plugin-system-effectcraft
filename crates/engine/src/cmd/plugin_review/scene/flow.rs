@@ -4,8 +4,11 @@ use super::{Frame, ItemKind, LayerSource, LayerTarget, Tick, wipe};
 use craft_plugin_review::field::flow::{Flow, Pixel};
 use effectcraft_color::{ColorSpace, linear_to_srgb, srgb_to_linear};
 use effectcraft_project::{FieldOrder, FlowBake, Footage, FootageKind, FrameBlend, ItemId, VIDEO_EXTENSIONS};
-use effectcraft_render::FootageSource;
-use std::{path::Path, sync::Arc, time::SystemTime};
+use effectcraft_render::{
+    FootageSource,
+    reads::{FileStamp, ReadLog},
+};
+use std::{path::Path, sync::Arc};
 
 struct Shot<'a> {
     item: ItemId,
@@ -130,7 +133,7 @@ pub(super) fn describe(t: &LayerTarget, settings: Flow) -> Result<String, String
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct Stamp(u64, SystemTime);
+pub(super) struct Stamp(FileStamp);
 
 pub(super) fn stamp(t: &LayerTarget, settings: Flow) -> Result<Stamp, String> {
     let s = shot(t, settings)?;
@@ -138,7 +141,10 @@ pub(super) fn stamp(t: &LayerTarget, settings: Flow) -> Result<Stamp, String> {
     if !meta.is_file() || meta.len() == 0 {
         return Err("Choose a nonempty movie file.".into());
     }
-    Ok(Stamp(meta.len(), meta.modified().map_err(|_| "Cannot verify movie modification time.")?))
+    match FileStamp::of_metadata(&meta) {
+        stamp @ FileStamp::Native { modified: Some(_), .. } => Ok(Stamp(stamp)),
+        _ => Err("Cannot verify movie modification time.".into()),
+    }
 }
 
 impl Stamp {
@@ -150,12 +156,22 @@ impl Stamp {
     }
 }
 
-fn read(reader: &dyn FootageSource, s: &Shot<'_>, at: Tick, stop: &dyn Fn() -> bool) -> Result<Vec<Pixel>, String> {
+fn read(reader: &dyn FootageSource, s: &Shot<'_>, stamp: Stamp, at: Tick, stop: &dyn Fn() -> bool) -> Result<Vec<Pixel>, String> {
     if stop() {
         return Err("Cancelled.".into());
     }
     let f = s.movie;
-    let image = reader.frame(s.item, f, at).ok_or("Cannot decode movie frame.")?;
+    let log = ReadLog::new();
+    let mut image = None;
+    reader.recording(&log, &mut || image = reader.frame(s.item, f, at));
+    if stop() {
+        return Err("Cancelled.".into());
+    }
+    let reads = log.into_files();
+    if !reads.is_complete() || reads.len() != 1 || reads.get(&f.path) != Some(stamp.0) || FileStamp::native(&f.path) != Some(stamp.0) {
+        return Err("Movie changed or unreadable. Review again.".into());
+    }
+    let image = image.ok_or("Cannot decode movie frame.")?;
     if (image.width, image.height) != (f.width, f.height) || image.data.len() != f.width as usize * f.height as usize {
         return Err("Movie frame dimensions changed.".into());
     }
@@ -181,6 +197,9 @@ fn read(reader: &dyn FootageSource, s: &Shot<'_>, at: Tick, stop: &dyn Fn() -> b
 }
 
 pub(super) fn stage(t: &LayerTarget, settings: Flow, stamp: Stamp, reader: &dyn FootageSource, stop: &dyn Fn() -> bool) -> Result<wipe::Staged, String> {
+    if stop() {
+        return Err("Cancelled.".into());
+    }
     stamp.verify(t, settings)?;
     let s = shot(t, settings)?;
     let f = s.movie;
@@ -192,9 +211,13 @@ pub(super) fn stage(t: &LayerTarget, settings: Flow, stamp: Stamp, reader: &dyn 
     let mut images = vec![];
     let mut frames = vec![];
     let first = f.frame_rate.frame_at(s.times[0].1);
-    let mut current = read(reader, &s, s.times[0].1, stop)?;
+    if stop() {
+        return Err("Cancelled.".into());
+    }
+    reader.forget(&f.path);
+    let mut current = read(reader, &s, stamp, s.times[0].1, stop)?;
     for pair in s.times.windows(2) {
-        let next = read(reader, &s, pair[1].1, stop)?;
+        let next = read(reader, &s, stamp, pair[1].1, stop)?;
         let field = plan.estimate(&current, &next, stop)?;
         if field.is_cut() {
             return Err("Possible cut detected. Shorten the range to one shot.".into());

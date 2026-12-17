@@ -31,7 +31,7 @@ fn proposal(s: &Session) -> (Permission, Preview) {
     let p = s.enable_scene(&scene).unwrap();
     let ticket = p.grant.begin(&s.plugin_review, &scene.target).unwrap();
     let Staged { project, frames, images, summary } = stage(&scene.target, w, &|| ticket.is_cancelled()).unwrap();
-    (p, Preview { ticket, project, frames, images, summary, output: None })
+    (p, Preview { filter_files: Default::default(), ticket, project, frames, images, summary, output: None })
 }
 
 #[test]
@@ -343,4 +343,22 @@ fn interrupted_file_scan_discards_the_private_project() {
     assert!(result.is_err());
     assert!(checks.get() > 30);
     assert!(Arc::ptr_eq(&before, &s.project));
+}
+
+#[test]
+fn either_embedded_input_disqualifies_the_wipe() {
+    for index in 0..2 {
+        let (mut s, _dir, _) = stills();
+        assert!(s.scene_offer().is_ok());
+        let cid = s.active_comp_id().unwrap();
+        let project = Arc::make_mut(&mut s.project);
+        let item = project.comp(cid).unwrap().layers[index].source.item().unwrap();
+        let rate = project.comp(cid).unwrap().frame_rate;
+        let ItemKind::Footage(file) = &mut project.item_mut(item).unwrap().kind else { panic!() };
+        file.frame_rate = rate;
+        let first = if index == 0 { 4 } else { 6 };
+        let bake = effectcraft_project::FlowBake::new(item, [288, 162], rate, first, vec![0; 288 * 162 * 4]).unwrap();
+        project.comp_mut(cid).unwrap().layers[index].flow = Some(Arc::new(bake));
+        assert!(s.scene_offer().is_err());
+    }
 }

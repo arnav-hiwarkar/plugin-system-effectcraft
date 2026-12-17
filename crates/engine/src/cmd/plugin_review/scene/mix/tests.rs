@@ -44,7 +44,7 @@ fn proposal(s: &Session) -> (Permission, Preview) {
     let p = s.enable_scene(&scene).unwrap();
     let ticket = p.grant.begin(&s.plugin_review, &scene.target).unwrap();
     let wipe::Staged { project, frames, images, summary } = stage(&scene.target, mix, &|| ticket.is_cancelled()).unwrap();
-    (p, Preview { ticket, project, frames, images, summary, output: None })
+    (p, Preview { filter_files: Default::default(), ticket, project, frames, images, summary, output: None })
 }
 
 #[test]

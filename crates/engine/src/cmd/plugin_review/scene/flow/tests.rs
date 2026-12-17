@@ -8,6 +8,35 @@ use craft_plugin_review::{
 use effectcraft_project::{BitDepth, Marker};
 use effectcraft_raster::Image;
 
+struct Recorded {
+    inner: Arc<dyn FootageSource>,
+    path: String,
+    forgotten: std::sync::atomic::AtomicBool,
+    reads: std::sync::atomic::AtomicUsize,
+    stale: Option<usize>,
+}
+
+impl FootageSource for Recorded {
+    fn forget(&self, path: &str) {
+        assert_eq!(path, self.path);
+        self.inner.forget(path);
+        self.forgotten.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    fn frame(&self, item: ItemId, file: &Footage, time: Tick) -> Option<Arc<Image>> {
+        assert!(self.forgotten.load(std::sync::atomic::Ordering::Acquire));
+        self.inner.frame(item, file, time)
+    }
+
+    fn recording(&self, log: &ReadLog, f: &mut dyn FnMut()) {
+        let n = self.reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        f();
+        let current = FileStamp::native(&self.path).unwrap();
+        let stamp = if self.stale == Some(n) { FileStamp::Native { len: 123, modified: Some(1) } } else { current };
+        log.note(effectcraft_render::reads::ReadFile::new(self.path.as_str(), stamp));
+    }
+}
+
 fn fixture(settings: Flow, make: impl Fn(u32) -> Image + Send + Sync + 'static) -> (Session, tempfile::TempDir) {
     let (mut s, clip, _) = setup(make);
     let dir = tempfile::tempdir().unwrap();
@@ -24,6 +53,7 @@ fn fixture(settings: Flow, make: impl Fn(u32) -> Image + Send + Sync + 'static) 
     let item = c.layers[0].source.item().unwrap();
     let ItemKind::Footage(f) = &mut p.item_mut(item).unwrap().kind else { panic!() };
     f.path = path.to_str().unwrap().into();
+    s.footage = Arc::new(Recorded { inner: s.footage.clone(), path: f.path.clone(), forgotten: Default::default(), reads: Default::default(), stale: None });
     let tool =
         Tool { schema: "craft.tool.1".into(), id: "studio.example.flow".into(), title: "Motion".into(), version: [1, 0, 0], command: Command::Flow(settings) };
     s.plugin_review_import(&tool.pack().unwrap()).unwrap();
@@ -36,7 +66,7 @@ fn proposal(s: &Session) -> Result<(Permission, Preview), String> {
     let p = s.enable_scene(&scene)?;
     let ticket = p.grant.begin(&s.plugin_review, &scene.target)?;
     let wipe::Staged { project, frames, images, summary } = stage(&scene.target, settings, p.movie.unwrap(), s.footage.as_ref(), &|| ticket.is_cancelled())?;
-    Ok((p, Preview { ticket, project, frames, images, summary, output: None }))
+    Ok((p, Preview { filter_files: Default::default(), ticket, project, frames, images, summary, output: None }))
 }
 
 fn sample(n: u32) -> Image {
@@ -138,4 +168,16 @@ fn interrupted_preview_and_stale_selection_leave_no_bake() {
     s.state.selected_layers.clear();
     assert!(s.apply_scene(p, v).is_err());
     assert!(Arc::ptr_eq(&s.project, &before));
+}
+
+#[test]
+fn evicts_cached_movie_and_checks_even_the_final_handle() {
+    let (s, _dir) = fixture(Flow::default(), sample);
+    let scene = s.scene_offer().unwrap();
+    let p = s.enable_scene(&scene).unwrap();
+    let path = shot(&scene.target, Flow::default()).unwrap().movie.path.clone();
+    let reader = Recorded { inner: s.footage.clone(), path, forgotten: Default::default(), reads: Default::default(), stale: Some(2) };
+    let error = stage(&scene.target, Flow::default(), p.movie.unwrap(), &reader, &|| false).err().unwrap();
+    assert!(error.contains("Movie changed"));
+    assert_eq!(reader.reads.load(std::sync::atomic::Ordering::Relaxed), 3);
 }

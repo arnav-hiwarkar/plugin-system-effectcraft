@@ -3,7 +3,7 @@ mod picture;
 use super::{Act, EffectcraftApp, blocked, tr};
 use effectcraft_engine::commands::plugin_review::{
     PreviewTask,
-    scene::{Permission, Preview, Scene, VerifiedCue, VerifiedWipe},
+    scene::{FilterApply, Permission, Preview, Scene, VerifiedCue, VerifiedWipe},
 };
 
 pub(crate) struct Dialog {
@@ -16,6 +16,8 @@ pub(crate) struct Dialog {
     verifying: Option<PreviewTask<VerifiedCue>>,
     verified: Option<VerifiedCue>,
     approving: Option<PreviewTask<()>>,
+    checking_filter: Option<FilterApply>,
+    filter_applied: bool,
     checking_wipe: Option<PreviewTask<VerifiedWipe>>,
     verified_wipe: Option<VerifiedWipe>,
     pending: Option<PreviewTask<Preview>>,
@@ -46,6 +48,8 @@ impl Dialog {
             verifying: None,
             verified: None,
             approving: None,
+            checking_filter: None,
+            filter_applied: false,
             checking_wipe: None,
             verified_wipe: None,
             pending: None,
@@ -69,6 +73,7 @@ impl Dialog {
             self.wipe = None;
             self.pending = None;
             self.approving = None;
+            self.checking_filter = None;
             self.checking_wipe = None;
             self.verified_wipe = None;
             self.reading = None;
@@ -90,9 +95,15 @@ impl Dialog {
             });
         }
         if blocked(app)
-            && (self.verifying.is_some() || self.verified.is_some() || self.approving.is_some() || self.checking_wipe.is_some() || self.verified_wipe.is_some())
+            && (self.checking_filter.is_some()
+                || self.verifying.is_some()
+                || self.verified.is_some()
+                || self.approving.is_some()
+                || self.checking_wipe.is_some()
+                || self.verified_wipe.is_some())
         {
             self.approving = None;
+            self.checking_filter = None;
             self.checking_wipe = None;
             self.verified_wipe = None;
             if let Some(p) = self.permission.take() {
@@ -116,6 +127,25 @@ impl Dialog {
                     }
                     self.scene = Err(e);
                 }
+            }
+        }
+        if let Some(task) = &mut self.checking_filter {
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.checking_filter = None;
+                return None;
+            }
+            let Some(result) = task.poll(&mut app.session) else {
+                ui.label(tr("Checking filter sources…"));
+                return None;
+            };
+            self.checking_filter = None;
+            match result {
+                Ok(()) => {
+                    self.filter_applied = true;
+                    *act = Some(Act::Apply);
+                    return None;
+                }
+                Err(e) => self.scene = Err(e),
             }
         }
         if let Some(task) = &self.checking_wipe {
@@ -320,7 +350,13 @@ impl Dialog {
             let apply = ui.button(tr(scene.apply_label()));
             app.auto.add("dialog.pluginPackage.scene.apply", apply.rect, scene.apply_label());
             if apply.clicked() && !blocked(app) {
-                if self.permission.as_ref()?.wipe_approvals().is_some() {
+                if preview.needs_filter_check() {
+                    let ctx = ui.ctx().clone();
+                    match app.session.apply_filter(self.permission.take()?, self.shown.take()?, move || ctx.request_repaint()) {
+                        Ok(task) => self.checking_filter = Some(task),
+                        Err(e) => self.error = Some(e),
+                    }
+                } else if self.permission.as_ref()?.wipe_approvals().is_some() {
                     let ctx = ui.ctx().clone();
                     match app.session.verify_wipe(self.permission.as_ref()?, self.shown.take()?, move || ctx.request_repaint()) {
                         Ok(task) => self.checking_wipe = Some(task),
@@ -386,6 +422,9 @@ impl Dialog {
     pub(super) fn apply(&mut self, app: &mut EffectcraftApp) -> Result<(), String> {
         if blocked(app) {
             return Err("Apply from the desktop dialog.".into());
+        }
+        if self.filter_applied {
+            return Ok(());
         }
         if let Some(verified) = self.verified_wipe.take() {
             return app.session.apply_verified_wipe(self.permission.take().ok_or("Enable first.")?, verified);

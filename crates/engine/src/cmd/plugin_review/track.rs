@@ -221,7 +221,7 @@ impl Session {
 
     pub fn tracking_step(&self, run: Run, anchor: Option<pin::Centers>, wake: impl FnOnce() + Send + 'static) -> Result<PreviewTask<Run>, String> {
         self.check_tracking_run(&run)?;
-        let footage = self.footage.clone();
+        let footage = self.review_footage();
         PreviewTask::start_interruptible(
             move |stop| {
                 let request = run.grant.cancellation().for_request(stop.clone())?;

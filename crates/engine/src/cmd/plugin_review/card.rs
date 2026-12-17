@@ -195,7 +195,7 @@ impl Session {
         let binding = self.current_card(permission)?;
         let values = permission.grant.propose(&self.plugin_review, &binding, values)?;
         let cancelled = permission.grant.cancellation();
-        let footage = self.footage.clone();
+        let footage = self.review_footage();
         let expr = self.expr.clone();
         let comp = self.active_comp().ok_or("Missing composition.")?;
         let background = comp.background;
