@@ -177,6 +177,8 @@ pub enum Dialog {
 
 /// A non-blocking file dialog's answer for the command that asked (`menus::dialog_answered`).
 pub(crate) struct DialogAnswer {
+    /// Project-bound commands must not consume a path chosen for a retired project.
+    pub project_epoch: Option<u64>,
     pub command: String,
     pub key: &'static str,
     pub params: serde_json::Value,

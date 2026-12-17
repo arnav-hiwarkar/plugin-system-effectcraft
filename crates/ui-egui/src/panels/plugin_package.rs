@@ -269,7 +269,7 @@ fn choose(app: &mut EffectcraftApp, picker: Picker) {
                 extension.map_or(FileDialog::Folder, |ext| FileDialog::Open { exts: vec![ext.into()], many: false })
             },
             Box::new(move |paths| {
-                let _ = tx.send(DialogAnswer { command: CHOOSE.into(), key: "path", params: serde_json::Value::from(serial), paths });
+                let _ = tx.send(DialogAnswer { project_epoch: None, command: CHOOSE.into(), key: "path", params: serde_json::Value::from(serial), paths });
             }),
         );
         return;

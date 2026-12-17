@@ -21,6 +21,7 @@ const CLOSING: &[&str] = &["file.newProject", "file.open", "file.openRecent", "f
 /// The command waiting on the prompt, and whether the user already answered it.
 #[derive(Clone, Debug, Default)]
 pub struct Pending {
+    project_epoch: u64,
     pub command: Option<(String, Value)>,
     /// The next guarded command runs without asking (the user answered Save or Don't Save).
     pub answered: bool,
@@ -32,7 +33,10 @@ pub struct Pending {
 /// Whether `id` needs the prompt first. When it does, the prompt opens holding the command and
 /// the caller must not run it (it runs once the user answers).
 pub fn guard(app: &mut EffectcraftApp, id: &str, params: &Value) -> bool {
-    if !CLOSING.contains(&id) || std::mem::take(&mut app.dialog_state.unsaved.answered) {
+    if !CLOSING.contains(&id) {
+        return false;
+    }
+    if std::mem::take(&mut app.dialog_state.unsaved.answered) && app.dialog_state.unsaved.project_epoch == app.session.script_ui.project_epoch {
         return false;
     }
     ask(app, id, params)
@@ -41,6 +45,9 @@ pub fn guard(app: &mut EffectcraftApp, id: &str, params: &Value) -> bool {
 fn ask(app: &mut EffectcraftApp, id: &str, params: &Value) -> bool {
     if !app.session.is_dirty() {
         return false;
+    }
+    if app.dialog_state.unsaved.project_epoch != app.session.script_ui.project_epoch {
+        app.dialog_state.unsaved = Pending { project_epoch: app.session.script_ui.project_epoch, ..Default::default() };
     }
     app.dialog_state.unsaved.resume_plugin |= app.dialog == Some(Dialog::PluginPackage);
     app.dialog_state.unsaved.command = Some((id.to_string(), params.clone()));
@@ -58,6 +65,10 @@ pub fn close_decision(app: &mut EffectcraftApp) -> craft_ui::shell::embed::Close
         return crate::framework::decide(true);
     }
     if app.session.script_ui.render_host.is_some() {
+        return crate::framework::decide(false);
+    }
+    if app.dialog_state.unsaved.quitting && app.dialog_state.unsaved.project_epoch != app.session.script_ui.project_epoch {
+        app.dialog_state.unsaved = Pending::default();
         return crate::framework::decide(false);
     }
     if app.dialog_state.unsaved.quitting {
@@ -103,6 +114,10 @@ enum Answer {
 }
 
 pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
+    if app.dialog_state.unsaved.project_epoch != app.session.script_ui.project_epoch {
+        cancel(app, ctx);
+        return;
+    }
     if app.dialog_state.unsaved.command.is_none() {
         app.dialog = None;
         return;
@@ -165,7 +180,14 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
 }
 
 fn answer_with(app: &mut EffectcraftApp, ctx: &egui::Context, a: Answer) {
-    app.dialog = None;
+    if app.dialog == Some(Dialog::UnsavedChanges) {
+        app.dialog = None;
+    }
+    if app.dialog_state.unsaved.project_epoch != app.session.script_ui.project_epoch {
+        app.dialog_state.unsaved = Pending::default();
+        super::plugin_package::sync_project(app);
+        return;
+    }
     continue_after_prompt(app, ctx, a);
     super::plugin_package::sync_project(app);
     if std::mem::take(&mut app.dialog_state.unsaved.resume_plugin) && app.dialog.is_none() && !app.dialog_state.unsaved.quitting {
@@ -187,7 +209,7 @@ fn continue_after_prompt(app: &mut EffectcraftApp, ctx: &egui::Context, a: Answe
                 app.ui.status = e;
                 return;
             }
-            if app.session.is_dirty() {
+            if app.session.is_dirty() || app.dialog_state.unsaved.project_epoch != app.session.script_ui.project_epoch {
                 return;
             }
         }
@@ -203,6 +225,7 @@ fn continue_after_prompt(app: &mut EffectcraftApp, ctx: &egui::Context, a: Answe
     if let Err(e) = crate::menus::invoke(app, ctx, &id, params) {
         app.ui.status = e;
     }
+    app.dialog_state.unsaved.answered = false;
     // Leave Home once something opened from it (not when its file dialog was cancelled).
     if (app.session.path.clone(), app.session.revision) != before {
         app.ui.start_screen = false;
@@ -246,6 +269,54 @@ mod tests {
     fn modified(app: &mut EffectcraftApp) {
         app.session.execute("comp.new", json!({"name": "Main", "width": 64, "height": 64})).unwrap();
         assert!(app.session.is_dirty());
+    }
+
+    #[test]
+    fn a_replacement_untitled_project_never_inherits_a_close_answer() {
+        for answer in [Answer::Discard, Answer::Save] {
+            let (mut app, ctx) = app();
+            modified(&mut app);
+            assert!(guard(&mut app, "file.closeProject", &json!({})));
+            app.session.execute("file.newProject", json!({})).unwrap();
+            modified(&mut app);
+            app.hooks.pick_save = Some(Box::new(|_| panic!("stale Save asked for a path")));
+            answer_with(&mut app, &ctx, answer);
+            assert!(app.dialog.is_none() && app.session.is_dirty());
+            assert_eq!(app.session.project.comps().count(), 1);
+            assert!(guard(&mut app, "file.closeProject", &json!({})));
+        }
+    }
+
+    #[test]
+    fn a_queued_quit_cannot_close_a_replacement() {
+        let (mut app, ctx) = app();
+        modified(&mut app);
+        assert!(ask(&mut app, "app.quit", &json!({})));
+        answer_with(&mut app, &ctx, Answer::Discard);
+        assert!(app.dialog_state.unsaved.quitting);
+        app.session.execute("file.newProject", json!({})).unwrap();
+        modified(&mut app);
+        assert!(close_frame(&mut app, &ctx));
+        assert!(!app.dialog_state.unsaved.quitting && app.session.is_dirty());
+        assert!(close_frame(&mut app, &ctx));
+        assert_eq!(app.dialog, Some(Dialog::UnsavedChanges));
+    }
+
+    #[test]
+    fn a_delayed_save_path_cannot_write_the_replacement() {
+        let (mut app, ctx) = app();
+        modified(&mut app);
+        let path = std::env::temp_dir().join(format!("ec-retired-save-{}.ecproj", std::process::id()));
+        assert!(!path.exists());
+        let chosen = path.to_string_lossy().into_owned();
+        app.hooks.file_dialog_async = Some(Box::new(move |_, done| done(Ok(vec![chosen.clone()]))));
+        assert!(ask(&mut app, "app.quit", &json!({})));
+        answer_with(&mut app, &ctx, Answer::Save);
+        app.session.execute("file.newProject", json!({})).unwrap();
+        modified(&mut app);
+        app.run_dialog_answers();
+        assert!(!path.exists());
+        assert!(app.session.path.is_none() && app.session.is_dirty() && !app.dialog_state.unsaved.quitting);
     }
 
     #[test]
@@ -416,8 +487,13 @@ mod tests {
     fn a_dialog_answer_runs_before_the_close_decision() {
         let (mut app, ctx) = app();
         assert!(!app.session.is_dirty());
-        let answer =
-            crate::DialogAnswer { command: "comp.new".into(), key: "name", params: json!({"width": 64, "height": 64}), paths: Ok(vec!["Main".into()]) };
+        let answer = crate::DialogAnswer {
+            project_epoch: None,
+            command: "comp.new".into(),
+            key: "name",
+            params: json!({"width": 64, "height": 64}),
+            paths: Ok(vec!["Main".into()]),
+        };
         app.dialog_answers.0.send(answer).unwrap();
         let mut raw = egui::RawInput::default();
         raw.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);

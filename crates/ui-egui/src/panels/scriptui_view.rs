@@ -614,7 +614,7 @@ pub fn serve_file_dialogs(app: &mut EffectcraftApp) {
         FileDialogKind::Folder => crate::FileDialog::ScriptFolder { prompt: asked.prompt.clone(), start: asked.start.clone() },
     };
     if let Some(spawn) = app.hooks.file_dialog_async.as_ref() {
-        let answer = crate::DialogAnswer { command: FILE_DIALOG_COMMAND.to_string(), key: "paths", params, paths: Ok(Vec::new()) };
+        let answer = crate::DialogAnswer { project_epoch: None, command: FILE_DIALOG_COMMAND.to_string(), key: "paths", params, paths: Ok(Vec::new()) };
         let pending = PendingAnswer { tx: app.dialog_answers.0.clone(), answer: Some(answer) };
         app.file_dialogs.opened();
         spawn(request, Box::new(move |paths| pending.send(paths)));

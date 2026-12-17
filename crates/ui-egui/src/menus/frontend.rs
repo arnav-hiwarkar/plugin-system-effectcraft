@@ -723,7 +723,9 @@ pub(super) fn file_dialog(app: &mut EffectcraftApp, id: &str, params: &Value) ->
             Ask::Save(default) => crate::FileDialog::save(&default),
         };
         let tx = app.dialog_answers.0.clone();
-        let answer = crate::DialogAnswer { command: id.to_string(), key, params: params.clone(), paths: Ok(Vec::new()) };
+        let project_epoch =
+            matches!(id, "file.open" | "file.save" | "file.saveAs" | "file.saveCopy" | "file.saveCopyAsXml").then_some(app.session.script_ui.project_epoch);
+        let answer = crate::DialogAnswer { project_epoch, command: id.to_string(), key, params: params.clone(), paths: Ok(Vec::new()) };
         app.file_dialogs.opened();
         spawn(
             request,
@@ -776,6 +778,9 @@ fn picked_value(key: &str, paths: Vec<String>) -> Option<Value> {
 /// command with the picked path (nothing when it was cancelled). A dialog that couldn't open
 /// says why in the status line, and the command doesn't run (#3084).
 pub(crate) fn dialog_answered(app: &mut EffectcraftApp, answer: crate::DialogAnswer) {
+    if answer.project_epoch.is_some_and(|epoch| epoch != app.session.script_ui.project_epoch) {
+        return;
+    }
     let paths = match answer.paths {
         Ok(paths) => paths,
         // The host logged it.
