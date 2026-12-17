@@ -184,3 +184,106 @@ fn identical_import_and_footage_reload_invalidate_review() {
         assert!(Arc::ptr_eq(&before, &s.project));
     }
 }
+
+#[test]
+fn corrected_track_file_bakes_preview_without_decoding_and_reopens() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("track.json");
+    let (source, _) = fixture(false, false);
+    let mut run = complete(&source);
+    run.correct(0, 0, Some([0.; 2])).unwrap();
+    run.correct(2, 0, Some([4., 0.])).unwrap();
+    let export = source.review_track_export(&run, &path).unwrap();
+    assert!(!path.exists());
+    let digest = export.digest().to_owned();
+    assert_eq!(source.save_track_file(&run, export).unwrap(), digest);
+    source.check_tracking_run(&run).unwrap();
+
+    let (mut shifted, reads) = fixture(false, false);
+    let rate = shifted.active_comp().unwrap().frame_rate;
+    shifted.set_time(rate.tick_of(1));
+    assert!(shifted.preview_track_file(shifted.tracking_offer().unwrap(), &path).is_err());
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+
+    for stabilize in [false, true] {
+        let (mut s, reads) = fixture(stabilize, false);
+        let before = s.project.clone();
+        let cid = s.active_comp_id().unwrap();
+        let dest = *s.state.selected_layers.last().unwrap();
+        let preview = s.preview_track_file(s.tracking_offer().unwrap(), &path).unwrap();
+        assert_eq!(preview.digest(), digest);
+        assert_eq!(preview.track().keys().len(), 2);
+        let expected = preview.pins().to_vec();
+        if !stabilize {
+            assert_eq!(expected, run.pins().unwrap());
+        } else {
+            assert!(expected[2][1][0] < expected[0][1][0]);
+        }
+        assert!(Arc::ptr_eq(&before, &s.project));
+        s.apply_track_file(preview).unwrap();
+        assert_eq!(reads.load(Ordering::Relaxed), 0);
+        let reopened = Project::from_json(&s.project.to_file_json().unwrap()).unwrap();
+        let fx = reopened.comp(cid).unwrap().layer(dest).unwrap().effects().unwrap().groups().next().unwrap();
+        for (i, name) in ["ul", "ur", "lr", "ll"].into_iter().enumerate() {
+            let keys = &fx.get(name).unwrap().keys;
+            assert_eq!(keys.len(), expected.len());
+            for (key, quad) in keys.iter().zip(&expected) {
+                let Value::Vec2(point) = key.value else { panic!() };
+                assert!((point[0] - quad[i][0]).abs() < 1e-6 && (point[1] - quad[i][1]).abs() < 1e-6);
+            }
+        }
+        assert!(s.undo());
+        assert_eq!(s.active_comp(), before.comp(cid));
+    }
+}
+
+#[test]
+fn export_requires_current_corrections_and_never_replaces_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("track.json");
+    let (s, _) = fixture(false, false);
+    let before = s.project.clone();
+    let mut run = complete(&s);
+    drop(s.review_track_export(&run, &path).unwrap());
+    assert!(!path.exists());
+    let stale = s.review_track_export(&run, &path).unwrap();
+    run.correct(1, 0, Some([1., 0.])).unwrap();
+    assert!(s.save_track_file(&run, stale).is_err());
+    assert!(!path.exists());
+    let current = s.review_track_export(&run, &path).unwrap();
+    std::fs::write(&path, b"keep").unwrap();
+    assert!(s.save_track_file(&run, current).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"keep");
+    let other = dir.path().join("cancelled.json");
+    let cancelled = s.review_track_export(&run, &other).unwrap();
+    run.grant.cancel();
+    assert!(s.save_track_file(&run, cancelled).is_err());
+    assert!(!other.exists());
+    assert!(Arc::ptr_eq(&s.project, &before));
+}
+
+#[test]
+fn changed_bytes_selection_and_reimport_refuse_the_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("track.json");
+    let (mut s, reads) = fixture(false, false);
+    let before = s.project.clone();
+    let run = complete(&s);
+    let export = s.review_track_export(&run, &path).unwrap();
+    s.save_track_file(&run, export).unwrap();
+    let preview = |s: &Session| s.preview_track_file(s.tracking_offer().unwrap(), &path).unwrap();
+    drop(preview(&s));
+    let changed = preview(&s);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes.push(b' ');
+    std::fs::write(&path, bytes).unwrap();
+    assert!(s.apply_track_file(changed).is_err());
+    let stale = preview(&s);
+    s.plugin_review_import(&package(false)).unwrap();
+    assert!(s.apply_track_file(stale).is_err());
+    let moved = preview(&s);
+    s.state.selected_layers.reverse();
+    assert!(s.apply_track_file(moved).is_err());
+    assert!(Arc::ptr_eq(&before, &s.project));
+    assert_eq!(reads.load(Ordering::Relaxed), REGION.count);
+}

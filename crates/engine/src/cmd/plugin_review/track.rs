@@ -235,13 +235,17 @@ impl Session {
     pub fn apply_tracking(&mut self, run: Run) -> Result<(), String> {
         self.check_tracking_run(&run)?;
         let pins = run.pins()?;
-        let target = &run.offer.target;
+        run.grant.finish(&self.plugin_review, &Scope { target: self.scene_target()?, region: run.region }, &run.ticket)?;
+        self.bake_tracking(&run.offer, pins)
+    }
+
+    fn bake_tracking(&mut self, offer: &Offer, pins: Vec<pin::Quad>) -> Result<(), String> {
+        let target = &offer.target;
         let id = *target.layers.last().ok_or("No destination.")?;
         let spec = effectcraft_effects::find("ec.distort.cornerpin").ok_or("Corner Pin is unavailable.")?;
-        run.grant.finish(&self.plugin_review, &Scope { target: self.scene_target()?, region: run.region }, &run.ticket)?;
         self.edit("Bake Corner Pin", None, |project, _| {
-            let mut group = effectcraft_effects::instantiate(spec, &mut Ids(&mut project.next_id), spec.name, run.offer.size.map(f64::from));
-            for ((_, time), quad) in run.offer.times.iter().zip(pins) {
+            let mut group = effectcraft_effects::instantiate(spec, &mut Ids(&mut project.next_id), spec.name, offer.size.map(f64::from));
+            for ((_, time), quad) in offer.times.iter().zip(pins) {
                 for (name, point) in ["ul", "ur", "lr", "ll"].into_iter().zip(quad) {
                     let p = group.get_mut(name).ok_or_else(|| super::bad("plugin.package.open", "Missing corner control."))?;
                     p.keys.push(Keyframe::new(*time, Value::Vec2(point)));
@@ -448,6 +452,9 @@ impl Run {
         (0..self.region.count).map(|i| self.output(i)).collect()
     }
 }
+
+mod data;
+pub use data::{TrackExport, TrackPreview};
 
 #[cfg(test)]
 mod tests;
