@@ -922,7 +922,11 @@ fn paste(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"effects": uids}))
 }
 
-/// Effect Controls' Reset: every parameter back to its default. Animated parameters get a
+pub(super) fn package_data(effect: &str, parameter: &effectcraft_effects::ParamSpec) -> bool {
+    effectcraft_effects::needs_consent(effect) && matches!(parameter.ui, effectcraft_project::ParamUi::Hidden)
+}
+
+/// Effect Controls' Reset: every control back to its default. Animated parameters get a
 /// keyframe at the current time with the default value (as in After Effects); static ones
 /// change their value.
 fn reset(s: &mut Session, p: &Value) -> Result<Value> {
@@ -943,7 +947,7 @@ fn reset(s: &mut Session, p: &Value) -> Result<Value> {
     s.edit(&format!("Reset {name}"), None, |proj, _| {
         let g = layer_mut(proj, cid, lid)?.props.find_group_mut(uid).ok_or_else(|| bad("effect.reset", "gone"))?;
         for ps in &spec.params {
-            if ps.id == "version" && cineon_version.is_some() {
+            if package_data(spec.id, ps) || (ps.id == "version" && cineon_version.is_some()) {
                 continue;
             }
             // (`group/param` ids live in twirl-down groups.)

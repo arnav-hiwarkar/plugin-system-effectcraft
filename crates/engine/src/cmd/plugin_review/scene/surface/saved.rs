@@ -8,7 +8,7 @@ use craft_plugin_review::{
     recovery::{self, Recovery, Saved},
     tool::{self, Command, Tool},
 };
-use effectcraft_effects::{beacon, drift, optics, reviewed_filter};
+use effectcraft_effects::{beacon, drift, optics, reviewed_filter, tile_motion};
 use effectcraft_project::{ItemId, LayerId, LayerSource, Project, Renderer};
 use std::sync::{Arc, Weak};
 
@@ -153,12 +153,20 @@ impl Inventory {
                 let kind = match effect.match_id.as_str() {
                     optics::ID => "Optical Stack",
                     reviewed_filter::ID => "Reviewed Filter",
-                    effectcraft_effects::tile_motion::ID => "Looping Texture",
+                    tile_motion::ID => "Looping Texture",
                     beacon::ID => "Beacon",
                     drift::ID => "Drift",
                     _ => continue,
                 };
-                if push(kind, Source::Fixed("Native only · Use Effect Controls. No package identity was saved.")) {
+                let note = if effect.match_id == tile_motion::ID && effect.children.len() > MAX_CHILDREN {
+                    result.partial = true;
+                    "Texture settings not checked · Too many controls."
+                } else if effect.match_id == tile_motion::ID && effect.get("motion").is_none_or(|p| !tile_motion::supports_recipe(&p.value)) {
+                    "Unsupported saved texture settings · Try a compatible editor."
+                } else {
+                    "Native only · Use Effect Controls. No package identity was saved."
+                };
+                if push(kind, Source::Fixed(note)) {
                     result.partial = true;
                     return Some(result);
                 }

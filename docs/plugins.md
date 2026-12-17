@@ -110,8 +110,10 @@ Upgrade on Layer** action to [compare geometry and settings](plugin-surface.md#u
 Exact recovery never selects a newer version automatically.
 
 Optical Stack, Reviewed Filter, Looping Texture, Beacon and Drift are identified by native effect type.
-Edit them in Effect Controls. Their presence does not identify a package. Ordinary
-meshes, keys, layers and other edits without distinctive metadata are omitted.
+Their presence does not identify a package. Edit them in Effect Controls.
+**Reset** restores the visible controls and keeps hidden package data, including
+the texture recipe and Beacon holdout. Ordinary meshes, keys, layers and other
+edits without distinctive metadata are omitted.
 
 ## Review a package
 
@@ -597,4 +599,7 @@ package requires another review.
 alpha. It leaves the source solid and layer duration intact. Undo removes the
 edit in one step. Playback starts at layer time zero. In Effect Controls, animate
 **Phase** or set it to 50% to start halfway through the cycle. A saved project
-keeps the recipe and renders on reopen and export without the package.
+keeps the recipe and renders on reopen and export without the package. A newer
+package cannot replace that recipe. If the saved settings are unreadable,
+**Inspect Saved Results** and Effect Controls flag them. The effect passes
+through the input, and saving keeps the settings for a compatible editor.

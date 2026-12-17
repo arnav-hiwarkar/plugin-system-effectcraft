@@ -18,13 +18,21 @@ pub(crate) fn spec() -> EffectSpec {
     }
 }
 
-fn parse(params: &Params) -> Result<(Motion, f64), &'static str> {
-    let text = params.s("motion");
+fn recipe(text: &str) -> Result<Motion, &'static str> {
     if text.len() > 2048 {
         return Err("Saved texture settings are too large.");
     }
     let motion: Motion = serde_json::from_str(text).map_err(|_| "Cannot read saved texture settings.")?;
     motion.validate()?;
+    Ok(motion)
+}
+
+pub fn supports_recipe(value: &Value) -> bool {
+    matches!(value, Value::Str(text) if recipe(text).is_ok())
+}
+
+fn parse(params: &Params) -> Result<(Motion, f64), &'static str> {
+    let motion = recipe(params.s("motion"))?;
     let Some(Value::Scalar(phase)) = params.get("phase") else { return Err("Missing texture Phase.") };
     if !phase.is_finite() {
         return Err("Texture Phase must be finite.");

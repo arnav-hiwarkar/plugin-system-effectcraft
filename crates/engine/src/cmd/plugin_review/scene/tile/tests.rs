@@ -117,3 +117,74 @@ fn library_replacement_cancellation_and_conflicts_leave_the_solid_intact() {
     s.execute("mask.new", json!({"vertices":[[0,0],[20,0],[20,20]],"closed":true})).unwrap();
     assert!(s.scene_offer().is_err());
 }
+
+fn motion_text(s: &Session) -> &str {
+    let fx = s.active_comp().unwrap().layers[0].effects().unwrap().sub(ID).unwrap();
+    let Value::Str(text) = &fx.get("motion").unwrap().value else { panic!() };
+    text
+}
+
+#[test]
+fn reset_after_reopen_restores_phase_without_erasing_the_texture() {
+    let mut s = fixture();
+    let cid = s.active_comp_id().unwrap();
+    let layer = s.state.selected_layers[0].0;
+    let mut newer = s.scene_offer().unwrap().offer.tool;
+    newer.version = [2, 0, 0];
+    let Command::TileMotion(motion) = &mut newer.command else { panic!() };
+    motion.pattern.seed += 1;
+    let (p, v) = proposal(&s);
+    s.apply_scene(p, v).unwrap();
+    let recipe = motion_text(&s).to_owned();
+    let original = render_frame(&s.project, cid, Tick::ZERO, 1.);
+    s.execute("prop.set", json!({"layer":layer,"path":"effects/#1/phase","value":50})).unwrap();
+    let shifted = render_frame(&s.project, cid, Tick::ZERO, 1.);
+    assert_ne!(original.data, shifted.data);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("texture.ecproj");
+    s.execute("file.saveAs", json!({"path":path})).unwrap();
+    s.execute("file.closeProject", json!({})).unwrap();
+    s.execute("file.open", json!({"path":path})).unwrap();
+    assert!(s.plugin_review_status().is_none());
+    assert_eq!(shifted.data, render_frame(&s.project, cid, Tick::ZERO, 1.).data);
+    s.plugin_review_import(&newer.pack().unwrap()).unwrap();
+    s.state.selected_layers = vec![s.active_comp().unwrap().layers[0].id];
+    assert!(s.scene_offer().is_err());
+    assert!(s.execute("prop.reset", json!({"layer":layer,"path":"effects/#1/motion","default":""})).is_err());
+    s.execute("effect.reset", json!({"layer":layer,"effect":ID})).unwrap();
+    assert_eq!(motion_text(&s), recipe);
+    assert_eq!(original.data, render_frame(&s.project, cid, Tick::ZERO, 1.).data);
+    assert!(s.undo());
+    assert_eq!(shifted.data, render_frame(&s.project, cid, Tick::ZERO, 1.).data);
+}
+
+#[test]
+fn future_texture_settings_pass_through_and_survive_reset_and_resave() {
+    use super::super::saved::{Inventory, State};
+    let mut s = fixture();
+    let cid = s.active_comp_id().unwrap();
+    let layer = s.state.selected_layers[0].0;
+    let solid = render_frame(&s.project, cid, Tick::ZERO, 1.);
+    let (p, v) = proposal(&s);
+    s.apply_scene(p, v).unwrap();
+    let mut future: serde_json::Value = serde_json::from_str(motion_text(&s)).unwrap();
+    future["schema"] = json!(99);
+    let text = future.to_string();
+    let fx = Arc::make_mut(&mut s.project).comp_mut(cid).unwrap().layers[0].props.sub_mut("effects").unwrap().sub_mut(ID).unwrap();
+    fx.get_mut("motion").unwrap().value = Value::Str(text.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("future.ecproj");
+    s.execute("file.saveAs", json!({"path":path})).unwrap();
+    for _ in 0..2 {
+        s.execute("file.closeProject", json!({})).unwrap();
+        s.execute("file.open", json!({"path":path})).unwrap();
+        let inventory = Inventory::inspect(&s).unwrap();
+        assert!(matches!(inventory.state(0, &s, None), State::Note(note) if note.contains("Unsupported")));
+        assert!(inventory.rows()[0].identity.is_none());
+        assert_eq!(motion_text(&s), text);
+        assert!(s.execute("effect.warning", json!({"layer":layer,"effect":ID})).unwrap()["warning"].is_string());
+        assert_eq!(solid.data, render_frame(&s.project, cid, Tick::ZERO, 1.).data);
+        s.execute("effect.reset", json!({"layer":layer,"effect":ID})).unwrap();
+        s.execute("file.save", json!({})).unwrap();
+    }
+}

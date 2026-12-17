@@ -865,34 +865,38 @@ fn set_expr(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// A property's default value, when it has a known one: an effect parameter's, or a Transform
 /// property's (not a camera's or light's).
-fn default_value(s: &Session, cid: ItemId, lid: LayerId, uid: Uid) -> Option<effectcraft_keyframe::Value> {
-    let comp = s.project.comp(cid)?;
-    let layer = comp.layer(lid)?;
-    let pr = layer.props.find(uid)?;
-    let effect = layer.props.node_chain(uid)?.into_iter().find_map(|n| match n {
+fn default_value(s: &Session, cid: ItemId, lid: LayerId, uid: Uid) -> Result<Option<effectcraft_keyframe::Value>> {
+    let comp = s.project.comp(cid).ok_or(EngineError::NoComp)?;
+    let layer = comp.layer(lid).ok_or(EngineError::NoComp)?;
+    let chain = layer.props.node_chain(uid).ok_or_else(|| bad("prop.reset", "missing property"))?;
+    let pr = chain.last().copied().and_then(|n| n.as_prop()).ok_or_else(|| bad("prop.reset", "missing property"))?;
+    let effect = chain.into_iter().find_map(|n| match n {
         effectcraft_project::Node::Group(g) => match &g.kind {
-            GroupKind::Effect { effect } => Some(effect.clone()),
+            GroupKind::Effect { effect } => Some(effect.as_str()),
             _ => None,
         },
         _ => None,
     });
     if let Some(effect) = effect {
-        let ps = effectcraft_effects::find(&effect)?.params.iter().find(|ps| ps.id == pr.match_id)?;
-        return Some(effectcraft_effects::default_value(ps, effectcraft_render::effect_bounds(&s.project, comp, layer).0));
+        let Some(ps) = effectcraft_effects::find(effect).and_then(|spec| spec.params.iter().find(|ps| ps.id == pr.match_id)) else { return Ok(None) };
+        if super::effect::package_data(effect, ps) {
+            return Err(bad("prop.reset", "Saved package data has no default. Reset the effect controls instead."));
+        }
+        return Ok(Some(effectcraft_effects::default_value(ps, effectcraft_render::effect_bounds(&s.project, comp, layer).0)));
     }
     if matches!(layer.source, effectcraft_project::LayerSource::Camera | effectcraft_project::LayerSource::Light { .. })
-        || !layer.transform()?.props().any(|t| t.uid == uid)
+        || layer.transform().is_none_or(|g| g.props().all(|t| t.uid != uid))
     {
-        return None;
+        return Ok(None);
     }
     let (w, h) = effectcraft_render::source_size(&s.project, layer);
-    super::layer::transform_default(&pr.match_id, (w as f64, h as f64), (comp.width as f64, comp.height as f64))
+    Ok(super::layer::transform_default(&pr.match_id, (w as f64, h as f64), (comp.width as f64, comp.height as f64)))
 }
 
 fn reset(s: &mut Session, p: &Value) -> Result<Value> {
     let (cid, lid, uid) = prop_ref(s, p, "prop.reset")?;
     let def = p.get("default").cloned();
-    let own = default_value(s, cid, lid, uid);
+    let own = default_value(s, cid, lid, uid)?;
     with_prop(s, "Reset Property", None, cid, lid, uid, |pr, t| {
         pr.expr = None;
         // An animated property keeps its keyframes and gets the default as a key at the
