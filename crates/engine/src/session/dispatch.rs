@@ -38,12 +38,19 @@ impl Session {
         };
         let before = selected(self);
         // Ordered, multi-object selections can change and return between dialog updates.
-        let reviewed = self
-            .plugin_review
-            .has_package()
+        let reviewed = (self.plugin_review.has_package() && (self.inspection_selection_fits() || !self.inspection_package()))
             .then(|| (self.state.selected_layers.clone(), self.state.selected_vertices.clone(), self.state.selected_keys.clone(), self.state.active_comp));
+        // Also retire composition inspections on a property or project-panel
+        // selection round trip. Never snapshot an unbounded extra selection.
+        let extra = reviewed.as_ref().and_then(|_| {
+            let state = &self.state;
+            let limit = craft_plugin_review::inspection::MAX_ITEMS;
+            (state.selected_props.len() <= limit && state.project_selection.len() <= limit)
+                .then(|| (state.selected_props.clone(), state.project_selection.clone()))
+        });
         let r = guard::guarded(&format!("command `{id}`"), || (spec.run)(self, &params));
         if selected(self) != before
+            || (extra.is_some_and(|(props, items)| props != self.state.selected_props || items != self.state.project_selection) && self.inspection_package())
             || reviewed.is_some_and(|(layers, vertices, keys, comp)| {
                 layers != self.state.selected_layers
                     || vertices != self.state.selected_vertices

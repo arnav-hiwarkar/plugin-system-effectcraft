@@ -1,5 +1,6 @@
 mod cloning;
 mod duplicate;
+mod inspection;
 mod layout;
 mod surfaces;
 use super::*;

@@ -220,6 +220,9 @@ impl Session {
 
     pub fn scene_offer(&self) -> Result<Scene, String> {
         let offer = self.plugin_review.tool_offer(Host::EffectCraft)?;
+        if matches!(offer.tool.command, Command::Inspect(_)) {
+            return Err("Use Inspect for a read-only composition check.".into());
+        }
         let target = self.scene_target()?;
         let comp = target.project.comp(target.comp).ok_or("Missing composition.")?;
         let plan = match &offer.tool.command {

@@ -33,6 +33,7 @@ mod camera;
 pub mod card;
 mod formation;
 mod holdout;
+pub mod inspection;
 mod motion;
 mod preview;
 pub mod scene;
@@ -1090,6 +1091,15 @@ fn status(s: &mut Session, _: &Value) -> Result<Value> {
 /// itself is the user's click in Effect ▸ Plugin Package…; no command does it.
 fn offer(s: &mut Session, _: &Value) -> Result<Value> {
     if let Ok(offer) = s.plugin_review.tool_offer(library::Host::EffectCraft) {
+        if matches!(offer.tool.command, craft_plugin_review::tool::Command::Inspect(_)) {
+            return Ok(json!({
+                "status": offer.status,
+                "operation": offer.tool.command.name(),
+                "permission": offer.tool.command.permission(),
+                "enabled": false,
+                "note": "Inspect the active composition in Effect > Plugin Package...",
+            }));
+        }
         return Ok(json!({
             "status": offer.status,
             "operation": offer.tool.command.name(),
