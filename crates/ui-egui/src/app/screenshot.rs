@@ -355,10 +355,12 @@ mod tests {
             assert!(app.session.command_gate.is_none());
             app.auto.begin_frame();
             let tokens = app.tokens;
-            let _ = ctx.run_ui(Default::default(), |ui| {
+            ctx.run_ui(Default::default(), |ui| {
                 plugin_package::panel(app, ui, geom.rect);
                 plugin_package::show(app, &ctx, &tokens);
-            });
+            })
+            .textures_delta
+            .clear();
             for id in ["pluginWorkspace.review", "dialog.pluginPackage.choose"] {
                 assert_eq!(app.auto.elements.iter().any(|e| e.id == id), visible, "{id}");
             }

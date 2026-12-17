@@ -10,7 +10,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-craft-encode = { git = "https://github.com/arnav-hiwarkar/plugin-system-sdk", rev = "8a57220ebfaaa4209a4ac7197653ea15cc883916" }
+craft-encode = { git = "https://github.com/arnav-hiwarkar/plugin-system-sdk", rev = "437baedf8fd3b23be802339646752fed4acb3b45" }
 effectcraft-time = { workspace = true }
 effectcraft-project = { workspace = true }
 effectcraft-raster = { workspace = true }
@@ -39,4 +39,4 @@ craft-video = { workspace = true, features = ["vp9-decode", "hevc-decode"] }
 effectcraft-keyframe = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-craft-videotoolbox = { features = ["metal"], git = "https://github.com/arnav-hiwarkar/plugin-system-sdk", rev = "8a57220ebfaaa4209a4ac7197653ea15cc883916" }
+craft-videotoolbox = { features = ["metal"], git = "https://github.com/arnav-hiwarkar/plugin-system-sdk", rev = "437baedf8fd3b23be802339646752fed4acb3b45" }

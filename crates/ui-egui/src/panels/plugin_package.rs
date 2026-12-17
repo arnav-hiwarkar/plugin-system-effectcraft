@@ -710,7 +710,9 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
                     return;
                 }
                 ui.separator();
-                if let Some(action) = library_panel!(ui, &mut app.plugin_library, Host::EffectCraft, &[Route::Layer, Route::Card, Route::Tool]) {
+                if let Some(action) = library_panel!(ui, &mut app.plugin_library, Host::EffectCraft, &[Route::Layer, Route::Card, Route::Tool], |rect| {
+                    app.auto.add("pluginWorkspace.chooseFolder", rect, "Choose folder");
+                }) {
                     library_action(app, action);
                 }
             }
@@ -1856,10 +1858,12 @@ mod tests {
         shown_beacon(&mut app, &ctx);
         let draw = |app: &mut EffectcraftApp, width: f32| {
             app.auto.begin_frame();
-            let _ = ctx.run_ui(Default::default(), |ui| {
+            ctx.run_ui(Default::default(), |ui| {
                 let bounds = egui::Rect::from_min_size(ui.min_rect().min, vec2(width, 720.));
                 panel(app, ui, bounds);
-            });
+            })
+            .textures_delta
+            .clear();
             app.auto.elements.iter().find(|e| e.id == "dialog.pluginPackage.lightX").unwrap().response_id.unwrap()
         };
         let field = draw(&mut app, 480.);
@@ -1891,7 +1895,7 @@ mod tests {
         on.look.hold = !on.look.hold;
         assert!(!on.ready());
         let tokens = app.tokens;
-        let _ = ctx.run_ui(Default::default(), |ui| preview(&mut app, ui, &tokens, &mut on));
+        ctx.run_ui(Default::default(), |ui| preview(&mut app, ui, &tokens, &mut on)).textures_delta.clear();
         assert!(!app.auto.elements.iter().any(|e| e.id == "dialog.pluginPackage.preview"));
         on.reconcile();
         assert!(on.dirty);
@@ -1929,7 +1933,7 @@ mod tests {
         let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(960., 720.));
         let draw = |app: &mut EffectcraftApp| {
             app.auto.begin_frame();
-            let _ = ctx.run_ui(Default::default(), |ui| panel(app, ui, bounds));
+            ctx.run_ui(Default::default(), |ui| panel(app, ui, bounds)).textures_delta.clear();
         };
         draw(&mut app);
         assert!(app.auto.elements.iter().any(|e| e.id == "dialog.pluginPackage.lightX"));
@@ -1957,10 +1961,12 @@ mod tests {
             app.agent_in_flight = !synthetic;
             let ctx = egui::Context::default();
             let draw = |app: &mut EffectcraftApp| {
-                let _ = ctx.run_ui(Default::default(), |ui| {
+                ctx.run_ui(Default::default(), |ui| {
                     let bounds = ui.max_rect();
                     panel(app, ui, bounds);
-                });
+                })
+                .textures_delta
+                .clear();
             };
             draw(&mut app);
             assert!(!app.auto.elements.iter().any(|e| e.id == "dialog.pluginPackage.lightX"));
@@ -2113,7 +2119,7 @@ mod tests {
             app.plugin_package = Some(Flow::Cleanup(Box::new(cleanup::Dialog::new("Private".into(), Err("Private error".into())))));
             let tokens = app.tokens;
             let ctx = egui::Context::default();
-            let _ = ctx.run_ui(Default::default(), |_| show(&mut app, &ctx, &tokens));
+            ctx.run_ui(Default::default(), |_| show(&mut app, &ctx, &tokens)).textures_delta.clear();
             assert!(!app.auto.elements.iter().any(|e| e.id == "dialog.pluginPackage.choose"));
             dispatch(&mut app, Some(Act::ConfirmRemoval));
             assert!(matches!(app.plugin_package, Some(Flow::Cleanup(_))));
@@ -2135,7 +2141,7 @@ mod tests {
             app.plugin_package = Some(Flow::Inspection(Box::new(inspection::Dialog::new("Private".into(), Err("Private error".into())))));
             let tokens = app.tokens;
             let ctx = egui::Context::default();
-            let _ = ctx.run_ui(Default::default(), |_| show(&mut app, &ctx, &tokens));
+            ctx.run_ui(Default::default(), |_| show(&mut app, &ctx, &tokens)).textures_delta.clear();
             assert!(!app.auto.elements.iter().any(|e| e.id == "dialog.pluginPackage.review"));
             assert!(matches!(app.plugin_package, Some(Flow::Inspection(_))));
         }

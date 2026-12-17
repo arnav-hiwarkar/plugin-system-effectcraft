@@ -33,4 +33,4 @@ log = { workspace = true }
 tempfile = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-craft-videotoolbox = { git = "https://github.com/arnav-hiwarkar/plugin-system-sdk", rev = "8a57220ebfaaa4209a4ac7197653ea15cc883916", features = ["metal"] }
+craft-videotoolbox = { git = "https://github.com/arnav-hiwarkar/plugin-system-sdk", rev = "437baedf8fd3b23be802339646752fed4acb3b45", features = ["metal"] }
