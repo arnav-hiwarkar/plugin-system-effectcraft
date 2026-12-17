@@ -484,17 +484,19 @@ pub(crate) fn sync_project(app: &mut EffectcraftApp) {
 
 pub(crate) fn sync(app: &mut EffectcraftApp) {
     sync_project(app);
-    if app.dialog == Some(Dialog::UnsavedChanges) && app.dialog_state.unsaved.resume_plugin {
-        return;
-    }
     let workspace_picker = matches!(app.plugin_package, Some(Flow::Picking(_, Picker::Folder)));
     #[cfg(not(target_arch = "wasm32"))]
     let workspace_picker = workspace_picker || matches!(app.plugin_package, Some(Flow::Picking(_, Picker::Preset(..))));
     if workspace_picker && !app.ui.dock.is_open(WORKSPACE) {
         app.plugin_package = None;
+        // Keep the save prompt open, but never resume a chooser whose workspace closed.
+        app.dialog_state.unsaved.resume_plugin = false;
         if app.dialog == Some(Dialog::PluginPackage) {
             app.dialog = None;
         }
+        return;
+    }
+    if app.dialog == Some(Dialog::UnsavedChanges) && app.dialog_state.unsaved.resume_plugin {
         return;
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -1864,15 +1866,27 @@ mod tests {
 
         #[test]
         fn closing_the_workspace_revokes_the_picker_even_if_reopened_before_the_answer() {
-            let (mut app, _) = enabled_beacon();
-            app.hooks.file_dialog_async = Some(Box::new(|_, done| done(Ok(vec!["late.json".into()]))));
-            let picker = request(&mut app, true);
-            dispatch(&mut app, Some(Act::ChoosePreset(picker.clone())));
-            app.close_panel(WORKSPACE);
-            assert!(!picker.live());
-            app.show_panel(WORKSPACE);
-            app.run_dialog_answers();
-            assert!(app.plugin_package.is_none() && app.dialog.is_none());
+            for paused in [false, true] {
+                let (mut app, _) = enabled_beacon();
+                app.hooks.file_dialog_async = Some(Box::new(|_, done| done(Ok(vec!["late.json".into()]))));
+                let picker = request(&mut app, true);
+                dispatch(&mut app, Some(Act::ChoosePreset(picker.clone())));
+                if paused {
+                    assert!(crate::panels::unsaved::guard(&mut app, "file.closeProject", &json!({})));
+                    assert!(app.dialog_state.unsaved.resume_plugin);
+                }
+                app.close_panel(WORKSPACE);
+                assert!(!picker.live());
+                assert!(!app.dialog_state.unsaved.resume_plugin);
+                app.show_panel(WORKSPACE);
+                if paused {
+                    assert_eq!(app.dialog, Some(Dialog::UnsavedChanges));
+                    assert!(app.dialog_state.unsaved.command.is_some());
+                    crate::panels::unsaved::cancel(&mut app, &egui::Context::default());
+                }
+                app.run_dialog_answers();
+                assert!(app.plugin_package.is_none() && app.dialog.is_none());
+            }
         }
 
         #[test]
