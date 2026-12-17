@@ -693,7 +693,7 @@ pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rec
                     let path = match action {
                         SavedAction::Original(entry) => {
                             let path = entry.path.clone();
-                            library_action(app, library::Action::Review(*entry));
+                            library_action(app, library::Action::Review(entry));
                             path
                         }
                         SavedAction::Upgrade(path) => {

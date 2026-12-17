@@ -216,7 +216,7 @@ fn render(ctx: &EffectCtx, mut b: Buf) -> Buf {
             let transfer = |p| crate::beacon::decode(space, p);
             let flat = decode_plane(&mut plane, w, stack.strength() != 1.0, stopped, transfer)?;
             let original = |i: usize| flat.get(i / BLOCK).copied().flatten().unwrap_or_else(|| decode(i));
-            stack.render_decoded_indexed_checked(size, scale, primaries, plane, original, stopped, comparison)?
+            stack.render_decoded_indexed_checked(size, scale, primaries, (plane, original), stopped, comparison)?
         } else {
             stack.render_checked(size, scale, primaries, decode, stopped, comparison)?
         };
