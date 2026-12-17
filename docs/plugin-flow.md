@@ -22,6 +22,13 @@ constant-rate source with no cuts inside the chosen range.
    step. Playback and export read them at source time. Audio, timing,
    the movie file and other layers using it stay unchanged.
 
+Each preview opens a private decoder and requests only the approved
+frames in order, including the final handle. It leaves the playback
+decoder and frame cache alone and never prefetches the next frame.
+The codec may decode earlier pictures to seek to the first frame.
+If a private reader is unavailable, preview stops. Cancel interrupts
+the review without clearing playback frames.
+
 The range covers 2–25 consecutive frames. The host limits the bake to
 4,194,304 total output pixels and the two linear inputs, motion fields and
 linear result to 104 MiB per pair. At 1920 × 1080 approve at most three

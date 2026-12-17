@@ -196,7 +196,13 @@ fn read(reader: &dyn FootageSource, s: &Shot<'_>, stamp: Stamp, at: Tick, stop: 
     Ok(result)
 }
 
-pub(super) fn stage(t: &LayerTarget, settings: Flow, stamp: Stamp, reader: &dyn FootageSource, stop: &dyn Fn() -> bool) -> Result<wipe::Staged, String> {
+pub(super) fn stage(
+    t: &LayerTarget,
+    settings: Flow,
+    stamp: Stamp,
+    request: &effectcraft_render::CancellableFootage<'_>,
+    stop: &dyn Fn() -> bool,
+) -> Result<wipe::Staged, String> {
     if stop() {
         return Err("Cancelled.".into());
     }
@@ -214,10 +220,12 @@ pub(super) fn stage(t: &LayerTarget, settings: Flow, stamp: Stamp, reader: &dyn 
     if stop() {
         return Err("Cancelled.".into());
     }
-    reader.forget(&f.path);
-    let mut current = read(reader, &s, stamp, s.times[0].1, stop)?;
+    // The scene's no-prefetch view still shares playback's decoder.
+    let private = request.inner.private_movie_reader().ok_or("Private movie decoding is unavailable.")?;
+    let reader = effectcraft_render::CancellableFootage { inner: private.as_ref(), cancel: request.cancel.clone() };
+    let mut current = read(&reader, &s, stamp, s.times[0].1, stop)?;
     for pair in s.times.windows(2) {
-        let next = read(reader, &s, stamp, pair[1].1, stop)?;
+        let next = read(&reader, &s, stamp, pair[1].1, stop)?;
         let field = plan.estimate(&current, &next, stop)?;
         if field.is_cut() {
             return Err("Possible cut detected. Shorten the range to one shot.".into());

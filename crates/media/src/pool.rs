@@ -1961,7 +1961,48 @@ impl MediaPool {
     }
 }
 
+/// One review owns its source slot for the entire shot. Use the normal
+/// cancellable decode dispatch directly: even a zero-budget LRU keeps
+/// its last frame, and playback requests can queue a speculative read.
+struct ReviewMovie(MediaPool);
+
+impl ReviewMovie {
+    fn new() -> Self {
+        let pool = MediaPool::unregistered(0);
+        pool.set_read_ahead(false);
+        Self(pool)
+    }
+}
+
+impl FootageSource for ReviewMovie {
+    fn frame(&self, _: ItemId, footage: &Footage, t: Tick) -> Option<Arc<Image>> {
+        if footage.missing || !footage.has_video || footage.kind != FootageKind::Video {
+            return None;
+        }
+        let loc = Inner::locate(footage, t, FloatCurve::Srgb);
+        loc.media_t?;
+        let (decoded, files) = self.0.inner.run_decode(&loc, footage);
+        reads::note_all(&files);
+        match decoded.ok()? {
+            Pixels::F32(image) => Some(image),
+            Pixels::Q8(_) => None,
+        }
+    }
+
+    fn recording(&self, log: &ReadLog, f: &mut dyn FnMut()) {
+        self.0.recording(log, f);
+    }
+
+    fn cancellable(&self, cancel: &Arc<AtomicBool>, f: &mut dyn FnMut()) {
+        self.0.cancellable(cancel, f);
+    }
+}
+
 impl FootageSource for MediaPool {
+    fn private_movie_reader(&self) -> Option<Arc<dyn FootageSource>> {
+        Some(Arc::new(ReviewMovie::new()))
+    }
+
     fn without_prefetch(&self) -> Option<Arc<dyn FootageSource>> {
         Some(Arc::new(Self { inner: self.inner.clone(), playback: false }))
     }
@@ -2179,6 +2220,43 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_movie_reads_skip_playback_and_the_frame_cache() {
+        let rate = FrameRate::FPS_30;
+        let dir = tempfile::tempdir().unwrap();
+        let f = Footage {
+            path: dir.path().join("absent.mov").to_str().unwrap().into(),
+            kind: FootageKind::Video,
+            frame_rate: rate,
+            duration: rate.tick_of(10),
+            has_video: true,
+            width: 8,
+            height: 8,
+            ..Default::default()
+        };
+        let item = ItemId(1);
+        let playback = MediaPool::unregistered(1 << 20);
+        gate(&playback, 0, || Some(Ok(Image::new(8, 8))));
+        let cached = playback.frame(item, &f, Tick::ZERO).unwrap();
+        let last = lock(&playback.inner.cache).last.clone();
+        let before = playback.stats();
+        let reader = playback.without_prefetch().unwrap().private_movie_reader().unwrap();
+        // The synthetic playback picture cannot satisfy a private disk read.
+        assert!(reader.frame(item, &f, Tick::ZERO).is_none());
+        assert_eq!(playback.stats(), before);
+        assert_eq!(lock(&playback.inner.cache).last, last);
+        assert!(Arc::ptr_eq(&cached, &playback.frame(item, &f, Tick::ZERO).unwrap()));
+
+        let review = ReviewMovie::new();
+        gate(&review.0, 0, || Some(Ok(Image::new(8, 8))));
+        for n in 0..3 {
+            assert!(review.frame(item, &f, rate.tick_of(n)).is_some());
+        }
+        let stats = review.0.stats();
+        assert_eq!((stats.decodes, stats.prefetched, stats.frames, stats.bytes), (3, 0, 0, 0));
+        assert!(lock(&review.0.inner.cache).last.is_empty());
+    }
 
     #[test]
     fn review_reads_leave_playback_position_and_read_ahead_alone() {

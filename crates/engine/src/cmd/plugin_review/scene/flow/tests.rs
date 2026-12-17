@@ -11,20 +11,20 @@ use effectcraft_raster::Image;
 struct Recorded {
     inner: Arc<dyn FootageSource>,
     path: String,
-    forgotten: std::sync::atomic::AtomicBool,
-    reads: std::sync::atomic::AtomicUsize,
+    reads: Arc<std::sync::atomic::AtomicUsize>,
     stale: Option<usize>,
 }
 
 impl FootageSource for Recorded {
-    fn forget(&self, path: &str) {
-        assert_eq!(path, self.path);
-        self.inner.forget(path);
-        self.forgotten.store(true, std::sync::atomic::Ordering::Release);
+    fn private_movie_reader(&self) -> Option<Arc<dyn FootageSource>> {
+        Some(Arc::new(Self { inner: self.inner.clone(), path: self.path.clone(), reads: self.reads.clone(), stale: self.stale }))
+    }
+
+    fn forget(&self, _: &str) {
+        panic!("review must not evict playback");
     }
 
     fn frame(&self, item: ItemId, file: &Footage, time: Tick) -> Option<Arc<Image>> {
-        assert!(self.forgotten.load(std::sync::atomic::Ordering::Acquire));
         self.inner.frame(item, file, time)
     }
 
@@ -53,11 +53,15 @@ fn fixture(settings: Flow, make: impl Fn(u32) -> Image + Send + Sync + 'static) 
     let item = c.layers[0].source.item().unwrap();
     let ItemKind::Footage(f) = &mut p.item_mut(item).unwrap().kind else { panic!() };
     f.path = path.to_str().unwrap().into();
-    s.footage = Arc::new(Recorded { inner: s.footage.clone(), path: f.path.clone(), forgotten: Default::default(), reads: Default::default(), stale: None });
+    s.footage = Arc::new(Recorded { inner: s.footage.clone(), path: f.path.clone(), reads: Default::default(), stale: None });
     let tool =
         Tool { schema: "craft.tool.1".into(), id: "studio.example.flow".into(), title: "Motion".into(), version: [1, 0, 0], command: Command::Flow(settings) };
     s.plugin_review_import(&tool.pack().unwrap()).unwrap();
     (s, dir)
+}
+
+fn request(inner: &dyn FootageSource) -> effectcraft_render::CancellableFootage<'_> {
+    effectcraft_render::CancellableFootage { inner, cancel: Default::default() }
 }
 
 fn proposal(s: &Session) -> Result<(Permission, Preview), String> {
@@ -65,7 +69,8 @@ fn proposal(s: &Session) -> Result<(Permission, Preview), String> {
     let Command::Flow(settings) = scene.offer.tool.command else { panic!() };
     let p = s.enable_scene(&scene)?;
     let ticket = p.grant.begin(&s.plugin_review, &scene.target)?;
-    let wipe::Staged { project, frames, images, summary } = stage(&scene.target, settings, p.movie.unwrap(), s.footage.as_ref(), &|| ticket.is_cancelled())?;
+    let wipe::Staged { project, frames, images, summary } =
+        stage(&scene.target, settings, p.movie.unwrap(), &request(s.footage.as_ref()), &|| ticket.is_cancelled())?;
     Ok((p, Preview { filter_files: Default::default(), ticket, project, frames, images, summary, output: None }))
 }
 
@@ -163,7 +168,7 @@ fn interrupted_preview_and_stale_selection_leave_no_bake() {
         polls.set(polls.get() + 1);
         polls.get() > 5
     };
-    assert!(stage(&scene.target, Flow::default(), p.movie.unwrap(), s.footage.as_ref(), &stopped).is_err());
+    assert!(stage(&scene.target, Flow::default(), p.movie.unwrap(), &request(s.footage.as_ref()), &stopped).is_err());
     let (p, v) = proposal(&s).unwrap();
     s.state.selected_layers.clear();
     assert!(s.apply_scene(p, v).is_err());
@@ -171,13 +176,42 @@ fn interrupted_preview_and_stale_selection_leave_no_bake() {
 }
 
 #[test]
-fn evicts_cached_movie_and_checks_even_the_final_handle() {
+fn unavailable_private_decoder_never_falls_back_to_playback() {
+    struct Playback;
+    impl FootageSource for Playback {
+        fn frame(&self, _: ItemId, _: &Footage, _: Tick) -> Option<Arc<Image>> {
+            panic!("unexpected playback read")
+        }
+        fn forget(&self, _: &str) {
+            panic!("unexpected playback eviction")
+        }
+    }
+    let (s, _dir) = fixture(Flow::default(), sample);
+    let scene = s.scene_offer().unwrap();
+    let p = s.enable_scene(&scene).unwrap();
+    let error = stage(&scene.target, Flow::default(), p.movie.unwrap(), &request(&Playback), &|| false).err().unwrap();
+    assert!(error.contains("Private movie decoding"));
+}
+
+#[test]
+fn private_reader_observes_the_decoder_cancel_flag() {
+    let (s, _dir) = fixture(Flow::default(), |_| panic!("cancelled decode started"));
+    let scene = s.scene_offer().unwrap();
+    let p = s.enable_scene(&scene).unwrap();
+    let reader = request(s.footage.as_ref());
+    reader.cancel.store(true, std::sync::atomic::Ordering::Release);
+    // Keep the outer poll false to exercise the decoder's own stop flag.
+    assert!(stage(&scene.target, Flow::default(), p.movie.unwrap(), &reader, &|| false).is_err());
+}
+
+#[test]
+fn private_reader_checks_even_the_final_handle() {
     let (s, _dir) = fixture(Flow::default(), sample);
     let scene = s.scene_offer().unwrap();
     let p = s.enable_scene(&scene).unwrap();
     let path = shot(&scene.target, Flow::default()).unwrap().movie.path.clone();
-    let reader = Recorded { inner: s.footage.clone(), path, forgotten: Default::default(), reads: Default::default(), stale: Some(2) };
-    let error = stage(&scene.target, Flow::default(), p.movie.unwrap(), &reader, &|| false).err().unwrap();
+    let reader = Recorded { inner: s.footage.clone(), path, reads: Default::default(), stale: Some(2) };
+    let error = stage(&scene.target, Flow::default(), p.movie.unwrap(), &request(&reader), &|| false).err().unwrap();
     assert!(error.contains("Movie changed"));
     assert_eq!(reader.reads.load(std::sync::atomic::Ordering::Relaxed), 3);
 }

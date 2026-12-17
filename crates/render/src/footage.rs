@@ -18,6 +18,13 @@ pub enum FloatCurve {
 
 /// Supplies decoded footage frames (implemented by the media layer).
 pub trait FootageSource: Send + Sync {
+    /// A fresh movie reader for one review, with independent decoder state,
+    /// no frame prefetch and no shared playback cache. Must preserve access
+    /// restrictions and support file recording. Refuse if unavailable.
+    fn private_movie_reader(&self) -> Option<Arc<dyn FootageSource>> {
+        None
+    }
+
     fn without_prefetch(&self) -> Option<Arc<dyn FootageSource>> {
         None
     }
