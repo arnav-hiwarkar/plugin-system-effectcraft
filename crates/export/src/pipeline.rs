@@ -310,6 +310,7 @@ pub(crate) struct Cx<'a> {
     /// Frames asked of the GPU compositor that ended with the GPU unavailable: they fell back
     /// to the CPU after the job started.
     gpu_fallback_frames: std::sync::atomic::AtomicU64,
+    host_planes: std::sync::atomic::AtomicU64,
     gpu_planes: std::sync::atomic::AtomicU64,
     #[cfg(target_os = "macos")]
     pub(crate) surfaces: std::sync::OnceLock<craft_videotoolbox::metal::SurfacePool>,
@@ -456,6 +457,7 @@ impl<'a> Cx<'a> {
             gpu_frames: Mutex::new(None),
             gpu_rendered: Default::default(),
             gpu_fallback_frames: Default::default(),
+            host_planes: Default::default(),
             gpu_planes: Default::default(),
             #[cfg(target_os = "macos")]
             surfaces: Default::default(),
@@ -605,17 +607,26 @@ impl<'a> Cx<'a> {
     /// the CPU is counted apart ([`Cx::timing`]).
     fn describe(&self, c: &Choice) -> String {
         let mut d = describe_choice(c);
+        let unit = |n: u64| if n == 1 { "frame" } else { "frames" };
         let shared = self.shared_frames.load(std::sync::atomic::Ordering::Relaxed);
         if shared > 0 {
             #[cfg(target_os = "macos")]
             let depth = if self.surfaces.get().is_some_and(|pool| pool.input() == craft_videotoolbox::VtInput::P010) { "P010" } else { "NV12" };
             #[cfg(not(target_os = "macos"))]
             let depth = "NV12";
-            d.push_str(&format!("; Metal shared {depth} surfaces on {shared} frames"));
+            d.push_str(&format!("; Metal shared {depth} surfaces on {shared} {}", unit(shared)));
         }
         let planes = self.gpu_planes.load(std::sync::atomic::Ordering::Relaxed);
         if planes > 0 {
-            d.push_str(&format!("; GPU 4:2:0 conversion on {planes} frames"));
+            d.push_str(&format!("; GPU 4:2:0 conversion on {planes} {}", unit(planes)));
+        }
+        let downloaded = planes.saturating_sub(shared);
+        if downloaded > 0 {
+            d.push_str(&format!("; GPU plane readback on {downloaded} {}", unit(downloaded)));
+        }
+        let host = self.host_planes.load(std::sync::atomic::Ordering::Relaxed);
+        if host > 0 {
+            d.push_str(&format!("; host 4:2:0 conversion on {host} {}", unit(host)));
         }
         match self.job.accel {
             Some(a) if self.project.settings.gpu_acceleration => format!("{d}; attached GPU adapter: {}", a.name()),
@@ -1010,7 +1021,9 @@ impl<'a> Cx<'a> {
         // accelerator's conversion doesn't do: those frames render as usual so H.264 doesn't
         // band (#2022). The project's depth already includes Render Settings ▸ Color Depth.
         #[cfg(target_os = "macos")]
-        let p010 = self.surfaces.get().is_some_and(|pool| pool.input() == craft_videotoolbox::VtInput::P010);
+        let pool = self.surfaces.get().filter(|_| self.surface_failures.load(std::sync::atomic::Ordering::Relaxed) < 2);
+        #[cfg(target_os = "macos")]
+        let p010 = pool.is_some_and(|pool| pool.input() == craft_videotoolbox::VtInput::P010);
         #[cfg(not(target_os = "macos"))]
         let p010 = false;
         if !p010 && (self.project.settings.bit_depth != BitDepth::Bpc8 || self.project.settings.rec2100_output()) {
@@ -1034,10 +1047,7 @@ impl<'a> Cx<'a> {
             (planes.len() == w as usize * h as usize + 2 * cw * ch).then_some(crate::encode::Pixels::Yuv420(crate::encode::Yuv420::Packed(planes)))
         };
         #[cfg(target_os = "macos")]
-        let planes = self
-            .surfaces
-            .get()
-            .filter(|_| self.surface_failures.load(std::sync::atomic::Ordering::Relaxed) < 2)
+        let planes = pool
             .and_then(|pool| {
                 let surface = a.comp_frame_surface(&r, self.job.comp, t, comp.background, pool);
                 // Give transient failures one retry. Never pay a full failed render every frame.
@@ -1093,6 +1103,8 @@ impl<'a> Cx<'a> {
                 }
                 if converted {
                     self.gpu_planes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                } else {
+                    self.host_planes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 }
                 frame
             },
@@ -1845,6 +1857,7 @@ mod tests {
     struct QuickPlanes {
         wait: std::time::Duration,
         len: usize,
+        decline_after_first: bool,
     }
     impl effectcraft_render::Accelerator for QuickPlanes {
         fn name(&self) -> String {
@@ -1853,7 +1866,10 @@ mod tests {
         fn comp_frame(&self, _r: &Renderer, _comp: effectcraft_project::ItemId, _t: Tick) -> Option<Image> {
             None
         }
-        fn comp_frame_yuv420(&self, _r: &Renderer, _comp: effectcraft_project::ItemId, _t: Tick, _bg: [f32; 3]) -> Option<Vec<u8>> {
+        fn comp_frame_yuv420(&self, _r: &Renderer, _comp: effectcraft_project::ItemId, t: Tick, _bg: [f32; 3]) -> Option<Vec<u8>> {
+            if self.decline_after_first && t != Tick::ZERO {
+                return None;
+            }
             std::thread::sleep(self.wait);
             Some(vec![0; self.len])
         }
@@ -1869,7 +1885,7 @@ mod tests {
     fn movie_renderer_selects_planes_only_for_a_live_permitted_gpu() {
         use effectcraft_project::render_queue::{OutputFormat, OutputModule, RenderSettings};
         let (settings, output) = (RenderSettings::default(), OutputModule::for_format(OutputFormat::H264));
-        let accel = QuickPlanes { wait: std::time::Duration::ZERO, len: 16 * 8 + 2 * 8 * 4 };
+        let accel = QuickPlanes { decline_after_first: false, wait: std::time::Duration::ZERO, len: 16 * 8 + 2 * 8 * 4 };
         let dead = LostWhileRendering { lost: AtomicBool::new(true), gpu_until: Tick(0) };
         let run = |enabled, device: Option<&dyn effectcraft_render::Accelerator>, requested| {
             let mut p = Project::default();
@@ -1892,10 +1908,24 @@ mod tests {
             let cx = Cx::new(&job);
             let frames = cx.h264_frames(cx.comp().unwrap(), vec![0, 1], 16, 8, |_| true, |_, _| false);
             let report = cx.timing(1.0, 2);
-            assert_eq!(frames, vec![report.renderer.contains("GPU 4:2:0 conversion on 2 frames"); 2]);
+            let converted = frames.iter().filter(|&&gpu| gpu).count();
+            let host = frames.len() - converted;
+            assert_eq!(report.renderer.contains("GPU 4:2:0 conversion"), converted > 0);
+            assert_eq!(report.renderer.contains("host 4:2:0 conversion"), host > 0);
+            if converted > 0 {
+                assert!(report.renderer.contains(&format!("GPU 4:2:0 conversion on {converted} frame")));
+                assert!(report.renderer.contains(&format!("GPU plane readback on {converted} frame")));
+            }
+            if host > 0 {
+                assert!(report.renderer.contains(&format!("host 4:2:0 conversion on {host} frame")));
+            }
+            assert!(!report.renderer.contains("Metal shared"));
             report.renderer
         };
         assert!(run(true, Some(&accel), Backend::Gpu).contains("GPU 4:2:0 conversion on 2 frames"));
+        let mixed = QuickPlanes { decline_after_first: true, ..accel };
+        let report = run(true, Some(&mixed), Backend::Gpu);
+        assert!(report.contains("GPU plane readback on 1 frame") && report.contains("host 4:2:0 conversion on 1 frame"));
         assert!(run(true, Some(&accel), Backend::Cpu).starts_with("Software Rendering"));
         assert!(run(false, Some(&accel), Backend::Gpu).contains("disabled by project settings"));
         assert!(run(true, None, Backend::Gpu).contains("no GPU compositor"));
@@ -1989,7 +2019,7 @@ mod tests {
         p.settings.gpu_acceleration = true;
         let comp = Comp::new(16, 8, effectcraft_time::FrameRate::FPS_25, Tick::from_seconds_f64(60.0));
         let cid = p.add_item("Comp", effectcraft_color::Label::Sandstone, None, effectcraft_project::ItemKind::Comp(comp.into()));
-        let accel = QuickPlanes { wait: std::time::Duration::from_millis(10), len: 16 * 8 + 2 * 8 * 4 };
+        let accel = QuickPlanes { decline_after_first: false, wait: std::time::Duration::from_millis(10), len: 16 * 8 + 2 * 8 * 4 };
         let shared = Mutex::new(None);
         let job = Job {
             project: &p,
