@@ -547,7 +547,26 @@ fn settings(app: &mut EffectcraftApp, ui: &mut egui::Ui, t: &Tokens, on: &mut En
         on.dirty |= paint.show(ui, &mut on.look);
     }
 
-    if !on.look.custom.is_empty() {
+    if on.look.supports_curve() {
+        let mut enabled = on.look.curve.is_some();
+        let toggle = ui.checkbox(&mut enabled, tr("Use one curve for selected keys"));
+        app.auto.add("dialog.pluginPackage.curve", toggle.rect, "Use one curve for selected keys");
+        if toggle.changed() {
+            on.look.curve = enabled.then(Default::default);
+        }
+        let mut changed = toggle.changed();
+        if let Some(curve) = &mut on.look.curve {
+            ui.label(tr("This replaces package influences. Select both ends for the full curve. Unselected neighbours keep their handles."));
+            let id = ("effectcraft.plugin.ease", &on.offer.status.digest, on.grant.curve_selection());
+            changed |= effectcraft_engine::commands::plugin_review::easing_panel!(ui, id, curve);
+        }
+        if changed {
+            on.dirty = true;
+            on.preview = None;
+            ctx.request_repaint();
+        }
+    }
+    if on.look.curve.is_none() && !on.look.custom.is_empty() {
         ui.label(tr("Package controls"));
         if !on.offer.variations.is_empty() {
             ui.menu_button(tr("Variations"), |ui| {

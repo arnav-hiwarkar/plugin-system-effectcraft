@@ -1130,3 +1130,137 @@ fn optical_strength_reuses_linear_passes_without_freezing_gain_or_timing() {
     assert!(s.undo());
     assert_eq!(check(&s, 1.), end);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn glidekeys_curve_matches_playback_and_survives_one_undo_redo_and_reopen() {
+    use craft_plugin_review::{
+        Template,
+        easing::{Curve, Side, Velocity},
+    };
+    use effectcraft_keyframe::evaluate;
+    let (mut s, keys) = timing_fixture();
+    let comp = s.active_comp_id().unwrap();
+    let time = s.active_comp().unwrap().frame_rate.tick_of(15);
+    let render = |s: &Session| s.render_rgba8(comp, time, 0).unwrap().2;
+    let original = render(&s);
+    s.state.selected_keys = keys[..2].to_vec();
+    let template = Template::search("GlideKeys", Some("EffectCraft")).find(|t| t.template.name == "GlideKeys").unwrap();
+    let bytes = template.template.create("org.example.glide").unwrap().recipe().unwrap().pack().unwrap();
+    s.plugin_review_import(&bytes).unwrap();
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let mut look = LayerLook::from_grant(&offer, &grant);
+    let curve = Curve::default()
+        .with_velocity(Side::Outgoing, Velocity { speed: 1.5, influence: 0.25 })
+        .unwrap()
+        .with_velocity(Side::Incoming, Velocity { speed: 0.25, influence: 0.5 })
+        .unwrap();
+    look.preview_frame = Some(15);
+    let authored = s.plugin_layer_preview(&grant, &look, 64).unwrap();
+    look.curve = Some(curve);
+    let before = s.project.clone();
+    let history = s.history.undo.len();
+    let frame = s.plugin_layer_job(&grant, &look, 64).unwrap()(Default::default()).unwrap();
+    let preview = frame.image.to_rgba8_over(s.active_comp().unwrap().background);
+    assert!(preview != original);
+    assert!(frame.image.data != authored.data);
+    assert_eq!(*s.project, *before);
+    s.plugin_layer_apply(grant, &look).unwrap();
+    assert_eq!(s.history.undo.len(), history + 1);
+    assert!(render(&s) == preview);
+    let track = &s.active_comp().unwrap().layer(keys[0].layer).unwrap().props.find(keys[0].prop).unwrap().keys;
+    let old = &before.comp(comp).unwrap().layer(keys[0].layer).unwrap().props.find(keys[0].prop).unwrap().keys;
+    assert_eq!(track[0].in_interp, old[0].in_interp);
+    assert_eq!(track[0].in_ease, old[0].in_ease);
+    assert_eq!(track[2], old[2]);
+    assert_eq!(track[0].out_ease[0].speed, 37.5);
+    assert_eq!(track[1].in_ease[0].speed, 6.25);
+    assert!((evaluate(track, time, false).unwrap().as_f64() - curve.sample(0.5).unwrap() * 25.).abs() < 1e-5);
+    assert!(s.undo());
+    assert_eq!(*s.project, *before);
+    assert!(s.redo());
+    s.plugin_review_clear();
+    assert!(render(&reopen_reviewed_project(&mut s)) == preview);
+}
+
+#[test]
+fn mixed_curve_uses_active_motion_path_and_signed_scale_components() {
+    use craft_plugin_review::{
+        easing::{Curve, Side, Velocity},
+        recipe::TimingMode,
+    };
+    use effectcraft_keyframe::{Keyframe, spatial_segment_length};
+    let (mut s, keys) = timing_fixture();
+    let comp = s.active_comp_id().unwrap();
+    let layer = keys[0].layer;
+    let (a, b, c) = (keys[0].time, keys[1].time, keys[2].time);
+    let (position, scale, length) = s
+        .edit("Mixed tracks", None, |project, _| {
+            let t = project.comp_mut(comp).unwrap().layer_mut(layer).unwrap().transform_mut().unwrap();
+            let p = t.get_mut("position").unwrap();
+            let position = p.uid;
+            let mut first = Keyframe::new(a, Param::Vec3([0.; 3]));
+            first.spatial_auto = false;
+            first.spatial_out = [0., 80., 0.];
+            let mut muted = Keyframe::new(b, Param::Vec3([500.; 3]));
+            muted.muted = true;
+            let last = Keyframe::new(c, Param::Vec3([50., 0., 0.]));
+            let length = spatial_segment_length(&[first.clone(), last.clone()], 0);
+            p.keys = vec![first, muted, last];
+            let scale = t.get_mut("scale").unwrap();
+            scale.keys = vec![Keyframe::new(a, Param::Vec3([100.; 3])), Keyframe::new(c, Param::Vec3([80., 120., 100.]))];
+            Ok((position, scale.uid, length))
+        })
+        .unwrap();
+    s.state.selected_keys = vec![keys[1], crate::KeyRef { layer, prop: position, time: a }, crate::KeyRef { layer, prop: scale, time: a }];
+    s.plugin_review_import(&timing_bytes(TimingMode::Ease, 0)).unwrap();
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let mut look = LayerLook::from_grant(&offer, &grant);
+    let curve = |speed| Curve::default().with_velocity(Side::Outgoing, Velocity { speed, influence: 0.25 }).unwrap();
+    let before = s.project.clone();
+    look.curve = Some(curve(-1.));
+    assert!(s.plugin_layer_preview(&grant, &look, 64).is_err());
+    assert_eq!(*s.project, *before);
+    look.curve = Some(curve(1.));
+    s.plugin_layer_preview(&grant, &look, 64).unwrap();
+    s.plugin_layer_apply(grant, &look).unwrap();
+    let props = &s.active_comp().unwrap().layer(layer).unwrap().props;
+    let path = &props.find(position).unwrap().keys;
+    assert!(length > 50.);
+    assert!((path[0].out_ease[0].speed - length / 2.).abs() < 1e-8);
+    assert_eq!(path[0].spatial_out, [0., 80., 0.]);
+    assert!(path[1].muted);
+    let speeds: Vec<_> = props.find(scale).unwrap().keys[0].out_ease.iter().map(|v| v.speed).collect();
+    assert_eq!(speeds, [-10., 10., 0.]);
+    assert!(s.undo());
+    assert_eq!(*s.project, *before);
+}
+
+#[test]
+fn curve_cannot_outlive_its_selection_or_override_other_timing_modes() {
+    use craft_plugin_review::recipe::TimingMode;
+    for mode in [TimingMode::Ease, TimingMode::CopyEase] {
+        let (mut s, keys) = timing_fixture();
+        s.plugin_review_import(&timing_bytes(mode, 0)).unwrap();
+        let offer = s.plugin_layer_offer().unwrap();
+        let grant = s.plugin_layer_enable(&offer, false).unwrap();
+        let mut look = LayerLook::from_grant(&offer, &grant);
+        look.curve = Some(Default::default());
+        if mode == TimingMode::Ease {
+            s.plugin_layer_preview(&grant, &look, 64).unwrap();
+            let comp = s.active_comp_id().unwrap();
+            s.edit("Lock layer", None, |p, _| {
+                p.comp_mut(comp).unwrap().layer_mut(keys[0].layer).unwrap().switches.locked = true;
+                Ok(())
+            })
+            .unwrap();
+        }
+        let before = s.project.clone();
+        let history = s.history.undo.len();
+        assert!(s.plugin_layer_apply(grant, &look).is_err());
+        assert_eq!(*s.project, *before);
+        assert_eq!(s.history.undo.len(), history);
+    }
+}

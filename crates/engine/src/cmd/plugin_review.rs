@@ -58,7 +58,9 @@ use std::sync::Arc;
 use craft_plugin_review::glow::MAX_PACKAGE_BYTES;
 use craft_plugin_review::recipe::{Motion, Timing};
 use craft_plugin_review::{Adapter, BoundProgram, reference::Reference};
-pub use craft_plugin_review::{Control, ControlPoint, Grant, PreviewTask, Settings, Status, control_panel, control_widget, library, library_panel};
+pub use craft_plugin_review::{
+    Control, ControlPoint, Grant, PreviewTask, Settings, Status, control_panel, control_widget, easing, easing_panel, library, library_panel,
+};
 use effectcraft_keyframe::{Keyframe, Value as Param, set_key};
 use effectcraft_project::build::Ids;
 use effectcraft_project::{EmbeddedMesh, ItemId, LayerId, Project, Uid};
@@ -144,6 +146,10 @@ pub struct LayerGrant {
 }
 
 impl LayerGrant {
+    pub fn curve_selection(&self) -> (u64, u64, &[crate::KeyRef]) {
+        (self.target.revision, self.target.selection_epoch, &self.target.keys)
+    }
+
     pub fn uses_camera(&self) -> bool {
         self.target.camera.is_some()
     }
@@ -278,6 +284,8 @@ pub struct LayerLook {
     pub preview_pose: Option<usize>,
     /// Which Motion samples become keys and how they interpolate.
     pub keys: MotionKeys,
+    /// None keeps the authored, potentially different per-key influences.
+    pub curve: Option<easing::Curve>,
     /// Preview another frame of the layer's visible span ([`FrameSpan`] index) instead of the
     /// frame the grant was made at. The playhead stays; Apply ignores it.
     pub preview_frame: Option<u32>,
@@ -302,11 +310,16 @@ impl LayerLook {
             custom: Vec::new(),
             preview_pose: None,
             keys: MotionKeys::default(),
+            curve: None,
             preview_frame: None,
             camera: CameraLook::new(effectcraft_geom::default_camera_zoom(1920.0)),
             solids: SolidLook::DEFAULT,
             holdout: None,
         }
+    }
+
+    pub fn supports_curve(&self) -> bool {
+        matches!(self.settings, Settings::Timing(t) if t.mode == craft_plugin_review::recipe::TimingMode::Ease)
     }
 
     pub fn from_offer(offer: &Offer) -> Self {
@@ -379,6 +392,9 @@ fn reviewed_controls(reviewed: Settings, look: &LayerLook) -> std::result::Resul
         && offered != edited
     {
         return Err("Motion settings come only from the reviewed package.".into());
+    }
+    if look.curve.is_some() && (!look.supports_curve() || !matches!(reviewed, Settings::Timing(t) if t.mode == craft_plugin_review::recipe::TimingMode::Ease)) {
+        return Err("Enable an Ease package to edit the curve.".into());
     }
     look.settings.validate()
 }
@@ -857,7 +873,7 @@ impl Session {
                         let poses = formation::Poses { field: program.field(), simulation: program.simulation(), pose: look.preview_pose, stopped };
                         report = formation::insert(project, target, layout, &poses, look.solids, camera.as_ref(), mesh.as_ref())?.floor_report;
                     } else if let Settings::Timing(t) = look.settings {
-                        let plan = timing::plan(target, t, program.field(), stopped)?;
+                        let plan = timing::plan(target, t, program.field(), look.curve, stopped)?;
                         plan.apply(project, target)?;
                         report = plan.report;
                     } else if let Settings::Motion(m) = &look.settings {
@@ -995,7 +1011,7 @@ impl Session {
                 .map_err(|e| e.to_string());
         }
         if let Settings::Timing(t) = look.settings {
-            let plan = timing::plan(&target, t, program.field(), &|| false)?;
+            let plan = timing::plan(&target, t, program.field(), look.curve, &|| false)?;
             return self
                 .edit(t.mode.label(), None, |project, state| {
                     plan.apply(project, &target).map_err(crate::EngineError::Other)?;

@@ -254,10 +254,20 @@ Undo stroke restores up to 16 previous gestures. Clear holdout discards all stro
 Select one to 32 unlocked, visible picture layers. Make the first layer active at the playhead. In **Effect → Plugin Package…**, choose a Timing package. Check the operation, frame limit and ordered layer list. Timing a whole layer also affects its audio. Changing selection order, moving the playhead or editing the project ends the grant.
 
 * **RippleTime** staggers in selection order. **Upbeat** advances everything equally. **Relay** sequences layers from the first layer's start. **Headroom** shortens the start and **Countdown** trims the end.
-* For **KeyWave**, **GlideKeys**, **EchoEase** and **EchoValue**, first select up to 128 keys on Position, Rotation, Opacity or Scale. KeyWave moves the keys. GlideKeys replaces temporal easing with zero-speed handles. EchoEase copies temporal easing from the first selected key. EchoValue copies its value. Select the same transform property kind on every destination for either transfer. No system clipboard is involved.
+* For **KeyWave**, **GlideKeys**, **EchoEase** and **EchoValue**, first select up to 128 keys on Position, Rotation, Opacity or Scale. KeyWave moves the keys. GlideKeys starts with zero-speed handles and the package’s per-key influences. EchoEase copies temporal easing from the first selected key. EchoValue copies its value. Select the same transform property kind on every destination for either transfer. No system clipboard is involved.
 * Enable for that selection. Read the private change list and use **Inspect another frame** across the composition. Adjust any package controls or cancel. Apply stores the listed changes together. One Undo restores the previous tracks. Save and reopen with ordinary native layer and key data.
 
 The editor refuses tracks with expressions, roving keys or more than 4096 keys, plus muted selected keys and separate Position dimensions. It refuses moves across other keys or outside the visible span. Trims cannot extend source material. Minimum layer duration is one frame. The list displays frame numbers rounded from composition time. Layer and key edits preserve subframe offsets where native timing permits.
+
+### Edit an easing curve
+
+Enable **GlideKeys** or another **Ease selected keys** package. Turn on **Use one curve for selected keys** to replace the package influences with a shared draft. Turn it off to return to the package settings.
+
+Drag **Start · out** or **End · in**. Focus the plot and use Space to switch handles, arrows to move and Shift + arrow for fine changes. **Snap 5%** rounds drag and arrow edits. Enter exact fractions in **Time** and **Progress**, or set **Influence** and **Velocity ×**. A velocity of 1 follows the segment average. Zero comes to rest. **Reset curve** restores zero speed and one-third influence.
+
+Select both ends of a segment for the full plotted shape. One selected key changes its own sides only. Neighbours keep their handles, including holds. Muted neighbours are skipped. Each side needs an adjacent active key to change. Isolated keys cannot be eased. Scale uses signed speeds per axis. Position uses the motion path length and requires ordered progress handles between 0 and 1 and a nonzero path.
+
+Check the list of native speeds and influences and inspect frames between keys. Cancel discards the draft. Apply writes explicit temporal Bézier handles in one undo step. Key times, values and spatial tangents stay intact. The saved keys play without the package.
 
 ## Motion on selected layers
 

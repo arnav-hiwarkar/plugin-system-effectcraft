@@ -8,6 +8,8 @@ use effectcraft_project::{Comp, LayerId, LayerSource, Property};
 use effectcraft_time::Tick;
 use std::collections::{HashMap, HashSet};
 
+mod curve;
+
 const TRACK_LIMIT: usize = 4096;
 const TRACKS: [&str; 4] = ["position", "rotation", "opacity", "scale"];
 
@@ -82,12 +84,23 @@ fn short_name(name: &str) -> String {
     name.chars().take(64).collect()
 }
 
-pub(super) fn plan(target: &LayerTarget, timing: Timing, field: Option<&Field>, stopped: &dyn Fn() -> bool) -> Result<Plan, String> {
+pub(super) fn plan(
+    target: &LayerTarget,
+    timing: Timing,
+    field: Option<&Field>,
+    curve: Option<super::easing::Curve>,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Plan, String> {
     let comp = target.project.comp(target.comp).ok_or("The composition is gone.")?;
     admit(comp, &target.layers, &target.keys, timing)?;
     let count = if timing.mode.keys() { target.keys.len() } else { target.layers.len() };
     let steps = timing.steps(field, count)?;
-    let mut plan = if timing.mode.keys() {
+    let mut plan = if let Some(curve) = curve {
+        if timing.mode != TimingMode::Ease {
+            return Err("Only Ease can edit a curve.".into());
+        }
+        curve::plan(comp, &target.keys, curve, stopped)?
+    } else if timing.mode.keys() {
         key_plan(comp, &target.keys, timing.mode, &steps, stopped)?
     } else {
         span_plan(comp, &target.layers, timing, &steps, stopped)?
