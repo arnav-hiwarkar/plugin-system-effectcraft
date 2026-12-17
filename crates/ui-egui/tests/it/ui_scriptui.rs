@@ -91,8 +91,7 @@ fn script_windows_are_drawn_and_clickable() {
 fn panels_open_at_quit_dock_again_at_launch() {
     use effectcraft_engine::config::{ConfigStore, MemoryConfig};
     let store = std::sync::Arc::new(MemoryConfig::default());
-    store.write("Scripts/ScriptUI Panels/Hello Panel.jsx", "this.add('button', undefined, 'Hi', { name: 'hi' });").unwrap();
-    store.write(effectcraft_engine::commands::scripts::OPEN_PANELS_FILE, r#"{"open": ["Hello Panel.jsx"]}"#).unwrap();
+    store.write(effectcraft_engine::commands::scripts::OPEN_PANELS_FILE, r#"{"open": ["Layer Tools.jsx"]}"#).unwrap();
     let mut s = effectcraft_host::session();
     s.config = Some(store.clone());
     s.execute("window.restoreScriptPanels", json!({})).unwrap();
@@ -101,9 +100,9 @@ fn panels_open_at_quit_dock_again_at_launch() {
         .with_context_setup(effectcraft_ui_egui::framework::install_headless)
         .build_eframe(|_| EffectcraftApp::new(s));
     h.run_steps(3);
-    let panel = h.state().session.script_ui.windows.iter().find(|w| w.script == "Hello Panel.jsx").expect("the panel's window").id;
+    let panel = h.state().session.script_ui.windows.iter().find(|w| w.script == "Layer Tools.jsx").expect("the panel's window").id;
     assert!(h.state().ui.dock.is_docked(PanelKind::ScriptPanel(panel)), "the panel docks");
-    assert!(h.state().auto.find(&format!("scriptui.{panel}.hi")).is_some(), "its controls are drawn");
+    assert!(h.state().auto.elements.iter().chain(&h.state().auto.previous).any(|e| e.id.starts_with(&format!("scriptui.{panel}."))), "its controls are drawn");
     // Closing its tab forgets it for the next launch.
     h.state_mut().close_panel(PanelKind::ScriptPanel(panel));
     h.run_steps(2);
@@ -306,17 +305,18 @@ fn a_drag_keeps_its_control_past_the_window_edge() {
     h.state_mut().session.execute("scriptui.close", json!({})).unwrap();
 }
 
+fn open_panel_fixture(h: &mut Harness<'_, EffectcraftApp>, name: &str, code: &str) {
+    let code = effectcraft_engine::commands::scripts::panel_wrapper(name.trim_end_matches(".jsx"), code);
+    let session = &mut h.state_mut().session;
+    let result = session.execute("script.run", json!({"name": name, "code": code})).unwrap();
+    assert_eq!(result["ok"], true, "{result}");
+    session.execute("window.scriptPanel", json!({"name": name})).unwrap();
+}
+
 #[test]
 fn a_custom_control_receives_drags_after_its_dock_scrolls() {
-    use effectcraft_engine::config::{ConfigStore, MemoryConfig};
-    use std::sync::Arc;
-
     let mut h = harness();
-    let store = Arc::new(MemoryConfig::default());
-    store
-        .write(
-            "Scripts/ScriptUI Panels/Scrolled Pad.jsx",
-            r#"
+    let code = r#"
                 var p = this;
                 p.orientation = "column";
                 p.add("group").preferredSize = [100, 1100];
@@ -335,11 +335,8 @@ fn a_custom_control_receives_drags_after_its_dock_scrolls() {
                     p.layout.layout(true);
                 };
                 p.layout.layout(true);
-            "#,
-        )
-        .unwrap();
-    h.state_mut().session.config = Some(store);
-    h.state_mut().session.execute("window.scriptPanel", json!({"name": "Scrolled Pad.jsx"})).unwrap();
+            "#;
+    open_panel_fixture(&mut h, "Scrolled Pad.jsx", code);
     h.run_steps(4);
     let win = h.state().session.script_ui.windows.iter().find(|w| w.script == "Scrolled Pad.jsx").unwrap().id;
     let pad = format!("scriptui.{win}.pad");
@@ -560,9 +557,7 @@ fn script_file_dialog_options_reach_the_host_dialog() {
 /// `File.openDialog` opens the file dialog and the panel's handler goes on with the file.
 #[test]
 fn a_docked_panel_button_opens_the_file_dialog() {
-    use effectcraft_engine::config::{ConfigStore, MemoryConfig};
     use std::sync::{Arc, Mutex};
-    let store = Arc::new(MemoryConfig::default());
     let panel = r#"
       var p = this;
       var status = p.add("statictext", undefined, "No file selected", { name: "status" });
@@ -574,14 +569,7 @@ fn a_docked_panel_button_opens_the_file_dialog() {
       };
       p.layout.layout(true);
     "#;
-    store.write("Scripts/ScriptUI Panels/Subtitles Panel.jsx", panel).unwrap();
-    let mut s = effectcraft_host::session();
-    s.config = Some(store.clone());
-    let mut h = Harness::builder()
-        .with_size(egui::vec2(1400.0, 900.0))
-        .with_context_setup(effectcraft_ui_egui::framework::install_headless)
-        .build_eframe(|_| EffectcraftApp::new(s));
-    h.run_steps(3);
+    let mut h = harness();
     let asked: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
     let log = asked.clone();
     let file = std::env::temp_dir().join("Episode 1.srt").to_string_lossy().to_string();
@@ -589,7 +577,7 @@ fn a_docked_panel_button_opens_the_file_dialog() {
         log.lock().unwrap().push(exts.iter().map(|e| e.to_string()).collect());
         vec![file.clone()]
     }));
-    h.state_mut().session.execute("window.scriptPanel", json!({"name": "Subtitles Panel.jsx"})).unwrap();
+    open_panel_fixture(&mut h, "Subtitles Panel.jsx", panel);
     h.run_steps(3);
     let panel = h.state().session.script_ui.windows.iter().find(|w| w.script == "Subtitles Panel.jsx").expect("the panel's window").id;
     assert!(h.state().ui.dock.is_docked(PanelKind::ScriptPanel(panel)), "the panel docks");
