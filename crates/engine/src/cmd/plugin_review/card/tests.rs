@@ -168,3 +168,24 @@ fn unchanged_pair_creates_no_override() {
     let old = Values { headline: "Original".into(), badge: false };
     assert!(p.binding.stage(&old).unwrap_err().contains("already match"));
 }
+
+#[test]
+fn identical_or_failed_replacement_retires_the_previous_frame() {
+    for fail in [false, true] {
+        let (mut s, _, _) = fixture(false);
+        let before = s.project.clone();
+        let p = grant(&s);
+        let old = render(&s, &p);
+        if fail {
+            // Failure before proposing values must also supersede the old result.
+            let saved = s.state.selected_layers.clone();
+            s.state.selected_layers.clear();
+            assert!(s.preview_card_instance(&p, &old.values, || {}).is_err());
+            s.state.selected_layers = saved;
+        } else {
+            let _replacement = render(&s, &p);
+        }
+        assert!(s.apply_card_instance(p, old).is_err());
+        assert!(Arc::ptr_eq(&before, &s.project));
+    }
+}

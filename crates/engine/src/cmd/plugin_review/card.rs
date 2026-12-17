@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use craft_plugin_review::card::CardGrant;
 pub use craft_plugin_review::card::{CardOffer, Values};
@@ -39,7 +39,7 @@ struct Binding {
 pub struct Permission {
     binding: Binding,
     grant: CardGrant<Binding>,
-    key: Arc<()>,
+    latest: Mutex<Option<Arc<()>>>,
 }
 
 impl Permission {
@@ -160,7 +160,7 @@ impl Session {
         }
         let binding = Binding { instance: current, headline, badge };
         let grant = self.plugin_review.enable_card(offer, binding.clone())?;
-        Ok(Permission { binding, grant, key: Arc::new(()) })
+        Ok(Permission { binding, grant, latest: Mutex::new(None) })
     }
 
     fn current_card(&self, permission: &Permission) -> Result<Binding, String> {
@@ -169,8 +169,18 @@ impl Session {
         Ok(current)
     }
 
+    // The target includes Arc identity, revision, selection epoch, time and render inputs.
+    // Published mappings cannot change in place while the snapshot is held.
+    pub fn card_target_matches(&self, instance: &Instance) -> bool {
+        self.plugin_layer_target().is_ok_and(|current| current == instance.target)
+    }
+
     pub fn check_card_instance(&self, permission: &Permission) -> Result<(), String> {
-        self.current_card(permission).map(|_| ())
+        if !self.card_target_matches(&permission.binding.instance) {
+            permission.cancel();
+            return Err("The instance changed. Review again.".into());
+        }
+        permission.grant.check(&self.plugin_review, &permission.binding)
     }
 
     pub fn preview_card_instance(
@@ -179,10 +189,12 @@ impl Session {
         values: &Values,
         wake: impl FnOnce() + Send + 'static,
     ) -> Result<PreviewTask<Preview>, String> {
+        // Supersede even identical requests and even if validation or the render fails.
+        let key = Arc::new(());
+        *permission.latest.lock().map_err(|_| "Card review interrupted.")? = Some(key.clone());
         let binding = self.current_card(permission)?;
         let values = permission.grant.propose(&self.plugin_review, &binding, values)?;
         let cancelled = permission.grant.cancellation();
-        let key = permission.key.clone();
         let footage = self.footage.clone();
         let expr = self.expr.clone();
         let comp = self.active_comp().ok_or("Missing composition.")?;
@@ -211,8 +223,8 @@ impl Session {
     }
 
     pub fn apply_card_instance(&mut self, permission: Permission, preview: Preview) -> Result<(), String> {
-        if !Arc::ptr_eq(&permission.key, &preview.key) {
-            return Err("Preview belongs to another grant.".into());
+        if !permission.latest.lock().map_err(|_| "Card review interrupted.")?.as_ref().is_some_and(|key| Arc::ptr_eq(key, &preview.key)) {
+            return Err("Preview the current instance again.".into());
         }
         let binding = self.current_card(&permission)?;
         let (edit, _) = binding.stage(&preview.values)?;

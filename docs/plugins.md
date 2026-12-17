@@ -49,6 +49,8 @@ plugins, and still run. The bundled ScriptUI panels still open from the Window m
 
 ## Fill a Guest Card
 
+Only the latest successful frame can be applied. Starting another preview retires the previous frame immediately, even if the values match or the new preview fails. Enable, Preview and Apply each verify the published mappings again.
+
 1. In the source composition, publish Source Text and a Boolean checkbox that already
    controls the badge. Use uniform text and static controls with no expressions or linked
    properties. A separate Font control on the same text also counts as a conflicting binding.
