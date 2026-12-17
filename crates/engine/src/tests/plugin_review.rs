@@ -64,6 +64,15 @@ fn a_changed_library_file_retires_the_layer_grant_before_rereading() {
     assert!(s.plugin_review_status().is_none());
     assert!(queued(Default::default()).is_err());
     assert!(s.plugin_layer_apply(grant, &look).is_err());
+    // The picker retains the original file even without a library refresh.
+    std::fs::write(&path, Reference::Beacon.bundled()).unwrap();
+    s.plugin_review_import_file(&path).unwrap();
+    let offer = s.plugin_layer_offer().unwrap();
+    let grant = s.plugin_layer_enable(&offer, false).unwrap();
+    let look = LayerLook::from_grant(&offer, &grant);
+    s.plugin_layer_preview(&grant, &look, 32).unwrap();
+    std::fs::write(&path, Reference::Grade.bundled()).unwrap();
+    assert!(s.plugin_layer_apply(grant, &look).is_err());
     assert_eq!(beacons(&s, id), 0);
 }
 

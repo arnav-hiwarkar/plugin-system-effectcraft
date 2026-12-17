@@ -62,6 +62,13 @@ fn library_card_requires_fresh_consent_and_a_missing_file_invalidates_the_previe
     let current = grant(&s);
     let preview = render(&s, &current);
     let before = s.project.clone();
+    std::fs::remove_file(&path).unwrap();
+    // Apply must notice the missing source without a refresh or second import.
+    assert!(s.apply_card_instance(current, preview).is_err());
+    std::fs::write(&path, Card::guest().pack().unwrap()).unwrap();
+    s.plugin_review_entry(entry).unwrap();
+    let current = grant(&s);
+    let preview = render(&s, &current);
     std::fs::remove_file(path).unwrap();
     assert!(s.plugin_review_entry(entry).is_err());
     assert!(s.plugin_review_status().is_none());

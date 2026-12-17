@@ -85,6 +85,21 @@ fn complete(s: &Session) -> Run {
 }
 
 #[test]
+fn replacing_the_picked_package_after_solving_prevents_the_bake() {
+    let (mut s, _) = fixture(false, false);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tracking.craftplugin");
+    std::fs::write(&path, package(false)).unwrap();
+    s.plugin_review_import_file(&path).unwrap();
+    let project = s.project.clone();
+    let run = complete(&s);
+    assert!(run.pins().is_ok());
+    std::fs::write(&path, package(true)).unwrap();
+    assert!(s.apply_tracking(run).is_err());
+    assert!(Arc::ptr_eq(&project, &s.project));
+}
+
+#[test]
 fn four_native_tracks_survive_reopen_and_undo_together() {
     let (mut s, reads) = fixture(false, false);
     let before = s.project.clone();

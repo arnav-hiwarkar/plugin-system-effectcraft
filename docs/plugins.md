@@ -16,6 +16,14 @@ Cancelling the save prompt keeps the current review and controls. Workers receiv
 signal without a join. A staged QOI still needs the current review to publish. Save keeps
 applied native edits, never the grant.
 
+The desktop picker and library check the chosen file again at consent and before
+applying a result. A library member is tied to the entire suite. Repacking even
+an unchanged member into a different suite requires a fresh review. The QOI
+writer repeats this check after private staging, before publishing the file.
+These checks do not monitor the folder in the background. The review command
+reads a snapshot through the host's permitted reader. Bundled packages also
+use snapshots. Neither snapshot gives permission to reopen a filesystem path.
+
 Repeated worker panics or timeouts can stop further private previews for the
 reviewed package digest. This covers layer renders, cards, scene tools (including
 filters and reveals), tracking steps and picture previews. A different package

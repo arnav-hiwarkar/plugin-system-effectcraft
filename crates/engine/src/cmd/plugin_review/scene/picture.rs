@@ -215,34 +215,41 @@ impl Session {
         // authorizes a separate write scope for exactly the reviewed destination.
         let writer = self.plugin_review.enable_tool(&scene.offer, destination.clone())?;
         let write_ticket = writer.begin(&self.plugin_review, &destination)?;
+        let cancelled = write_ticket.cancellation();
         let worker = destination.clone();
         let task = PreviewTask::start_interruptible(
             move |stop| {
                 worker.verify()?;
-                preview.stage(|| stop.load(Ordering::Acquire) || write_ticket.is_cancelled())
+                preview.stage(|| stop.load(Ordering::Acquire) || cancelled.is_cancelled())
             },
             wake,
         )?;
-        Ok(Publication { task, writer, destination, scene: scene.clone() })
+        Ok(Publication { task, writer: Some(writer), write_ticket, destination, scene: scene.clone() })
     }
 }
 
 pub struct Publication {
     task: PreviewTask<craft_plugin_review::picture::Staged>,
-    writer: ToolGrant<Destination>,
+    writer: Option<ToolGrant<Destination>>,
+    write_ticket: Ticket,
     destination: Destination,
     scene: Scene,
 }
 
 impl Publication {
     pub fn poll(&mut self, session: &Session) -> Option<Result<Receipt, String>> {
-        if let Err(error) = session.current_picture(&self.scene).and_then(|_| self.writer.check(&session.plugin_review, &self.destination)) {
-            self.writer.cancel();
+        let writer = self.writer.as_ref()?;
+        if let Err(error) = session.current_picture(&self.scene).and_then(|_| writer.check(&session.plugin_review, &self.destination)) {
+            writer.cancel();
             return Some(Err(error));
         }
         let staged = self.task.poll()?;
+        let writer = self.writer.take()?;
         Some(staged.and_then(|file| {
             self.destination.verify()?;
+            // Only the terminal poll rechecks the file or suite. Spending the
+            // write grant stops the worker ticket after staging is complete.
+            writer.finish(&session.plugin_review, &self.destination, &self.write_ticket)?;
             file.publish()
         }))
     }
@@ -374,13 +381,9 @@ mod tests {
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    #[test]
-    fn close_after_staging_cannot_publish_the_file() {
-        let mut s = fixture();
-        let dir = tempfile::tempdir_in(std::env::home_dir().unwrap()).unwrap();
-        let path = dir.path().join("pending.qoi");
+    fn staged_publication(s: &Session, path: &Path) -> Publication {
         let scene = s.scene_offer().unwrap();
-        let destination = s.choose_picture(&scene, path.clone()).unwrap();
+        let destination = s.choose_picture(&scene, path.to_owned()).unwrap();
         let (wake, ready) = mpsc::channel();
         let rendered = wake.clone();
         let task = s
@@ -389,16 +392,48 @@ mod tests {
             })
             .unwrap();
         ready.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
-        let mut closed = s
+        let publication = s
             .publish_picture(&scene, task.poll().unwrap().unwrap(), move || {
                 let _ = wake.send(());
             })
             .unwrap();
         ready.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
         assert!(!path.exists());
+        publication
+    }
 
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn repacking_a_suite_after_staging_refuses_publication_even_when_the_member_is_unchanged() {
+        use craft_plugin_review::{card::Card, library::Catalog, suite::Suite};
+        let mut s = fixture();
+        let dir = tempfile::tempdir_in(std::env::home_dir().unwrap()).unwrap();
+        let path = dir.path().join("pending.qoi");
+        let source = dir.path().join("proof.craftplugin");
+        let tool = s.scene_offer().unwrap().offer.tool;
+        let members = [tool.pack().unwrap(), Card::guest().pack().unwrap()];
+        let pack = |title| Suite::build("studio.example.proof", title, [1, 0, 0], &members).unwrap();
+        std::fs::write(&source, pack("Original")).unwrap();
+        let catalog = Catalog::scan(dir.path(), || false).unwrap();
+        let entry = catalog.entries.iter().find(|e| e.descriptor.status.id == tool.id).unwrap();
+        s.plugin_review_entry(entry).unwrap();
+        let mut publication = staged_publication(&s, &path);
+        std::fs::write(&source, pack("Repacked")).unwrap();
+        assert!(publication.poll(&s).unwrap().is_err());
+        assert!(publication.write_ticket.is_cancelled());
+        assert!(!path.exists());
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn close_after_staging_cannot_publish_the_file() {
+        let mut s = fixture();
+        let dir = tempfile::tempdir_in(std::env::home_dir().unwrap()).unwrap();
+        let path = dir.path().join("pending.qoi");
+        let mut closed = staged_publication(&s, &path);
         s.execute("file.closeProject", json!({})).unwrap();
-        assert!(closed.writer.cancellation().is_cancelled());
+        assert!(closed.write_ticket.is_cancelled());
         assert!(closed.poll(&s).unwrap().is_err());
         drop(closed);
         assert!(!path.exists());
