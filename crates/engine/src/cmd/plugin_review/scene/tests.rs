@@ -279,3 +279,21 @@ fn identical_scene_replacement_requires_new_review_before_enable() {
     let current = s.scene_offer().unwrap();
     assert!(s.check_scene(&current, None).is_ok());
 }
+
+#[test]
+fn mask_round_trip_retires_art_and_mask_emitter_selection() {
+    use craft_plugin_review::field::emitter::{Emitter, Geometry};
+    for command in [Command::Art { fit: false }, Command::Emitter(Emitter { geometry: Geometry::Mask, burst: 4, rate: 0, lifetime: 2, ..Default::default() })] {
+        let mut s = fixture(command);
+        s.state.selected_layers.truncate(1);
+        s.execute("mask.new", json!({"vertices":[[0,0],[12,0],[12,10],[0,10]],"closed":true})).unwrap();
+        let scene = s.scene_offer().unwrap();
+        let v = s.state.selected_vertices[0].clone();
+        for index in [0, v.index] {
+            s.execute("mask.selectVertices", json!({"vertices":[{"layer":v.layer.0, "mask":v.mask, "index":index}]})).unwrap();
+        }
+        assert_eq!(s.state.selected_vertices, scene.vertices);
+        assert!(s.check_scene(&scene, None).is_err());
+        assert!(s.scene_offer().is_ok());
+    }
+}

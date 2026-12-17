@@ -37,8 +37,20 @@ impl Session {
             _ => None,
         };
         let before = selected(self);
+        // Ordered, multi-object selections can change and return between dialog updates.
+        let reviewed = self
+            .plugin_review
+            .has_package()
+            .then(|| (self.state.selected_layers.clone(), self.state.selected_vertices.clone(), self.state.selected_keys.clone(), self.state.active_comp));
         let r = guard::guarded(&format!("command `{id}`"), || (spec.run)(self, &params));
-        if selected(self) != before {
+        if selected(self) != before
+            || reviewed.is_some_and(|(layers, vertices, keys, comp)| {
+                layers != self.state.selected_layers
+                    || vertices != self.state.selected_vertices
+                    || keys != self.state.selected_keys
+                    || comp != self.state.active_comp
+            })
+        {
             self.plugin_selection_epoch = self.plugin_selection_epoch.wrapping_add(1);
         }
         let r = crate::replay::after_command(self, id, &params, &nesting, caught, r)?;
