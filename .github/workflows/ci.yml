@@ -31,7 +31,7 @@ concurrency:
 jobs:
   plugin-validation:
     if: github.event_name == 'push' && github.ref != 'refs/heads/main'
-    uses: arnav-hiwarkar/plugin-system/.github/workflows/ci.yml@4b6d1127fe2e7d0ea04b0c319b29800d5035c59c
+    uses: arnav-hiwarkar/plugin-system/.github/workflows/ci.yml@ee41b6543e0a9743b91d40167236e96c0fb93bcc
 
   # Whether this run is a full gate. Pushes to main, the nightly run and manual runs always are; a
   # pull request is when it carries `full-ci` or changes a workspace-wide input: the paths for which
