@@ -29,11 +29,12 @@ use rfd::{AsyncFileDialog, FileHandle};
 use rfd_macos as rfd;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
-type Answer = Pin<Box<dyn Future<Output = Vec<String>> + Send>>;
+type Answer = Pin<Box<dyn Future<Output = Vec<PathBuf>> + Send>>;
 
 /// A command's dialog waiting for [`show_asked`].
 pub type Asked = (FileDialog, DialogDone);
@@ -94,22 +95,28 @@ struct Errors {
     ctx: egui::Context,
 }
 
-/// Run blocking dialog `what`; one that can't open sends why to `errors` and counts as
-/// cancelled (the blocking hooks can't return an error).
-fn blocking<T>(errors: &Errors, what: &str, open: impl FnOnce() -> Option<T>) -> Option<T> {
+/// The UI accepts only strings. Substituting a replacement character could select a
+/// different file. Refuse the entire selection if any path cannot round-trip.
+fn path_strings(paths: impl IntoIterator<Item = PathBuf>) -> Result<Vec<String>, String> {
+    paths
+        .into_iter()
+        .map(|path| {
+            path.into_os_string().into_string().map_err(|_| "A selected path cannot be represented as Unicode. Rename it or choose another path.".to_owned())
+        })
+        .collect()
+}
+
+/// The blocking hooks report errors separately and return an empty selection on failure.
+fn blocking<I: IntoIterator<Item = PathBuf>>(errors: &Errors, what: &str, open: impl FnOnce() -> I) -> Vec<String> {
     blocking_on(errors, what, on_main_thread(), open)
 }
 
-fn blocking_on<T>(errors: &Errors, what: &str, main_thread: bool, open: impl FnOnce() -> Option<T>) -> Option<T> {
-    guarded_on(main_thread, what, open).unwrap_or_else(|e| {
+fn blocking_on<I: IntoIterator<Item = PathBuf>>(errors: &Errors, what: &str, main_thread: bool, open: impl FnOnce() -> I) -> Vec<String> {
+    guarded_on(main_thread, what, open).and_then(path_strings).unwrap_or_else(|e| {
         let _ = errors.tx.send(e);
         errors.ctx.request_repaint();
-        None
+        Vec::new()
     })
-}
-
-fn path_string(p: std::path::PathBuf) -> String {
-    p.to_string_lossy().to_string()
 }
 
 /// Install the blocking pickers (`Hooks::pick_files` and friends), each through [`guarded`].
@@ -122,23 +129,23 @@ pub fn install_pickers(app: &mut EffectcraftApp, ctx: &egui::Context) -> Receive
     app.hooks.pick_files = Some(Box::new(move |exts: &[&str]| {
         // No extensions (a script's File.openDialog without a filter): every file.
         let dialog = || if exts.is_empty() { rfd::FileDialog::new() } else { rfd::FileDialog::new().add_filter("Media", exts) };
-        blocking(&errors, "Open", || dialog().pick_files()).unwrap_or_default().into_iter().map(path_string).collect()
+        blocking(&errors, "Open", || dialog().pick_files().unwrap_or_default())
     }));
     let errors = tx.clone();
     app.hooks.pick_save = Some(Box::new(move |name: &str| {
-        blocking(&errors, "Save", || rfd::FileDialog::new().add_filter("EffectCraft Project", &["ecproj"]).set_file_name(name).save_file()).map(path_string)
+        blocking(&errors, "Save", || rfd::FileDialog::new().add_filter("EffectCraft Project", &["ecproj"]).set_file_name(name).save_file()).pop()
     }));
     let errors = tx.clone();
     app.hooks.pick_open_project = Some(Box::new(move || {
-        blocking(&errors, "Open", || rfd::FileDialog::new().add_filter("EffectCraft Project", &["ecproj", "ecprojx"]).pick_file()).map(path_string)
+        blocking(&errors, "Open", || rfd::FileDialog::new().add_filter("EffectCraft Project", &["ecproj", "ecprojx"]).pick_file()).pop()
     }));
     let errors = tx.clone();
-    app.hooks.pick_folder = Some(Box::new(move || blocking(&errors, "Choose Folder", || rfd::FileDialog::new().pick_folder()).map(path_string)));
+    app.hooks.pick_folder = Some(Box::new(move || blocking(&errors, "Choose Folder", || rfd::FileDialog::new().pick_folder()).pop()));
     let errors = tx.clone();
     // Scripts' file dialogs where they block (Windows; see `install_file_dialogs` in main.rs).
     app.hooks.pick_file_dialog = Some(Box::new(move |dialog: FileDialog| {
         let what = title(&dialog);
-        blocking(&errors, what, || Some(pick_blocking(dialog))).unwrap_or_default()
+        blocking(&errors, what, || pick_blocking(dialog))
     }));
     let errors = tx;
     app.hooks.pick_save_file = Some(Box::new(move |name: &str, ext: &str| {
@@ -153,7 +160,7 @@ pub fn install_pickers(app: &mut EffectcraftApp, ctx: &egui::Context) -> Receive
             let file = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             d.set_file_name(file).save_file()
         })
-        .map(path_string)
+        .pop()
     }));
     rx
 }
@@ -220,7 +227,7 @@ fn show_on(dialog: FileDialog, done: DialogDone, ctx: egui::Context, main_thread
             format!("The system's {what} dialog stopped without an answer ({why}). Your project is still open.")
         });
         if let Some(done) = take(&worker_done) {
-            done(paths);
+            done(paths.and_then(path_strings));
         }
         worker_ctx.request_repaint();
     });
@@ -240,12 +247,12 @@ fn parented(frame: &eframe::Frame) -> AsyncFileDialog {
     if cfg!(target_os = "macos") { d.set_parent(frame) } else { d }
 }
 
-fn paths(files: Option<Vec<FileHandle>>) -> Vec<String> {
-    files.unwrap_or_default().into_iter().map(|f| f.path().to_string_lossy().to_string()).collect()
+fn paths(files: Option<Vec<FileHandle>>) -> Vec<PathBuf> {
+    files.unwrap_or_default().into_iter().map(|f| f.path().to_owned()).collect()
 }
 
-fn path(file: Option<FileHandle>) -> Vec<String> {
-    paths(file.map(|f| vec![f]))
+fn path(file: Option<FileHandle>) -> Vec<PathBuf> {
+    file.into_iter().map(|f| f.path().to_owned()).collect()
 }
 
 /// The filters of a script's file dialog (#2778): its own, under the script's name for it (else
@@ -282,10 +289,8 @@ fn save_exts(exts: &[String], default: &str) -> Vec<String> {
 
 /// A script's file dialog, blocking until it closes (`Hooks::pick_file_dialog`, Windows): its
 /// paths, empty when cancelled. Runs inside [`guarded`] (see [`install_pickers`]).
-fn pick_blocking(dialog: FileDialog) -> Vec<String> {
-    let all =
-        |files: Option<Vec<std::path::PathBuf>>| -> Vec<String> { files.unwrap_or_default().into_iter().map(|p| p.to_string_lossy().to_string()).collect() };
-    let one = |file: Option<std::path::PathBuf>| all(file.map(|f| vec![f]));
+fn pick_blocking(dialog: FileDialog) -> Vec<PathBuf> {
+    let one = |file: Option<PathBuf>| file.into_iter().collect();
     match dialog {
         FileDialog::Script { label, exts, any, many, prompt, start } => {
             let mut d = script_filters!(rfd::FileDialog::new(), &label, &exts, any);
@@ -295,7 +300,7 @@ fn pick_blocking(dialog: FileDialog) -> Vec<String> {
             if let Some(dir) = start_dir(&start) {
                 d = d.set_directory(dir);
             }
-            if many { all(d.pick_files()) } else { one(d.pick_file()) }
+            if many { d.pick_files().unwrap_or_default() } else { one(d.pick_file()) }
         }
         FileDialog::ScriptFolder { prompt, start } => {
             let mut d = rfd::FileDialog::new();
@@ -321,7 +326,7 @@ fn pick_blocking(dialog: FileDialog) -> Vec<String> {
         }
         FileDialog::Open { exts, many } => {
             let d = if exts.is_empty() { rfd::FileDialog::new() } else { rfd::FileDialog::new().add_filter("Media", &exts) };
-            if many { all(d.pick_files()) } else { one(d.pick_file()) }
+            if many { d.pick_files().unwrap_or_default() } else { one(d.pick_file()) }
         }
         FileDialog::OpenProject => one(rfd::FileDialog::new().add_filter("EffectCraft Project", &["ecproj", "ecprojx"]).pick_file()),
         FileDialog::Folder => one(rfd::FileDialog::new().pick_folder()),
@@ -462,10 +467,10 @@ mod tests {
     /// panics answers with an error rather than never.
     #[test]
     fn a_dialog_that_opens_answers_with_its_paths() {
-        let r = answered(FileDialog::OpenProject, |_| Box::pin(async { vec!["/a/b.ecproj".to_string()] }));
-        assert_eq!(r, Ok(vec!["/a/b.ecproj".to_string()]));
+        let r = answered(FileDialog::OpenProject, |_| Box::pin(async { vec![PathBuf::from("/a/夏\u{fffd}.ecproj")] }));
+        assert_eq!(r, Ok(vec!["/a/夏\u{fffd}.ecproj".to_string()]));
         assert_eq!(answered(FileDialog::save("Frame.png"), |_| Box::pin(async { Vec::new() })), Ok(Vec::new()), "cancelled");
-        fn lost() -> Vec<String> {
+        fn lost() -> Vec<PathBuf> {
             panic!("lost the sheet")
         }
         let e = answered(FileDialog::OpenProject, |_| Box::pin(async { lost() })).unwrap_err();
@@ -489,12 +494,40 @@ mod tests {
     fn a_blocking_picker_that_cannot_open_reports_why() {
         let (tx, rx) = channel();
         let tx = Errors { tx, ctx: egui::Context::default() };
-        assert_eq!(blocking_on(&tx, "Open", true, || -> Option<u8> { panic!("{NIL_PANEL}") }), None);
+        assert!(blocking_on(&tx, "Open", true, || -> Option<PathBuf> { panic!("{NIL_PANEL}") }).is_empty());
         assert!(rx.try_recv().is_ok_and(|e| e.contains(NIL_PANEL)));
-        assert_eq!(blocking_on(&tx, "Open", true, || Some(3)), Some(3));
+        assert_eq!(blocking_on(&tx, "Open", true, || Some(PathBuf::from("冬.json"))), ["冬.json"]);
         assert!(rx.try_recv().is_err(), "nothing to report");
-        assert_eq!(blocking_on(&tx, "Open", false, || Some(5)), None);
+        assert!(blocking_on(&tx, "Open", false, || Some(PathBuf::from("preset.json"))).is_empty());
         assert!(rx.try_recv().is_ok_and(|e| e.contains("off the main thread")));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn unrepresentable_paths_reject_the_entire_choice_on_both_dialog_paths() {
+        use std::ffi::OsString;
+        #[cfg(unix)]
+        let invalid = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(b"\xff.json".to_vec())
+        };
+        #[cfg(windows)]
+        let invalid = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[0xd800, 46, 106, 115, 111, 110])
+        };
+        let invalid = PathBuf::from(invalid);
+        let other = PathBuf::from("\u{fffd}.json");
+        assert_eq!(invalid.to_string_lossy(), other.to_string_lossy());
+        assert_ne!(invalid, other);
+
+        let (tx, rx) = channel();
+        let errors = Errors { tx, ctx: egui::Context::default() };
+        assert!(blocking_on(&errors, "Open", true, || vec![other, invalid.clone()]).is_empty());
+        let message = rx.try_recv().unwrap();
+        assert!(message.contains("Unicode"));
+        let reply = answered(FileDialog::save("preset.json"), |_| Box::pin(async move { vec![invalid] }));
+        assert_eq!(reply, Err(message));
     }
 
     /// #3084: every rfd dialog in the desktop app goes through this module (and so through
