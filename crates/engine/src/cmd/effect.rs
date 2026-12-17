@@ -88,9 +88,13 @@ fn warning(s: &mut Session, p: &Value) -> Result<Value> {
         media_overrides: &[],
         reads: None,
     };
-    let reason = (g.match_id == effectcraft_effects::optics::ID)
-        .then(|| effectcraft_effects::optics::admit(&s.project.settings, layer.switches.adjustment, ctx.effect_bounds(layer).0).err())
-        .flatten();
+    let reason = match g.match_id.as_str() {
+        effectcraft_effects::optics::ID => effectcraft_effects::optics::admit(&s.project.settings, layer.switches.adjustment, ctx.effect_bounds(layer).0).err(),
+        effectcraft_effects::reviewed_filter::ID => {
+            effectcraft_effects::reviewed_filter::admit(&s.project.settings, layer.switches.adjustment, ctx.effect_bounds(layer).0).err()
+        }
+        _ => None,
+    };
     let warning = reason.map(str::to_owned).or_else(|| effectcraft_effects::warning(g, &mut |pr| ctx.value(layer, pr)));
     Ok(json!({"effect":uid,"warning":warning}))
 }

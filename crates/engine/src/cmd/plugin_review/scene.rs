@@ -1,6 +1,7 @@
 mod art;
 mod cues;
 mod delivery;
+mod filter;
 mod flow;
 mod guides;
 pub use cues::{CueKind, VerifiedCue};
@@ -71,6 +72,9 @@ impl Scene {
         matches!(self.offer.tool.command, Command::Art { .. }) && self.transfer.is_none()
     }
     pub fn apply_label(&self) -> &'static str {
+        if let Command::Filter(settings) = self.offer.tool.command {
+            return filter::label(settings);
+        }
         if self.is_flow() {
             return "Bake Movie Motion";
         }
@@ -171,6 +175,7 @@ impl Session {
         let target = self.scene_target()?;
         let comp = target.project.comp(target.comp).ok_or("Missing composition.")?;
         let plan = match &offer.tool.command {
+            Command::Filter(settings) => Some(filter::describe(&target, *settings)?),
             Command::Delivery(_) if self.is_rendering() => return Err("Wait for the render queue to finish.".into()),
             Command::Delivery(request) => Some(delivery::describe(&target, request)?),
             Command::Flow(settings) => Some(flow::describe(&target, *settings)?),
@@ -363,8 +368,7 @@ impl Session {
         }
         let current = self.scene_target()?;
         if matches!(scene.offer.tool.command, Command::Art { .. } | Command::Emitter(_)) && scene.vertices != self.state.selected_vertices
-            || ((scene.is_flow() || scene.is_picture() || scene.is_delivery() || scene.is_guides() || scene.cue_kind().is_some())
-                && self.plugin_review_status().as_ref() != Some(&scene.offer.status))
+            || self.plugin_review_status().as_ref() != Some(&scene.offer.status)
             || current != scene.target
             || !scene.offer.is_current(&self.plugin_review)
         {
@@ -401,6 +405,23 @@ impl Session {
     pub fn preview_scene(&self, p: &Permission, wake: impl FnOnce() + Send + 'static) -> Result<PreviewTask<Preview>, String> {
         self.check_scene(&p.scene, Some(p))?;
         let ticket = p.grant.begin(&self.plugin_review, &self.scene_target()?)?;
+        if let Command::Filter(settings) = p.scene.offer.tool.command {
+            let target = p.scene.target.clone();
+            let cancel = p.grant.cancellation();
+            let job = filter::job(self, target, settings);
+            return PreviewTask::start_interruptible(
+                move |stop| {
+                    let request = cancel.for_request(stop.clone())?;
+                    let stopped = || request.is_cancelled() || ticket.is_cancelled();
+                    let wipe::Staged { project, frames, images, summary } = job(stop, &stopped)?;
+                    if stopped() {
+                        return Err("Filter preview cancelled.".into());
+                    }
+                    Ok(Preview { ticket, project, frames, images, summary, output: None })
+                },
+                wake,
+            );
+        }
         let scene = p.scene.clone();
         let change_blur = p.change_blur;
         let movie = p.movie.map(|stamp| (stamp, self.footage.clone(), p.grant.cancellation()));
@@ -468,19 +489,7 @@ impl Session {
                 }
                 "Append Add Masks"
             }
-            None if matches!(p.scene.offer.tool.command, Command::Emitter(_)) => "Add Particle Layer",
-            None if p.scene.is_flow()
-                || p.scene.is_mix()
-                || p.scene.is_wipe()
-                || p.scene.is_delivery()
-                || p.scene.is_guides()
-                || p.scene.is_shake()
-                || p.scene.is_surface()
-                || p.scene.cue.is_some() =>
-            {
-                p.scene.apply_label()
-            }
-            None => "Bake Scene Keys",
+            None => p.scene.apply_label(),
         };
         self.edit(label, None, |project, _| {
             *project = preview.project;

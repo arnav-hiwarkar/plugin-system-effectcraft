@@ -991,6 +991,12 @@ impl<'a> Renderer<'a> {
                 }
             }
             k += 1;
+            if spec.id == effectcraft_effects::reviewed_filter::ID
+                && let Err(reason) = effectcraft_effects::reviewed_filter::admit(&self.project.settings, adjustment || layer.switches.adjustment, layer_size)
+            {
+                FxHost { index: i, ..host }.effect_refused(reason);
+                continue;
+            }
             if spec.id == effectcraft_effects::optics::ID
                 && let Err(reason) = effectcraft_effects::optics::admit(&self.project.settings, adjustment, layer_size)
             {
