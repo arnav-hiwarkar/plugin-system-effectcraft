@@ -502,6 +502,7 @@ pub struct EffectcraftApp {
     pub(crate) pointer_comp: Option<[f32; 2]>,
     pub(crate) dialog_state: panels::dialogs::DialogState,
     /// Shared review and workspace state. Only the dock layout is persisted.
+    pub(crate) plugin_project_epoch: u64,
     pub(crate) plugin_package: Option<panels::plugin_package::Flow>,
     pub(crate) plugin_library: effectcraft_engine::commands::plugin_review::library::Library,
     pub integrated_titlebar: bool,

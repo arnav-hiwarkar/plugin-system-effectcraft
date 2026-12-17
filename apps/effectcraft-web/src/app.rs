@@ -95,6 +95,10 @@ pub struct WebApp {
 }
 
 impl eframe::App for WebApp {
+    fn on_exit(&mut self) {
+        self.app.shutdown_plugins();
+    }
+
     /// Take dropped files out of `raw_input` before eframe can replay them on a hidden tab, read them asynchronously
     /// through `open_or_import`, then run the shared app's input hook.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {

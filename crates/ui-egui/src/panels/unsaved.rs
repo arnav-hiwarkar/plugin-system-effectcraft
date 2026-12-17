@@ -26,6 +26,7 @@ pub struct Pending {
     pub answered: bool,
     /// The window closes without asking (the user answered the Quit prompt).
     pub quitting: bool,
+    pub(crate) resume_plugin: bool,
 }
 
 /// Whether `id` needs the prompt first. When it does, the prompt opens holding the command and
@@ -41,6 +42,7 @@ fn ask(app: &mut EffectcraftApp, id: &str, params: &Value) -> bool {
     if !app.session.is_dirty() {
         return false;
     }
+    app.dialog_state.unsaved.resume_plugin |= app.dialog == Some(Dialog::PluginPackage);
     app.dialog_state.unsaved.command = Some((id.to_string(), params.clone()));
     app.dialog = Some(Dialog::UnsavedChanges);
     true
@@ -164,6 +166,18 @@ pub fn show(app: &mut EffectcraftApp, ctx: &egui::Context, t: &Tokens) {
 
 fn answer_with(app: &mut EffectcraftApp, ctx: &egui::Context, a: Answer) {
     app.dialog = None;
+    continue_after_prompt(app, ctx, a);
+    super::plugin_package::sync_project(app);
+    if std::mem::take(&mut app.dialog_state.unsaved.resume_plugin) && app.dialog.is_none() && !app.dialog_state.unsaved.quitting {
+        app.dialog = Some(Dialog::PluginPackage);
+    }
+}
+
+pub(crate) fn cancel(app: &mut EffectcraftApp, ctx: &egui::Context) {
+    answer_with(app, ctx, Answer::Cancel);
+}
+
+fn continue_after_prompt(app: &mut EffectcraftApp, ctx: &egui::Context, a: Answer) {
     let Some((id, params)) = app.dialog_state.unsaved.command.take() else { return };
     match a {
         Answer::Cancel => return,

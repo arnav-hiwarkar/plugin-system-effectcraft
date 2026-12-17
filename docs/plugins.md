@@ -10,6 +10,12 @@ Plugins come from the shared Craft plugin kit's package review (`craft-plugin-re
 `plugin.review.offer` and `plugin.review.clear`. These commands only review: nothing is
 installed, enabled or run, no permission is granted, and every reply reports `enabled: false`.
 
+Review and consent last only for the current project. Closing, replacing, reverting or
+reopening it clears the review, workspace scan and previews. Quit does the same on exit.
+Cancelling the save prompt keeps the current review and controls. Workers receive a stop
+signal without a join. A staged QOI still needs the current review to publish. Save keeps
+applied native edits, never the grant.
+
 Beacon and Grade both use the selected layer; Motion uses the ordered layer selection. Each
 package needs an explicit Enable click.
 

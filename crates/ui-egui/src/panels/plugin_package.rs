@@ -184,6 +184,7 @@ impl Drop for Job {
 
 /// Open the dialog: on the package already under review, or on Choose.
 pub(crate) fn open(app: &mut EffectcraftApp) {
+    sync_project(app);
     check_selection(app);
     if matches!(app.plugin_package, Some(Flow::Enabled(_))) && app.ui.dock.is_open(WORKSPACE) {
         app.show_panel(WORKSPACE);
@@ -285,6 +286,19 @@ fn choose(app: &mut EffectcraftApp, picker: Picker) {
 }
 
 pub(crate) fn answered(app: &mut EffectcraftApp, serial: Option<u64>, paths: Result<Vec<String>, String>) {
+    sync_project(app);
+    let paused = app.dialog == Some(Dialog::UnsavedChanges) && app.dialog_state.unsaved.resume_plugin;
+    if paused {
+        app.dialog = Some(Dialog::PluginPackage);
+    }
+    accept_picker(app, serial, paths);
+    if paused {
+        app.dialog_state.unsaved.resume_plugin = app.dialog == Some(Dialog::PluginPackage);
+        app.dialog = Some(Dialog::UnsavedChanges);
+    }
+}
+
+fn accept_picker(app: &mut EffectcraftApp, serial: Option<u64>, paths: Result<Vec<String>, String>) {
     if app.dialog != Some(Dialog::PluginPackage) || !matches!(&app.plugin_package, Some(Flow::Picking(current, _)) if Some(*current) == serial) {
         return;
     }
@@ -401,7 +415,39 @@ fn check_selection(app: &mut EffectcraftApp) {
     }
 }
 
+fn discard_project_ui(app: &mut EffectcraftApp) {
+    // Drop the receivers, textures and grants together, including nested picker state.
+    // PreviewTask signals interruption without joining its worker.
+    app.plugin_package = None;
+    app.plugin_library.clear();
+    app.dialog_state.unsaved.resume_plugin = false;
+    if app.dialog == Some(Dialog::PluginPackage) {
+        app.dialog = None;
+    }
+}
+
+impl EffectcraftApp {
+    /// Retire plugin work on host exit without waiting for preview threads.
+    pub fn shutdown_plugins(&mut self) {
+        self.session.plugin_review_clear();
+        discard_project_ui(self);
+    }
+}
+
+pub(crate) fn sync_project(app: &mut EffectcraftApp) {
+    let epoch = app.session.script_ui.project_epoch;
+    if app.plugin_project_epoch != epoch {
+        app.plugin_project_epoch = epoch;
+        // A command may already have imported a new package since replacement.
+        discard_project_ui(app);
+    }
+}
+
 pub(crate) fn sync(app: &mut EffectcraftApp) {
+    sync_project(app);
+    if app.dialog == Some(Dialog::UnsavedChanges) && app.dialog_state.unsaved.resume_plugin {
+        return;
+    }
     if matches!(app.plugin_package, Some(Flow::Picking(_, Picker::Folder))) && !app.ui.dock.is_open(WORKSPACE) {
         app.plugin_package = None;
         if app.dialog == Some(Dialog::PluginPackage) {
@@ -436,6 +482,7 @@ fn library_action(app: &mut EffectcraftApp, action: library::Action) {
 }
 
 pub(crate) fn panel(app: &mut EffectcraftApp, ui: &mut egui::Ui, rect: egui::Rect) {
+    sync_project(app);
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(8.0)).layout(egui::Layout::top_down(egui::Align::Min)));
     let disabled = blocked(app) || app.dialog.is_some();
     if disabled {
@@ -1622,6 +1669,52 @@ mod tests {
         assert!(queued(Default::default()).is_err());
         open(&mut app);
         assert!(matches!(app.plugin_package, Some(Flow::Offered { camera: false, .. })));
+    }
+
+    #[test]
+    fn a_late_picker_cannot_replace_the_next_projects_review() {
+        let mut app = EffectcraftApp::new(Session::default());
+        open(&mut app);
+        app.hooks.file_dialog_async = Some(Box::new(|_, done| done(Ok(vec!["missing.craftplugin".into()]))));
+        choose(&mut app, Picker::Package);
+        app.session.execute("file.closeProject", json!({})).unwrap();
+        app.session.plugin_review_import_bundled_beacon().unwrap();
+        app.run_dialog_answers();
+        assert!(app.dialog.is_none() && app.plugin_package.is_none());
+        assert!(app.session.plugin_review_status().is_some());
+    }
+
+    #[test]
+    fn cancelling_a_close_resumes_the_same_modal_offer() {
+        let (mut app, _) = enabled_beacon();
+        dispatch(&mut app, Some(Act::Cancel));
+        app.session.execute("comp.renderer", json!({"renderer":"advanced3d"})).unwrap();
+        open(&mut app);
+        dispatch(&mut app, Some(Act::Formation));
+        let Some(Flow::Offered { offer, .. }) = &mut app.plugin_package else { panic!() };
+        offer.choose_mesh(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        assert!(crate::panels::unsaved::guard(&mut app, "file.closeProject", &json!({})));
+        sync(&mut app);
+        crate::panels::unsaved::cancel(&mut app, &egui::Context::default());
+        assert_eq!(app.dialog, Some(Dialog::PluginPackage));
+        assert!(matches!(&app.plugin_package, Some(Flow::Offered { offer, .. }) if offer.mesh_counts() == Some((3, 1))));
+        assert!(app.session.plugin_review_status().is_some());
+    }
+
+    #[test]
+    fn exit_and_host_drop_retire_queued_layer_work() {
+        for explicit in [true, false] {
+            let (mut app, _) = enabled_beacon();
+            let Some(Flow::Enabled(on)) = &app.plugin_package else { panic!() };
+            let queued = app.session.plugin_layer_job(&on.grant, &on.look, 32).unwrap();
+            if explicit {
+                app.shutdown_plugins();
+                assert!(app.plugin_package.is_none() && app.session.plugin_review_status().is_none());
+            } else {
+                drop(app);
+            }
+            assert!(queued(Default::default()).is_err());
+        }
     }
 
     #[test]

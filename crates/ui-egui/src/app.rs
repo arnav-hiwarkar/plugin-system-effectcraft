@@ -42,6 +42,7 @@ impl EffectcraftApp {
         let mut ui = UiState::default();
         let workspace_store = workspace_state::WorkspaceStore::load(session.config.as_deref(), &mut ui);
         EffectcraftApp {
+            plugin_project_epoch: session.script_ui.project_epoch,
             session,
             ui,
             workspace_store,
@@ -186,6 +187,8 @@ impl EffectcraftApp {
 
 impl eframe::App for EffectcraftApp {
     fn on_exit(&mut self) {
+        // Desktop forwards this even when AppKit terminates without dropping the app.
+        self.shutdown_plugins();
         // The frame workers must be off the GPU before `main` returns (see `Frames::shutdown`).
         #[cfg(not(target_arch = "wasm32"))]
         while !self.frames.shutdown(std::time::Duration::from_secs(5)) {

@@ -269,6 +269,7 @@ impl EffectcraftApp {
     /// channel, screenshots and the close guard. Everything here is idempotent for a pass that
     /// `Context::request_discard` replays.
     pub fn tick(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        panels::plugin_package::sync_project(self);
         self.now = self.clock.now();
         // Preview workers share the export's GPU, but are outside its in-flight limit.
         self.frames.suspend_background(self.session.is_rendering());
@@ -386,6 +387,7 @@ impl EffectcraftApp {
             self.advance_playback(ctx, scale, now, active, cid);
         }
         self.drain_control(ctx, now);
+        panels::plugin_package::sync_project(self);
         // A clean project may have passed the close guard before a control script created
         // unsaved edits and suspended. Cancel that same tick's close before the host handles it.
         if self.session.script_ui.render_host.is_some() {
